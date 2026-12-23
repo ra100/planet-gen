@@ -512,9 +512,9 @@ Small, independent improvements before the next long feature, in order of effort
 | 22.3 | Open planet files by drop and command-line argument | File argument loads in the app | - | cc:完了 |
 | 22.4 | UI fixes: sliders keep out-of-range values (URANUS, MERCURY), ⊕ and ● glyphs, two-row view bar, Ctrl shortcuts after slow frames, messages expire when idle | `showing_a_slider_keeps_a_value_outside_its_range`, `body_text_has_every_symbol_the_labels_use` | - | cc:完了 |
 | 22.5 | README screenshots retaken, giants and moons added | Screenshots match the UI | 22.4 | cc:完了 |
-| 22.6 | Small: copy a link that opens the planet in the browser version | Link restores every setting | 21.4 | cc:TODO |
-| 22.7 | Small: start with the sun in front of the planet (now a thin crescent) | R's call, changes the default look | - | cc:TODO |
-| 22.8 | Small: Linux ARM and Intel macOS builds in `release.yml` | Bundles pass `--version` | - | cc:TODO |
+| 22.6 | Small: copy a link that opens the planet in the browser version | `every_preset_survives_a_link`; opened in Chromium | 21.4 | cc:完了 |
+| 22.7 | Small: start with the sun in front of the planet (now a thin crescent) | `PlanetFile` and app defaults: azimuth 50°, elevation 20° | - | cc:完了 |
+| 22.8 | Small: Linux ARM and Intel macOS builds in `release.yml` | Bundles pass `--version` | - | cc:WIP |
 | 22.9 | Medium: VENUS and TITAN presets (hot and hazy thick atmospheres) | Colours match spacecraft images | - | cc:TODO |
 | 22.13 | Medium: SNOWBALL renders brown rock with thin cloud instead of an ice-covered planet | Mostly white globe | - | cc:TODO |
 | 22.10 | Medium: turntable image sequence from the current view | Frames loop without a jump | 22.2 | cc:TODO |

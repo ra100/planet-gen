@@ -201,6 +201,22 @@ pub fn query_param(name: &str) -> Option<String> {
         .get(name)
 }
 
+/// The page's address without query and fragment.
+pub fn page_address() -> String {
+    web_sys::window()
+        .and_then(|window| {
+            let location = window.location();
+            let (origin, path) = (location.origin().ok()?, location.pathname().ok()?);
+            Some(format!("{origin}{path}"))
+        })
+        .unwrap_or_else(|| crate::share::BROWSER_URL.to_owned())
+}
+
+/// The part of the page's address after `#`, with the `#`.
+pub fn address_fragment() -> Option<String> {
+    web_sys::window()?.location().hash().ok()
+}
+
 /// The browser tab title stands in for the desktop window title.
 pub fn set_document_title(title: &str) {
     if let Some(document) = web_sys::window().and_then(|window| window.document()) {

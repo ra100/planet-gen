@@ -93,7 +93,11 @@ fn main() {
             .start(
                 canvas,
                 web_options,
-                Box::new(|cc| Ok(Box::new(PlanetGenApp::new(cc)?))),
+                Box::new(|cc| {
+                    let mut app = PlanetGenApp::new(cc)?;
+                    app.open_linked_planet();
+                    Ok(Box::new(app))
+                }),
             )
             .await;
         planet_gen::web::finish_loading(&document, started.err().map(|error| format!("{error:?}")));

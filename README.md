@@ -23,8 +23,8 @@ Grab the latest build from the [Releases page](https://github.com/ra100/planet-g
 | Platform | File | How to run |
 | --- | --- | --- |
 | Windows 10/11 (x64) | `planet-gen-*-windows-x86_64.zip` | Unzip anywhere and run `planet-gen.exe` |
-| macOS 11+ (Apple Silicon) | `planet-gen-*-macos-arm64.dmg` | Drag **Planet Gen** to Applications. The app is not notarized yet, so the first time right-click it and choose **Open** |
-| Linux (x86_64, glibc 2.35+, e.g. Ubuntu 22.04+) | `planet-gen-*-linux-x86_64.tar.gz` | Extract and run `./planet-gen`, or `./install.sh` to add it to your application menu |
+| macOS 11+ | `planet-gen-*-macos-arm64.dmg` (Apple Silicon) or `planet-gen-*-macos-x86_64.dmg` (Intel) | Drag **Planet Gen** to Applications. The app is not notarized yet, so the first time right-click it and choose **Open** |
+| Linux (glibc 2.35+, e.g. Ubuntu 22.04+) | `planet-gen-*-linux-x86_64.tar.gz` or `planet-gen-*-linux-arm64.tar.gz` | Extract and run `./planet-gen`, or `./install.sh` to add it to your application menu |
 | Blender 4.2+ | `planet-gen-blender-*.zip` | See [Blender add-on](#blender-add-on) |
 
 You need a GPU with Vulkan, Metal, or DX12 support (most GPUs from 2018 onward). 8K and 16K exports need a lot of memory; see [Export](#export).
@@ -89,7 +89,7 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 
 ## Planet Types
 
-The app ships with curated presets (Planet tab → PRESETS). Each preset is a full parameter bundle; the physics model derives type, tectonics, atmosphere, and climate from distance, mass, and metallicity. All screenshots use seed 42, with the sun moved to the front.
+The app ships with curated presets (Planet tab → PRESETS). Each preset is a full parameter bundle; the physics model derives type, tectonics, atmosphere, and climate from distance, mass, and metallicity. All screenshots use seed 42.
 
 | Preset | Type | Screenshot |
 | --- | --- | --- |
@@ -141,9 +141,11 @@ The app opens with a tabbed control rail on the left, the 3D preview in the midd
 
 **Opening:** use LOAD, drop a planet file onto the window (on Linux this needs X11; Wayland windows do not receive drops yet), or start the app with one: `planet-gen my_planet.json`.
 
+**Sharing:** COPY LINK puts a link on the clipboard that opens the planet, as you see it, in the browser version. The settings are in the link itself; nothing is uploaded.
+
 **Saving:** the top bar has SAVE (overwrite the current file), SAVE AS… (choose a new file), SAVE +1 and LOAD. The current file's name sits beside them, with `•` while there are unsaved changes; the window title shows the same. SAVE +1 writes the next version beside the current file and continues on it: `abc.json` → `abc.001.json` → `abc.002.json`. Versions already ending in a number separated by `.`, `_` or `-` keep their style and padding (`abc_01` → `abc_02`, `abc-v3` → `abc-v4`), and the number goes past the highest existing version, so saving from an older one never overwrites a newer one. Trailing numbers longer than four digits (such as a seed in `planet_3185410`) are treated as part of the name. Saves go through a temporary file, so an interrupted save never leaves a truncated file.
 
-**Shortcuts:** `N` new seed, `R` reset view, arrow keys rotate, `+`/`-` zoom, `S` save as…, `Ctrl+S` save (overwrite the current file), `Ctrl+Shift+S` save the next version, `L` load, `P` save image, `Ctrl+Z` undo, `Ctrl+Shift+Z` or `Ctrl+Y` redo, `F1` or `?` help.
+**Shortcuts:** `N` new seed, `R` reset view, arrow keys rotate, `+`/`-` zoom, `S` save as…, `Ctrl+S` save (overwrite the current file), `Ctrl+Shift+S` save the next version, `L` load, `P` save image, `C` copy link, `Ctrl+Z` undo, `Ctrl+Shift+Z` or `Ctrl+Y` redo, `F1` or `?` help.
 
 ### Export
 
@@ -229,6 +231,7 @@ src/
   planet.rs             -- Planet physics model and derived properties
   planet_file.rs        -- Save/load planet files
   history.rs            -- Undo and redo
+  share.rs              -- Links that open a planet in the browser version
   plates.rs             -- CPU plate generation (Fibonacci sphere, Voronoi, clustering)
   tectonic_history.rs   -- Plate motion history (Euler poles, collisions, rifting)
   terrain_compute.rs    -- GPU terrain, wind field, and erosion pipelines

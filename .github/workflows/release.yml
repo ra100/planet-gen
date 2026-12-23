@@ -46,11 +46,17 @@ jobs:
 
   linux:
     needs: version
-    # The oldest supported runner keeps the glibc requirement low.
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported runners keep the glibc requirement low.
+        include:
+          - { arch: x86_64, runner: ubuntu-22.04, triplet: planetgen-x64-linux }
+          - { arch: arm64, runner: ubuntu-22.04-arm, triplet: planetgen-arm64-linux }
+    runs-on: ${{ matrix.runner }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      TRIPLET: planetgen-x64-linux
+      TRIPLET: ${{ matrix.triplet }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -59,6 +65,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev \
             libxcb-shape0-dev libxcb-xfixes0-dev pkg-config
+      - name: Locate vcpkg
+        run: |
+          root="${VCPKG_INSTALLATION_ROOT:-}"
+          if [ -z "$root" ] || [ ! -x "$root/vcpkg" ]; then
+            root="$RUNNER_TEMP/vcpkg"
+            git clone --depth 1 https://github.com/microsoft/vcpkg "$root"
+            "$root/bootstrap-vcpkg.sh" -disableMetrics
+          fi
+          echo "VCPKG=$root/vcpkg" >> "$GITHUB_ENV"
       - name: Cache vcpkg OpenEXR
         uses: actions/cache@v4
         with:
@@ -66,7 +81,7 @@ jobs:
           key: vcpkg-${{ env.TRIPLET }}-${{ hashFiles('packaging/vcpkg-triplets/*') }}-openexr-1
       - name: Build static OpenEXR
         run: |
-          "$VCPKG_INSTALLATION_ROOT/vcpkg" install openexr --triplet "$TRIPLET" \
+          "$VCPKG" install openexr --triplet "$TRIPLET" \
             --overlay-triplets packaging/vcpkg-triplets \
             --x-install-root "$RUNNER_TEMP/vcpkg-installed"
           echo "PKG_CONFIG_PATH=$RUNNER_TEMP/vcpkg-installed/$TRIPLET/lib/pkgconfig" >> "$GITHUB_ENV"
@@ -78,7 +93,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: release-${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: release-${{ runner.os }}-${{ matrix.arch }}-cargo-${{ hashFiles('**/Cargo.lock') }}
       - name: Build
         run: cargo build --release --locked --bin planet-gen
       - name: Check the binary is self-contained
@@ -91,7 +106,7 @@ jobs:
           target/release/planet-gen --version
       - name: Package
         run: |
-          name="planet-gen-$VERSION-linux-x86_64"
+          name="planet-gen-$VERSION-linux-${{ matrix.arch }}"
           mkdir -p "dist/$name"
           cp target/release/planet-gen "dist/$name/"
           strip "dist/$name/planet-gen"
@@ -101,19 +116,33 @@ jobs:
           tar -C dist -czf "dist/$name.tar.gz" "$name"
       - uses: actions/upload-artifact@v4
         with:
-          name: linux
+          name: linux-${{ matrix.arch }}
           path: dist/*.tar.gz
 
   macos:
     needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both build on Apple Silicon; Rosetta runs the Intel binary's checks.
+        include:
+          - { arch: arm64, target: aarch64-apple-darwin, triplet: planetgen-arm64-osx }
+          - { arch: x86_64, target: x86_64-apple-darwin, triplet: planetgen-x64-osx }
     runs-on: macos-latest
+    # GitHub often has no free macOS machine; the release goes ahead without.
+    continue-on-error: true
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      TRIPLET: planetgen-arm64-osx
+      TRIPLET: ${{ matrix.triplet }}
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+      # pkg-config points at the target's own OpenEXR below.
+      PKG_CONFIG_ALLOW_CROSS: "1"
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - name: Locate vcpkg
         run: |
           root="${VCPKG_INSTALLATION_ROOT:-}"
@@ -143,22 +172,25 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: release-${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: release-${{ runner.os }}-${{ matrix.arch }}-cargo-${{ hashFiles('**/Cargo.lock') }}
       - name: Build
         run: cargo build --release --locked --bin planet-gen
       - name: Check the binary is self-contained
         run: |
-          otool -L target/release/planet-gen
-          if otool -L target/release/planet-gen | tail -n +2 | grep -Ev '^\s+(/System/|/usr/lib/)'; then
+          if [ "${{ matrix.arch }}" = x86_64 ] && ! arch -x86_64 /usr/bin/true; then
+            softwareupdate --install-rosetta --agree-to-license
+          fi
+          otool -L target/$CARGO_BUILD_TARGET/release/planet-gen
+          if otool -L target/$CARGO_BUILD_TARGET/release/planet-gen | tail -n +2 | grep -Ev '^\s+(/System/|/usr/lib/)'; then
             echo "::error::planet-gen links libraries outside the system"
             exit 1
           fi
-          target/release/planet-gen --version
+          target/$CARGO_BUILD_TARGET/release/planet-gen --version
       - name: Build app bundle and disk image
         run: |
           app="dist/Planet Gen.app"
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-          cp target/release/planet-gen "$app/Contents/MacOS/"
+          cp target/$CARGO_BUILD_TARGET/release/planet-gen "$app/Contents/MacOS/"
           strip "$app/Contents/MacOS/planet-gen"
           sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 
@@ -186,10 +218,10 @@ jobs:
           ln -s /Applications "$staging/Applications"
           cp LICENSE "$staging/LICENSE.txt"
           hdiutil create -volname "Planet Gen" -srcfolder "$staging" -ov -format UDZO \
-            "dist/planet-gen-$VERSION-macos-arm64.dmg"
+            "dist/planet-gen-$VERSION-macos-${{ matrix.arch }}.dmg"
       - uses: actions/upload-artifact@v4
         with:
-          name: macos
+          name: macos-${{ matrix.arch }}
           path: dist/*.dmg
 
   windows:
@@ -281,8 +313,9 @@ jobs:
           path: dist/*.zip
 
   release:
+    # The macOS bundles are not waited for: `attach-macos` adds them.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [version, linux, macos, windows, blender]
+    needs: [version, linux, windows, blender]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -294,6 +327,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          # An early macOS bundle is left to `attach-macos`.
+          pattern: "[!m]*"
           merge-multiple: true
       - name: Release notes from CHANGELOG
         run: |
@@ -312,8 +347,8 @@ jobs:
           | Platform | File |
           | --- | --- |
           | Windows 10/11 (x64) | `planet-gen-*-windows-x86_64.zip`: unzip and run `planet-gen.exe` |
-          | macOS 11+ (Apple Silicon) | `planet-gen-*-macos-arm64.dmg`: drag to Applications; first launch with right-click > Open |
-          | Linux (x86_64, glibc 2.35+) | `planet-gen-*-linux-x86_64.tar.gz`: run `./planet-gen` or `./install.sh` |
+          | macOS 11+ | `planet-gen-*-macos-arm64.dmg` (Apple Silicon) or `-macos-x86_64.dmg` (Intel): drag to Applications; first launch with right-click > Open |
+          | Linux (glibc 2.35+) | `planet-gen-*-linux-x86_64.tar.gz` or `-linux-arm64.tar.gz`: run `./planet-gen` or `./install.sh` |
           | Blender 4.2+ | `planet-gen-blender-*.zip`: Edit > Preferences > Get Extensions > Install from Disk |
           | Blender 4.1 | `planet-gen-blender-*-legacy.zip`: Edit > Preferences > Add-ons > Install |
           EOF
@@ -322,3 +357,33 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* \
             --draft --title "Planet Gen $VERSION" --notes-file notes.md
+
+  attach-macos:
+    # Runs again after a re-run of a macOS job, which adds the late bundle.
+    if: always() && needs.release.result == 'success'
+    needs: [version, macos, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: macos-*
+          merge-multiple: true
+      - name: Add the macOS bundles to the release
+        run: |
+          mkdir -p dist
+          cd dist
+          for arch in arm64 x86_64; do
+            [ -e "planet-gen-$VERSION-macos-$arch.dmg" ] ||
+              echo "::warning::No macOS $arch bundle. Re-run its job to add it to the release."
+          done
+          ls ./*.dmg >/dev/null 2>&1 || exit 0
+          gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS.txt --output sums.old
+          { grep -v -- '-macos-' sums.old; sha256sum -- *.dmg; } > SHA256SUMS.txt
+          gh release upload "$GITHUB_REF_NAME" ./*.dmg SHA256SUMS.txt --clobber
