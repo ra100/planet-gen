@@ -9,6 +9,9 @@ behaviour).
 
 ### Added
 
+- Browser version: the whole app runs in a WebGPU browser at
+  https://ra100.github.io/planet-gen/, including save, load and texture export
+  at 1K and 2K as a ZIP download. See `docs/WEB.md`.
 - WARM JUPITER preset: a Jupiter at 1 AU with bright water clouds.
 
 ### Changed

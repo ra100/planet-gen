@@ -11,6 +11,7 @@ Planet Gen is a GPU-accelerated procedural planet generator built with Rust + wg
 - **UI:** egui / eframe
 - **Shaders:** WGSL (compute + fragment)
 - **Build:** `cargo build` / `cargo run`
+- **Browser build:** `trunk build --release` (WebGPU + WebAssembly, published to GitHub Pages)
 - **Tests:** `cargo test --lib`
 
 ## Repository Structure
@@ -22,6 +23,8 @@ src/
   weather.rs      — Revisioned front/back cloud mass and geometry cubemaps
   cloud_synthesis.rs — Weather-system catalogue (cyclones, ridges, tropical cyclones) for cloud synthesis
   export.rs       — Tiled EXR export, including six-channel cloud reconstruction output
+  web.rs          — Browser build (wasm32): WebGPU setup, loading/failure screen, downloads
+  task.rs, storage.rs, exr_memory.rs, zip_store.rs — Platform split: background jobs, export files, web EXR/ZIP writers
   planet.rs       — PlanetParams, DerivedProperties, physics model
   lib.rs          — Module declarations
   shaders/
@@ -31,6 +34,7 @@ src/
     cloud_synthesis.wgsl — Shared weather systems, cloud regimes and resolution-free cloud detail
     cloud_export.wgsl    — Direct optical-depth and reconstruction-channel export
     rocky.wgsl           — Stagnant-lid crust (craters, basins, maria, volcanoes, dichotomy), regolith albedo, frost, photometry
+web/index.html, Trunk.toml — Browser page built by trunk (see docs/WEB.md)
 docs/
   research/       — Research documents (planetary science, GPU techniques)
   brainstorms/    — Requirements documents
