@@ -21,6 +21,8 @@ behaviour).
 ### Fixed
 
 - Straight seams in giant cloud decks around storms.
+- Browser version: Chrome no longer loses the GPU half a minute after loading.
+  One weather shader took too long to compile there.
 
 ## [0.4.0] - 2026-10-29
 
