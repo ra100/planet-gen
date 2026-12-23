@@ -2946,9 +2946,13 @@ impl PlanetGenApp {
                 .small()
                 .color(theme::TEXT_FAINT),
         );
-        ui.hyperlink_to(
-            RichText::new("4K to 16K: use the desktop app").small(),
-            "https://github.com/ra100/planet-gen/releases/latest",
+        // A new tab, because leaving the page would lose the current planet.
+        ui.add(
+            egui::Hyperlink::from_label_and_url(
+                RichText::new("4K to 16K: use the desktop app").small(),
+                "https://github.com/ra100/planet-gen/releases/latest",
+            )
+            .open_in_new_tab(true),
         );
     }
 
@@ -3614,12 +3618,23 @@ fn initial_preview_resolution() -> u32 {
     crate::preview::DEFAULT_PREVIEW_SIZE
 }
 
+/// A new seed below one billion, taken from the clock. Browsers only offer
+/// milliseconds, so the whole time is mixed rather than its sub-second part,
+/// which would leave them 1000 possible seeds.
 fn rand_seed() -> u32 {
     use web_time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
+    let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .subsec_nanos()
+        .as_nanos();
+    seed_from_nanos(nanos as u64)
+}
+
+/// The SplitMix64 finalizer, so neighbouring times give unrelated seeds.
+fn seed_from_nanos(nanos: u64) -> u32 {
+    let mut mixed = (nanos ^ (nanos >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((mixed ^ (mixed >> 31)) % 1_000_000_000) as u32
 }
 
 #[cfg(test)]
@@ -3627,6 +3642,15 @@ mod tests {
     use super::*;
     use crate::export::{ExportConfig, ExportLayers, run_export};
     use crate::scene::derive_terrain_params;
+
+    #[test]
+    fn millisecond_clocks_give_distinct_seeds() {
+        let start = 1_798_000_000_000_u64;
+        let seeds: std::collections::HashSet<u32> = (start..start + 5000)
+            .map(|millis| seed_from_nanos(millis * 1_000_000))
+            .collect();
+        assert!(seeds.len() > 4990, "only {} distinct seeds", seeds.len());
+    }
 
     #[test]
     fn atomic_write_replaces_file_and_leaves_no_temp() {
