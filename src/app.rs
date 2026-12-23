@@ -296,8 +296,8 @@ impl PlanetGenApp {
             climate_moisture: 1.0,
             season: 0.5,
             erosion_iterations: 25,
-            light_azimuth: -0.5,
-            light_elevation: 0.3,
+            light_azimuth: planet_file::DEFAULT_LIGHT_AZIMUTH,
+            light_elevation: planet_file::DEFAULT_LIGHT_ELEVATION,
             height_scale: 3.0,
             show_atmosphere: true,
             show_ao: true,
@@ -1177,6 +1177,7 @@ impl PlanetGenApp {
             undo,
             redo,
             image,
+            link,
         ) = ctx.input(|input| {
             use egui::Key;
             // Modifiers of the key press itself: after a slow frame the
@@ -1209,6 +1210,7 @@ impl PlanetGenApp {
                 pressed(Key::Z, true, Some(false)),
                 pressed(Key::Z, true, Some(true)) || pressed(Key::Y, true, None),
                 pressed(Key::P, false, None),
+                pressed(Key::C, false, None),
             )
         });
 
@@ -1226,6 +1228,9 @@ impl PlanetGenApp {
         }
         if image {
             self.save_image(ctx);
+        }
+        if link {
+            self.copy_link(ctx);
         }
         if randomize_seed {
             self.params.seed = rand_seed();
@@ -1848,6 +1853,38 @@ impl PlanetGenApp {
         }
     }
 
+    /// Copies a link that opens the planet, as seen now, in a browser.
+    fn copy_link(&mut self, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let base = crate::share::BROWSER_URL.to_owned();
+        #[cfg(target_arch = "wasm32")]
+        let base = crate::web::page_address();
+        match crate::share::link(&base, &self.collect_settings()) {
+            Ok(link) => {
+                ctx.copy_text(link);
+                self.set_file_msg(true, "link copied".to_owned());
+            }
+            Err(e) => self.set_file_msg(false, format!("no link: {e}")),
+        }
+    }
+
+    /// Opens the planet of the link that led to this page, if it had one.
+    /// It has no file, so SAVE asks for a name.
+    #[cfg(target_arch = "wasm32")]
+    pub fn open_linked_planet(&mut self) {
+        match crate::web::address_fragment()
+            .as_deref()
+            .and_then(crate::share::planet_in_fragment)
+        {
+            Some(Ok(file)) => {
+                self.apply_settings(&file);
+                self.history = History::new(self.collect_settings());
+            }
+            Some(Err(e)) => self.set_file_msg(false, format!("planet link not opened: {e}")),
+            None => {}
+        }
+    }
+
     /// Opens a planet file dropped onto the window. Browsers hand over the
     /// contents, the desktop the path.
     fn open_dropped_file(&mut self, ctx: &egui::Context) {
@@ -1964,6 +2001,13 @@ impl PlanetGenApp {
                     .clicked()
                 {
                     self.load_planet_file(ctx);
+                }
+                if ui
+                    .small_button(RichText::new("COPY LINK").color(theme::TEXT_DIM))
+                    .on_hover_text("Copy a link that opens this planet in the browser version (C)")
+                    .clicked()
+                {
+                    self.copy_link(ctx);
                 }
                 ui.add_space(12.0);
                 let step = |ui: &mut egui::Ui, enabled: bool, label: &str, tip: &str| {
@@ -2731,7 +2775,11 @@ impl PlanetGenApp {
             ui,
             &mut self.light_azimuth,
             -180.0..=180.0,
-            Param::new("Sun azimuth", "Horizontal angle of the sun", -0.5),
+            Param::new(
+                "Sun azimuth",
+                "Horizontal angle of the sun",
+                planet_file::DEFAULT_LIGHT_AZIMUTH,
+            ),
         ) {
             self.needs_render = true;
         }
@@ -2742,7 +2790,7 @@ impl PlanetGenApp {
             Param::new(
                 "Sun elevation",
                 "Height of the sun: 0° = horizon, 90° = overhead, 180° = below",
-                0.3,
+                planet_file::DEFAULT_LIGHT_ELEVATION,
             ),
         ) {
             self.needs_render = true;
@@ -3396,6 +3444,7 @@ impl PlanetGenApp {
                     ("Ctrl/⌘ ⇧ S", "Save next version (abc.001 → abc.002)"),
                     ("L", "Load… dialog (last folder), or drop a file"),
                     ("P", "Save the viewport as a PNG"),
+                    ("C", "Copy a link to this planet"),
                     ("Ctrl/⌘ Z", "Undo"),
                     ("Ctrl/⌘ ⇧ Z", "Redo (also Ctrl/⌘ Y)"),
                     ("← → ↑ ↓", "Rotate planet"),

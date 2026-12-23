@@ -15,6 +15,10 @@ pub const FILE_FORMAT: &str = "planet-gen";
 /// zoom, pan); v1 files load with the factory view defaults.
 pub const FILE_VERSION: u32 = 2;
 
+/// Sun angles of the factory view, in radians (50° and 20°).
+pub const DEFAULT_LIGHT_AZIMUTH: f32 = 50.0 * std::f32::consts::PI / 180.0;
+pub const DEFAULT_LIGHT_ELEVATION: f32 = 20.0 * std::f32::consts::PI / 180.0;
+
 /// Complete serializable planet configuration.
 ///
 /// Flat on purpose: the struct doubles as the file envelope so the JSON stays
@@ -139,8 +143,9 @@ impl Default for PlanetFile {
             climate_moisture: 1.0,
             season: 0.5,
             erosion_iterations: 25,
-            light_azimuth: -0.5,
-            light_elevation: 0.3,
+            // Sun ahead and to the right: most of the visible side is lit.
+            light_azimuth: DEFAULT_LIGHT_AZIMUTH,
+            light_elevation: DEFAULT_LIGHT_ELEVATION,
             height_scale: 3.0,
             show_atmosphere: true,
             show_ao: true,

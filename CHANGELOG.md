@@ -11,8 +11,15 @@ behaviour).
 
 - Undo and redo for every planet setting (Ctrl+Z, Ctrl+Shift+Z).
 - SAVE IMAGE (P) writes the current view as a PNG of at least 2048 px.
+- COPY LINK (C) copies a link that opens the planet in the browser version.
+- Release bundles for Intel Macs and Linux on Arm.
 - Planet files open by dropping them onto the window or with
   `planet-gen FILE.json`.
+
+### Changed
+
+- A new planet starts with most of its visible side in sunlight. Saved planets
+  keep their own light.
 
 ### Fixed
 

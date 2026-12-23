@@ -28,6 +28,8 @@
 <body>
   <canvas id="planet_gen_canvas"></canvas>
   <div id="loading">LOADING PLANET GEN…</div>
+  <!-- A planet link opened in this tab only changes the fragment, which loads nothing. -->
+  <script>addEventListener("hashchange", () => location.reload());</script>
   <noscript><p style="color:#ccc">Planet Gen needs JavaScript and WebGPU.</p></noscript>
 </body>
 </html>

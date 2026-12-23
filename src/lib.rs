@@ -17,6 +17,7 @@ pub mod png_writer;
 pub mod presets;
 pub mod preview;
 pub mod scene;
+pub mod share;
 pub mod storage;
 pub mod task;
 pub mod tectonic_history;

@@ -12,12 +12,12 @@ Releases are built by [`.github/workflows/release.yml`](../.github/workflows/rel
    git push origin vX.Y.Z
    ```
 
-5. The workflow checks the tag matches `Cargo.toml`, builds every bundle, and creates a **draft** release with the files and a `SHA256SUMS.txt`. Check the draft on the Releases page and press Publish.
+5. The workflow checks the tag matches `Cargo.toml`, builds every bundle, and creates a **draft** release with the files and a `SHA256SUMS.txt`. Check the draft on the Releases page and press Publish. The draft does not wait for macOS, because GitHub often has no free macOS machine. The macOS bundles are added when they finish; if one is missing, re-run its job in the Actions tab and it is added to the same release.
 
 | Bundle | Built on | Notes |
 | --- | --- | --- |
-| `planet-gen-X.Y.Z-linux-x86_64.tar.gz` | Ubuntu 22.04 | OpenEXR linked statically from vcpkg; binary, `.desktop` entry, icon, `install.sh` |
-| `planet-gen-X.Y.Z-macos-arm64.dmg` | macOS (Apple Silicon) | `Planet Gen.app`, OpenEXR static, ad-hoc signed (not notarized) |
+| `planet-gen-X.Y.Z-linux-x86_64.tar.gz`, `-linux-arm64.tar.gz` | Ubuntu 22.04 (x64 and Arm runners) | OpenEXR linked statically from vcpkg; binary, `.desktop` entry, icon, `install.sh` |
+| `planet-gen-X.Y.Z-macos-arm64.dmg`, `-macos-x86_64.dmg` | macOS (Apple Silicon; the Intel build is cross-compiled) | `Planet Gen.app`, OpenEXR static, ad-hoc signed (not notarized) |
 | `planet-gen-X.Y.Z-windows-x86_64.zip` | Windows | `planet-gen.exe` with the OpenEXR DLLs beside it |
 | `planet-gen-blender-X.Y.Z.zip` | Ubuntu | Blender 4.2+ extension (manifest at the zip root) |
 | `planet-gen-blender-X.Y.Z-legacy.zip` | Ubuntu | Blender 4.1 add-on (`planetgen_addon/` folder) |
@@ -31,4 +31,3 @@ Run the workflow from the Actions tab (Run workflow), or open a pull request tha
 ## Not done yet
 
 - macOS notarization and Windows code signing (both need paid certificates; until then users see a Gatekeeper or SmartScreen prompt the first time).
-- Intel macOS and Linux ARM builds.
