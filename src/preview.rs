@@ -3,7 +3,7 @@ use crate::gpu::GpuContext;
 use crate::plates::PlateGpu;
 use crate::terrain_compute::TectonicTerrain;
 use bytemuck::{Pod, Zeroable};
-use std::{cell::RefCell, collections::HashMap};
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 use wgpu::util::DeviceExt;
 
 pub const DEFAULT_PREVIEW_SIZE: u32 = 768;
@@ -946,38 +946,7 @@ impl PreviewRenderer {
             &render_view,
         );
 
-        // Readback
-        let bytes_per_row = size * 4;
-        let padded_bytes_per_row = (bytes_per_row + 255) & !255;
-        let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("preview readback"),
-            size: (padded_bytes_per_row * size) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &render_target,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded_bytes_per_row),
-                    rows_per_image: Some(size),
-                },
-            },
-            wgpu::Extent3d {
-                width: size,
-                height: size,
-                depth_or_array_layers: 1,
-            },
-        );
-
+        let readback = encode_readback(gpu, &mut encoder, &render_target, size);
         gpu.queue.submit(Some(encoder.finish()));
 
         readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
@@ -986,15 +955,99 @@ impl PreviewRenderer {
             timeout: None,
         });
 
-        let mapped = readback.slice(..).get_mapped_range();
-        let mut pixels = Vec::with_capacity((size * size * 4) as usize);
-        for row in 0..size {
-            let start = (row * padded_bytes_per_row) as usize;
-            let end = start + (size * 4) as usize;
-            pixels.extend_from_slice(&mapped[start..end]);
-        }
-        pixels
+        read_rows(&readback, size)
     }
+
+    /// Draws what [`Self::render_interactive`] shows at `size` pixels square
+    /// and reads it back as display-encoded RGBA rows. The work is submitted
+    /// before this returns; the future only waits for the readback. Reuses the
+    /// interactive pipeline, so nothing new is compiled.
+    pub fn capture(
+        &self,
+        gpu: &Arc<GpuContext>,
+        uniforms: &PreviewUniforms,
+        cubemap_view: &wgpu::TextureView,
+        cloud_view: Option<&wgpu::TextureView>,
+        weather_views: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+        size: u32,
+    ) -> impl Future<Output = Result<Vec<u8>, String>> + use<> {
+        let (target, target_view) = Self::create_target(gpu, size);
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("preview capture encoder"),
+            });
+        self.encode_render(
+            gpu,
+            &mut encoder,
+            &self.pipeline(gpu, Self::INTERACTIVE_FORMAT, uniforms.view_mode),
+            uniforms,
+            cubemap_view,
+            cloud_view,
+            weather_views,
+            &target_view,
+        );
+        let readback = encode_readback(gpu, &mut encoder, &target, size);
+        gpu.queue.submit(Some(encoder.finish()));
+        let gpu = Arc::clone(gpu);
+        async move {
+            crate::gpu::map_read(&gpu, readback.slice(..), None).await?;
+            Ok(read_rows(&readback, size))
+        }
+    }
+}
+
+/// Bytes per row of an RGBA8 copy, padded as buffer copies require.
+fn padded_row_bytes(size: u32) -> u32 {
+    (size * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+}
+
+/// Copies a square RGBA8 texture into a new mappable buffer.
+fn encode_readback(
+    gpu: &GpuContext,
+    encoder: &mut wgpu::CommandEncoder,
+    texture: &wgpu::Texture,
+    size: u32,
+) -> wgpu::Buffer {
+    let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("preview readback"),
+        size: u64::from(padded_row_bytes(size)) * u64::from(size),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_row_bytes(size)),
+                rows_per_image: Some(size),
+            },
+        },
+        wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+    );
+    readback
+}
+
+/// The pixels of a mapped [`encode_readback`] buffer without row padding.
+fn read_rows(readback: &wgpu::Buffer, size: u32) -> Vec<u8> {
+    let mapped = readback.slice(..).get_mapped_range();
+    let row_bytes = size as usize * 4;
+    let mut pixels = Vec::with_capacity(row_bytes * size as usize);
+    for row in mapped.chunks_exact(padded_row_bytes(size) as usize) {
+        pixels.extend_from_slice(&row[..row_bytes]);
+    }
+    pixels
 }
 
 #[cfg(test)]
@@ -2022,6 +2075,36 @@ mod tests {
             ),
             "detail must change cloudy weather"
         );
+    }
+
+    #[test]
+    fn captured_image_shows_what_the_preview_renders() {
+        let gpu = Arc::new(GpuContext::new().expect("GPU context"));
+        let renderer = PreviewRenderer::new(&gpu);
+        let resolution = 32;
+        let terrain = TectonicTerrain {
+            faces: std::array::from_fn(|_| vec![-0.5; (resolution * resolution) as usize]),
+            resolution,
+        };
+        let terrain_view = renderer.upload_terrain(&gpu, &terrain);
+        // 100 pixels: rows need padding in the readback buffer.
+        let size = 100;
+        let rendered = renderer.render(&gpu, &uniforms(), &terrain_view, None, None, size);
+        let captured = pollster::block_on(renderer.capture(
+            &gpu,
+            &uniforms(),
+            &terrain_view,
+            None,
+            None,
+            size,
+        ))
+        .expect("capture reads back");
+
+        assert_eq!(captured.len(), (size * size * 4) as usize);
+        assert!(captured.iter().any(|&value| value > 100), "image is black");
+        for (index, (a, b)) in rendered.iter().zip(&captured).enumerate() {
+            assert!(a.abs_diff(*b) <= 1, "byte {index}: {a} vs {b}");
+        }
     }
 
     #[test]

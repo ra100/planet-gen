@@ -38,7 +38,7 @@ Without WebGPU the page says so and links to the desktop app.
 ## Differences from the desktop app
 
 - **Export** offers 1K and 2K and downloads one ZIP. Files are assembled in memory, and WebAssembly has 4 GB of it, so 4K to 16K stay on the desktop.
-- **Save** downloads the planet's JSON file; **Load** opens the browser's file picker. The files are the same on both.
+- **Save** downloads the planet's JSON file; **Load** opens the browser's file picker. The files are the same on both. You can also drop a planet file onto the page. **Save image** downloads the view as a PNG.
 - `?preview=256|512|768|1024|2048` sets the starting preview resolution. A smaller one helps on weak GPUs.
 
 ## Shader compile time

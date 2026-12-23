@@ -500,3 +500,22 @@ Plan: [docs/plans/2026-12-23-001-feat-browser-version-plan.md](docs/plans/2026-1
 | 21.3 | R: set Settings > Pages > Source to GitHub Actions, then check on real GPUs in Chrome, Safari and Firefox | Site loads, planet renders, 2K export downloads | 21.2 | cc:WIP (Chrome on an RTX 4090 checked; Safari and Firefox open) |
 | 21.4 | Chrome lost the GPU 30 s after loading (R, RTX 4090): `diagnose` rebuilt every storm in each inlined support lookup and never finished compiling. Storms are built once per loop pass; map views are a separate pipeline; weather transport is submitted 8 passes at a time | Every pipeline compiles in Chromium (`diagnose` 0.4 s); desktop images identical to the pixel | 21.1 | cc:完了 |
 | 21.5 | The planet shader hung the NVIDIA driver in Chrome too: cloud noise is computed once, limb and disk share one volume pass, and every view is its own pipeline, built when first opened; a note shows while the first start compiles | Planet, clouds, map views and 1K/2K export work in Chrome on an RTX 4090; desktop views unchanged | 21.4 | cc:完了 |
+
+## Phase 22: Quick Improvements
+
+Small, independent improvements before the next long feature, in order of effort.
+
+| Task | 内容 | DoD | Depends | Status |
+|------|------|-----|---------|--------|
+| 22.1 | Undo and redo over whole planet files (`history.rs`); an undo rebuilds only terrain, weather or the view | `undo_and_redo_walk_the_recorded_steps`, `rebuild_is_the_least_work_that_shows_the_change` | - | cc:完了 |
+| 22.2 | SAVE IMAGE: the view at 2048 px or more through the interactive pipeline | `captured_image_shows_what_the_preview_renders` | - | cc:完了 |
+| 22.3 | Open planet files by drop and command-line argument | File argument loads in the app | - | cc:完了 |
+| 22.4 | UI fixes: sliders keep out-of-range values (URANUS, MERCURY), ⊕ and ● glyphs, two-row view bar, Ctrl shortcuts after slow frames, messages expire when idle | `showing_a_slider_keeps_a_value_outside_its_range`, `body_text_has_every_symbol_the_labels_use` | - | cc:完了 |
+| 22.5 | README screenshots retaken, giants and moons added | Screenshots match the UI | 22.4 | cc:完了 |
+| 22.6 | Small: copy a link that opens the planet in the browser version | Link restores every setting | 21.4 | cc:TODO |
+| 22.7 | Small: start with the sun in front of the planet (now a thin crescent) | R's call, changes the default look | - | cc:TODO |
+| 22.8 | Small: Linux ARM and Intel macOS builds in `release.yml` | Bundles pass `--version` | - | cc:TODO |
+| 22.9 | Medium: VENUS and TITAN presets (hot and hazy thick atmospheres) | Colours match spacecraft images | - | cc:TODO |
+| 22.10 | Medium: turntable image sequence from the current view | Frames loop without a jump | 22.2 | cc:TODO |
+| 22.11 | Large: physically based atmosphere (scattering tables, Hillaire 2020) | Limb and twilight match references | - | cc:TODO |
+| 22.12 | Large: finer rivers and valleys from erosion; mantle convection (9c) | Own plans | - | cc:TODO |

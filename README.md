@@ -4,7 +4,7 @@
   <img src="assets/planet-gen-icon.png" width="96" alt="Planet Gen app icon">
 </p>
 
-GPU-accelerated procedural planet generator for VFX. Produces physically plausible rocky planets with plate tectonics, terrain, biomes, climate, weather-driven clouds, and oceans from a handful of input parameters, and exports them as equirectangular textures up to 16K.
+GPU-accelerated procedural planet generator for VFX. Produces physically plausible planets, from cratered moons and Earth-like worlds to ringed gas giants, with plate tectonics, terrain, biomes, climate, weather-driven clouds, and oceans from a handful of input parameters, and exports them as equirectangular textures up to 16K.
 
 Built with Rust, wgpu (WebGPU), and egui.
 
@@ -69,7 +69,9 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 - **Whittaker biome system** — temperature × moisture lookup with altitude zonation (forest, alpine, rock, snow) and polar ice
 - **Atmosphere** — Mie scattering haze and star color temperature tinting from blue O-stars to red M-dwarfs
 - **Night lights** — procedural city lights with cloud occlusion and scattered glow
-- **Lava glow, ocean sun glint, rings** — volcanic emission along plate boundaries, PBR specular on water, Saturn-like rings with gaps, tilt, and planet shadow
+- **Lava glow, ocean sun glint, rings** — volcanic emission along plate boundaries, PBR specular on water, Saturn-like rings in the equatorial plane with gaps and shadows
+- **Rocky and icy worlds** — craters, basins, maria, volcanoes, dust, and frost on airless and thin-air planets; lineae, grooves, and dark lag on ice crusts
+- **Giant planets** — above ~3 M⊕ a gas envelope with banded clouds, jets, and storms, coloured by temperature from Neptune to hot Jupiters
 
 **Clouds**
 - **Weather solver** — persistent GPU weather fields drive bounded ray-marched stratus, convection, and cirrus with lighting and surface shadows
@@ -79,24 +81,33 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 **Workflow**
 - **Instrument-panel UI** — tabbed control rail (Planet, Terrain, Climate, Look, Render), live derived properties, curated presets, and a help overlay (F1 or `?`)
 - **Save and load planets** — every parameter and the viewport state go to a JSON planet file
+- **Undo and redo** — every planet setting, up to 200 steps
+- **Save image** — the current view as a PNG, 2048 px or larger
 - **Selective texture export** — albedo, AO, roughness, cloud density and height, height, emission, water mask, and normals at 2K, 4K, 8K, or 16K, into a folder you choose (remembered between sessions)
 - **Smooth AO** — `ao.png` is a broad, hill-scale occlusion field without pixel speckle; it can optionally be baked into the albedo
 - **Blender add-on** — one-click import of exported textures with an auto-wired Principled BSDF, plus a cloud bridge that adds billow detail to the exported clouds at render time
 
 ## Planet Types
 
-The app ships with curated presets (Planet tab → PRESETS). Each preset is a full parameter bundle; the physics model derives type, tectonics, atmosphere, and climate from distance, mass, and metallicity. All screenshots use seed 42.
+The app ships with curated presets (Planet tab → PRESETS). Each preset is a full parameter bundle; the physics model derives type, tectonics, atmosphere, and climate from distance, mass, and metallicity. All screenshots use seed 42, with the sun moved to the front.
 
 | Preset | Type | Screenshot |
 | --- | --- | --- |
 | **EARTH** — 1.0 AU, 1.0 M⊕ | Terrestrial · PlateTectonics · 14.9 °C | <img src="docs/images/earth.png" width="360"> |
-| **MARS** — 1.52 AU, 0.11 M⊕, dry & cold | Terrestrial · StagnantLid · ThinCO₂ | <img src="docs/images/mars.png" width="360"> |
-| **OCEAN** — no water loss, few landmasses | Terrestrial · 99% ocean | <img src="docs/images/ocean.png" width="360"> |
-| **SNOWBALL** — 2.7 AU, tilted-cold axis | IcyRocky · StagnantLid · −22 °C | <img src="docs/images/snowball.png" width="360"> |
-| **HOTHOUSE** — 0.72 AU, 1.6 M⊕, overcast | Terrestrial · 62 °C base temp | <img src="docs/images/hothouse.png" width="360"> |
+| **MARS** — 1.52 AU, 0.11 M⊕, dry & cold | Terrestrial · StagnantLid · ThinCO₂ · 6 mbar | <img src="docs/images/mars.png" width="360"> |
+| **MOON** — 0.012 M⊕, airless | Terrestrial · StagnantLid · craters and maria | <img src="docs/images/moon.png" width="360"> |
+| **OCEAN** — no water loss, few landmasses | Terrestrial · mostly ocean | <img src="docs/images/ocean.png" width="360"> |
+| **SNOWBALL** — 2.7 AU, tilted-cold axis | IcyRocky · StagnantLid | <img src="docs/images/snowball.png" width="360"> |
+| **HOTHOUSE** — 0.72 AU, 1.6 M⊕, overcast | Terrestrial · thick, cloudy air | <img src="docs/images/hothouse.png" width="360"> |
 | **VOLCANIC** — 26 plates, lava emission | Terrestrial · volcanic glow at plate boundaries | <img src="docs/images/volcanic.png" width="360"> |
 | **RINGED** — 1.05 AU, 1.6 M⊕ with ring system | Terrestrial · Saturn-like rings | <img src="docs/images/ringed.png" width="360"> |
+| **JUPITER** — 5.2 AU, 318 M⊕ | GasGiant · belts, zones, great spot | <img src="docs/images/jupiter.png" width="360"> |
+| **SATURN** — 9.5 AU, 95 M⊕ | GasGiant · muted bands, main rings | <img src="docs/images/saturn.png" width="360"> |
+| **NEPTUNE** — 30 AU, 17 M⊕ | IceGiant · methane blue | <img src="docs/images/neptune.png" width="360"> |
+| **EUROPA** — 5.2 AU, 0.008 M⊕ | IcyRocky · young ice with lineae | <img src="docs/images/europa.png" width="360"> |
 | **HOT ROCKY** — Earth preset at 0.10 AU (Distance slider) | HotRocky · 544 °C | <img src="docs/images/hotrocky.png" width="360"> |
+
+MERCURY, URANUS, WARM JUPITER, HOT JUPITER, GANYMEDE, and CALLISTO come as presets too.
 
 ### Plate history
 
@@ -122,13 +133,17 @@ The app opens with a tabbed control rail on the left, the 3D preview in the midd
 - **Clouds** — Coverage, Opacity, Detail (0 = raw weather field, 1 = billowed margins and bright cores), Structure (0 = the solver's raw field, 1 = weather systems and cloud regimes, preview and export), Advanced > Thin lift, wind strength and transport
 - **Storms** — storm count and size
 
-**Look:** sun azimuth and elevation, star color, relief, night-side development and light color, ring radii/tilt/opacity, lava glow, and per-layer surface and sky toggles.
+**Look:** sun azimuth and elevation, star color, relief, night-side development and light color, ring radii and density, lava glow, and per-layer surface and sky toggles.
 
-**Preview:** Drag to rotate, scroll to zoom, middle-click to pan, double-click to reset. The view bar switches between the lit planet (ALL), texture maps (height, roughness, clouds, cloud density, cloud height, emission, normals, AO), and debug views (plates, temperature, moisture, biome, ocean/ice, boundaries, snow, wind, currents, continentality, pressure).
+**Preview:** Drag to rotate, scroll to zoom, middle-click to pan, double-click to reset. SAVE IMAGE writes the current view, map views included, as a PNG. The view bar switches between the lit planet (ALL), texture maps (height, roughness, clouds, cloud density, cloud height, emission, normals, AO), and debug views (plates, temperature, moisture, biome, ocean/ice, boundaries, snow, wind, currents, continentality, pressure).
+
+**Undo:** UNDO and REDO in the top bar step through planet settings. A slider drag is one step, and turning or zooming the planet is none. Opening a file starts a new history.
+
+**Opening:** use LOAD, drop a planet file onto the window (on Linux this needs X11; Wayland windows do not receive drops yet), or start the app with one: `planet-gen my_planet.json`.
 
 **Saving:** the top bar has SAVE (overwrite the current file), SAVE AS… (choose a new file), SAVE +1 and LOAD. The current file's name sits beside them, with `•` while there are unsaved changes; the window title shows the same. SAVE +1 writes the next version beside the current file and continues on it: `abc.json` → `abc.001.json` → `abc.002.json`. Versions already ending in a number separated by `.`, `_` or `-` keep their style and padding (`abc_01` → `abc_02`, `abc-v3` → `abc-v4`), and the number goes past the highest existing version, so saving from an older one never overwrites a newer one. Trailing numbers longer than four digits (such as a seed in `planet_3185410`) are treated as part of the name. Saves go through a temporary file, so an interrupted save never leaves a truncated file.
 
-**Shortcuts:** `N` new seed, `R` reset view, arrow keys rotate, `+`/`-` zoom, `S` save as…, `Ctrl+S` save (overwrite the current file), `Ctrl+Shift+S` save the next version, `L` load, `F1` or `?` help.
+**Shortcuts:** `N` new seed, `R` reset view, arrow keys rotate, `+`/`-` zoom, `S` save as…, `Ctrl+S` save (overwrite the current file), `Ctrl+Shift+S` save the next version, `L` load, `P` save image, `Ctrl+Z` undo, `Ctrl+Shift+Z` or `Ctrl+Y` redo, `F1` or `?` help.
 
 ### Export
 
@@ -213,6 +228,7 @@ src/
   gpu.rs                -- wgpu device singleton
   planet.rs             -- Planet physics model and derived properties
   planet_file.rs        -- Save/load planet files
+  history.rs            -- Undo and redo
   plates.rs             -- CPU plate generation (Fibonacci sphere, Voronoi, clustering)
   tectonic_history.rs   -- Plate motion history (Euler poles, collisions, rifting)
   terrain_compute.rs    -- GPU terrain, wind field, and erosion pipelines
@@ -256,7 +272,12 @@ See [Plans.md](Plans.md) for the full implementation plan.
 - [x] Phase 13: Blender cloud bridge
 - [x] Phase 14: Preview cloud detail
 - [x] Phase 15: Cloud synthesis
+- [x] Phase 16: Rocky worlds
+- [x] Phase 17: Blender cloud close-ups
+- [x] Phase 18-19: Export progress, downloadable releases
+- [x] Phase 20: Giant planets, icy worlds, and rings
 - [ ] Phase 21: Browser version (check on real GPUs left)
+- [ ] Phase 22: Quick improvements
 
 ## Troubleshooting
 

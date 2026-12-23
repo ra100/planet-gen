@@ -6,15 +6,16 @@ use planet_gen::app::PlanetGenApp;
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     // `--version` lets packaging smoke-test a bundled binary without a GPU.
-    if let Some(arg) = std::env::args().nth(1) {
-        match arg.as_str() {
+    let argument = std::env::args_os().nth(1);
+    if let Some(arg) = &argument {
+        match arg.to_string_lossy().as_ref() {
             "--version" | "-V" => {
                 println!("planet-gen {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
             "--help" | "-h" => {
                 println!(
-                    "planet-gen {}\n{}\n\nUsage: planet-gen [--version | --help]\n\nSet RUST_LOG=info for diagnostics.",
+                    "planet-gen {}\n{}\n\nUsage: planet-gen [PLANET.json | --version | --help]\n\nSet RUST_LOG=info for diagnostics.",
                     env!("CARGO_PKG_VERSION"),
                     env!("CARGO_PKG_DESCRIPTION"),
                 );
@@ -51,7 +52,13 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Planet Gen",
         options,
-        Box::new(|cc| Ok(Box::new(PlanetGenApp::new(cc)?))),
+        Box::new(|cc| {
+            let mut app = PlanetGenApp::new(cc)?;
+            if let Some(path) = argument {
+                app.open_planet_file(path.into());
+            }
+            Ok(Box::new(app))
+        }),
     )
 }
 

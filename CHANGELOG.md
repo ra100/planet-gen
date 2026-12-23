@@ -7,6 +7,22 @@ behaviour).
 
 ## [Unreleased]
 
+### Added
+
+- Undo and redo for every planet setting (Ctrl+Z, Ctrl+Shift+Z).
+- SAVE IMAGE (P) writes the current view as a PNG of at least 2048 px.
+- Planet files open by dropping them onto the window or with
+  `planet-gen FILE.json`.
+
+### Fixed
+
+- Showing a slider no longer changes a planet whose value lies outside the
+  slider's range: URANUS keeps its 97.8° tilt and MERCURY its 1408 h day.
+- The view bar takes two rows instead of six, which leaves more room for the
+  planet, and the ⊕ and ● symbols show instead of empty boxes.
+- Ctrl shortcuts work when a slow frame delays them.
+- Saved and loaded messages disappear without waiting for a mouse move.
+
 ## [0.5.0] - 2026-12-23
 
 ### Added

@@ -80,6 +80,8 @@ pub fn slider_row(
 ) -> bool {
     let modified = is_modified(*value, p.default);
     let slider = egui::Slider::new(value, range)
+        // Showing a slider must not change a planet: URANUS tilts 97.8°.
+        .clamping(egui::SliderClamping::Edits)
         .logarithmic(p.log)
         .text(param_label(p.label, modified))
         .custom_formatter(move |v, _| format!("{:.*}{}", p.digits, v, p.suffix));
@@ -140,7 +142,9 @@ pub fn int_row(
     p: Param,
 ) -> bool {
     let modified = is_modified(*value as f32, p.default);
-    let slider = egui::Slider::new(value, range).text(param_label(p.label, modified));
+    let slider = egui::Slider::new(value, range)
+        .clamping(egui::SliderClamping::Edits)
+        .text(param_label(p.label, modified));
     let response = ui.add(slider).on_hover_text(p.tip);
     if response.double_clicked() && modified {
         *value = p.default as i32;
@@ -187,25 +191,34 @@ pub fn chip_bar<T: Copy + PartialEq>(
     options: &[(T, &'static str)],
     selected: T,
 ) -> Option<T> {
+    ui.horizontal_wrapped(|ui| chips(ui, options, selected))
+        .inner
+}
+
+/// The chips of [`chip_bar`] placed in the caller's layout, so several groups
+/// can share one wrapping row.
+pub fn chips<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    options: &[(T, &'static str)],
+    selected: T,
+) -> Option<T> {
     let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for (id, label) in options {
-            if ui
-                .add(egui::Button::selectable(
-                    *id == selected,
-                    RichText::new(*label).small().color(if *id == selected {
-                        theme::TEXT
-                    } else {
-                        theme::TEXT_DIM
-                    }),
-                ))
-                .clicked()
-            {
-                picked = Some(*id);
-            }
+    ui.spacing_mut().item_spacing.x = 4.0;
+    for (id, label) in options {
+        if ui
+            .add(egui::Button::selectable(
+                *id == selected,
+                RichText::new(*label).small().color(if *id == selected {
+                    theme::TEXT
+                } else {
+                    theme::TEXT_DIM
+                }),
+            ))
+            .clicked()
+        {
+            picked = Some(*id);
         }
-    });
+    }
     picked
 }
 
@@ -387,6 +400,21 @@ mod tests {
             });
         });
         assert!(!runner.shapes.is_empty());
+    }
+
+    #[test]
+    fn showing_a_slider_keeps_a_value_outside_its_range() {
+        let ctx = egui::Context::default();
+        let mut tilt = 97.8f32;
+        let mut plates = 90i32;
+        let mut changed = false;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                changed |= slider_row(ui, &mut tilt, 0.0..=90.0, Param::new("Tilt", "", 23.4));
+                changed |= int_row(ui, &mut plates, 0..=40, Param::new("Plates", "", 0.0));
+            });
+        });
+        assert_eq!((tilt, plates, changed), (97.8, 90, false));
     }
 
     #[test]

@@ -7,6 +7,7 @@ use crate::cloud_synthesis::{
 };
 use crate::export::{self, ExportConfig, ExportHandle, ExportLayers, ExportProgress};
 use crate::gpu::GpuContext;
+use crate::history::{History, Rebuild, rebuild_between};
 use crate::planet::{DerivedProperties, PlanetParams, SurfaceOverrides};
 use crate::planet_file::{self, PlanetFile};
 use crate::plates::generate_plates;
@@ -30,6 +31,12 @@ struct TerrainJob {
     started: web_time::Instant,
 }
 
+/// A picture of the viewport on its way to `path` (browser: a download).
+struct ImageJob {
+    path: std::path::PathBuf,
+    png: Pending<Result<Vec<u8>, String>>,
+}
+
 /// Name and contents of a file the user picked in the browser.
 type PickedFile = (String, Vec<u8>);
 
@@ -39,6 +46,18 @@ struct ErosionJob {
     iterations: u32,
     result: Result<(), crate::terrain_compute::ErosionError>,
     started: web_time::Instant,
+}
+
+/// Side of a saved viewport picture, unless the viewport itself is larger.
+const SAVED_IMAGE_SIZE: u32 = 2048;
+
+/// What the preview shader reads besides the renderer's own buffers.
+struct PreviewInputs<'a> {
+    uniforms: PreviewUniforms,
+    cubemap: &'a wgpu::TextureView,
+    clouds: Option<&'a wgpu::TextureView>,
+    /// Cloud mass and geometry cubemaps.
+    weather: Option<(&'a wgpu::TextureView, &'a wgpu::TextureView)>,
 }
 
 pub struct PlanetGenApp {
@@ -133,6 +152,7 @@ pub struct PlanetGenApp {
     /// Browser file picker result: file name and contents, `None` if cancelled.
     planet_file_pick: Option<Pending<Option<PickedFile>>>,
     erosion_job: Option<Pending<ErosionJob>>,
+    image_job: Option<ImageJob>,
     /// Repaints the app when browser-side GPU work finishes.
     egui_ctx: egui::Context,
     /// Browser only: GPU errors reported asynchronously, shown in the banner.
@@ -192,6 +212,8 @@ pub struct PlanetGenApp {
     /// Settings as last saved to or loaded from `last_file_path`; the
     /// unsaved-changes marker compares against it.
     saved_settings: Option<PlanetFile>,
+    /// Undo and redo steps since the current file was opened.
+    history: History,
     /// Window title last sent to the viewport, so it is only resent on change.
     window_title: String,
     /// Canvas rect captured during the current frame's CentralPanel layout;
@@ -333,6 +355,7 @@ impl PlanetGenApp {
             terrain_job: None,
             planet_file_pick: None,
             erosion_job: None,
+            image_job: None,
             egui_ctx: cc.egui_ctx.clone(),
             uncaptured_error,
             deferred_input: Vec::new(),
@@ -377,6 +400,7 @@ impl PlanetGenApp {
             gpu_device_lost: false,
             file_msg: None,
             saved_settings: None,
+            history: History::new(PlanetFile::default()),
             window_title: String::new(),
             last_file_path: None,
             hud_rect: egui::Rect::NOTHING,
@@ -671,16 +695,27 @@ impl PlanetGenApp {
         self.cloud_synthesis_key = key;
     }
 
-    fn render_preview(&mut self) {
-        self.sync_cloud_synthesis();
-        if let Some(ref cubemap_view) = self.cached_cubemap_view {
-            let uniforms = self.build_uniforms();
-            let size = self.viewport_render_size;
+    /// Everything the preview shader reads, once there is terrain to show.
+    fn preview_inputs(&self) -> Option<PreviewInputs<'_>> {
+        Some(PreviewInputs {
+            uniforms: self.build_uniforms(),
+            cubemap: self.cached_cubemap_view.as_ref()?,
             // Debug views 16/17 use continentality/pressure cubemap in the cloud_tex slot
-            let cloud_ref = self.dynamics.as_ref().map(|dynamics| match self.view_mode {
+            clouds: self.dynamics.as_ref().map(|dynamics| match self.view_mode {
                 17 => &dynamics.pressure,
                 _ => &dynamics.wind_continentality,
-            });
+            }),
+            weather: self
+                .weather
+                .as_ref()
+                .map(|weather| (&weather.front().mass, &weather.front().geometry)),
+        })
+    }
+
+    fn render_preview(&mut self) {
+        self.sync_cloud_synthesis();
+        if self.cached_cubemap_view.is_some() {
+            let size = self.viewport_render_size;
             let renderer = Arc::clone(&self.render_state.renderer);
             let texture_id = self.texture_id;
             self.preview_renderer
@@ -692,16 +727,14 @@ impl PlanetGenApp {
                         texture_id,
                     );
                 });
-            let weather_views = self
-                .weather
-                .as_ref()
-                .map(|weather| (&weather.front().mass, &weather.front().geometry));
+        }
+        if let Some(inputs) = self.preview_inputs() {
             self.preview_renderer.render_interactive(
                 &self.gpu,
-                &uniforms,
-                cubemap_view,
-                cloud_ref,
-                weather_views,
+                &inputs.uniforms,
+                inputs.cubemap,
+                inputs.clouds,
+                inputs.weather,
             );
             #[cfg(target_arch = "wasm32")]
             self.gpu
@@ -709,6 +742,75 @@ impl PlanetGenApp {
                 .on_submitted_work_done(crate::web::hide_loading);
         }
         self.needs_render = false;
+    }
+
+    /// The export releases the preview's weather, so there is nothing
+    /// complete to photograph until it ends.
+    fn can_save_image(&self) -> bool {
+        self.cached_cubemap_view.is_some()
+            && self.export_handle.is_none()
+            && self.image_job.is_none()
+            && !self.gpu_failed.load(Ordering::Relaxed)
+    }
+
+    /// Save the viewport as a PNG, at least [`SAVED_IMAGE_SIZE`] pixels
+    /// square. Desktop: into a file chosen in a dialog; browser: a download.
+    fn save_image(&mut self, ctx: &egui::Context) {
+        if !self.can_save_image() {
+            return;
+        }
+        let name = std::path::PathBuf::from(planet_file::default_filename(&self.planet_name))
+            .with_extension("png");
+        #[cfg(target_arch = "wasm32")]
+        let path = name;
+        #[cfg(not(target_arch = "wasm32"))]
+        let path = {
+            let mut dialog = rfd::FileDialog::new()
+                .set_file_name(name.to_string_lossy())
+                .add_filter("PNG image", &["png"]);
+            if let Some(dir) = self.last_file_path.as_ref().and_then(|p| p.parent()) {
+                dialog = dialog.set_directory(dir);
+            }
+            let Some(mut path) = dialog.save_file() else {
+                return; // dialog cancelled
+            };
+            if path
+                .extension()
+                .is_none_or(|e| !e.eq_ignore_ascii_case("png"))
+            {
+                path.as_mut_os_string().push(".png");
+            }
+            path
+        };
+        self.sync_cloud_synthesis();
+        let size = self.viewport_render_size.max(SAVED_IMAGE_SIZE);
+        let Some(inputs) = self.preview_inputs() else {
+            return;
+        };
+        let pixels = self.preview_renderer.capture(
+            &self.gpu,
+            &inputs.uniforms,
+            inputs.cubemap,
+            inputs.clouds,
+            inputs.weather,
+            size,
+        );
+        let png = Pending::spawn(ctx, async move { encode_png(&pixels.await?, size) });
+        self.image_job = Some(ImageJob { path, png });
+        ctx.request_repaint();
+    }
+
+    fn poll_image_job(&mut self) {
+        let Some(result) = self.image_job.as_ref().and_then(|job| job.png.take()) else {
+            return;
+        };
+        let Some(ImageJob { path, .. }) = self.image_job.take() else {
+            return;
+        };
+        match result.and_then(|png| store_file(&path, "image/png", &png)) {
+            Ok(()) => self.set_file_msg(true, format!("saved {}", path.display())),
+            Err(e) => self.set_file_msg(false, format!("image not saved: {e}")),
+        }
     }
 
     fn request_weather(&mut self, ocean_level: f32) {
@@ -1072,25 +1174,41 @@ impl PlanetGenApp {
             zoom_out,
             help,
             escape,
+            undo,
+            redo,
+            image,
         ) = ctx.input(|input| {
-            let ctrl = input.modifiers.ctrl || input.modifiers.command;
-            let s = input.key_pressed(egui::Key::S);
+            use egui::Key;
+            // Modifiers of the key press itself: after a slow frame the
+            // input state already shows them released.
+            let pressed = |wanted: Key, ctrl: bool, shift: Option<bool>| {
+                input.events.iter().any(|event| {
+                    matches!(event, egui::Event::Key { key, pressed: true, modifiers, .. }
+                        if *key == wanted
+                            && (modifiers.ctrl || modifiers.command) == ctrl
+                            && shift.is_none_or(|shift| modifiers.shift == shift))
+                })
+            };
             (
-                input.key_pressed(egui::Key::N),
-                input.key_pressed(egui::Key::R),
-                s && !ctrl,
-                s && ctrl && !input.modifiers.shift,
-                s && ctrl && input.modifiers.shift,
-                input.key_pressed(egui::Key::L),
-                input.key_pressed(egui::Key::ArrowLeft),
-                input.key_pressed(egui::Key::ArrowRight),
-                input.key_pressed(egui::Key::ArrowUp),
-                input.key_pressed(egui::Key::ArrowDown),
-                input.key_pressed(egui::Key::Plus) || input.key_pressed(egui::Key::Equals),
-                input.key_pressed(egui::Key::Minus),
-                input.key_pressed(egui::Key::F1)
-                    || (input.key_pressed(egui::Key::Slash) && input.modifiers.shift),
-                input.key_pressed(egui::Key::Escape),
+                pressed(Key::N, false, None),
+                pressed(Key::R, false, None),
+                pressed(Key::S, false, None),
+                pressed(Key::S, true, Some(false)),
+                pressed(Key::S, true, Some(true)),
+                pressed(Key::L, false, None),
+                input.key_pressed(Key::ArrowLeft),
+                input.key_pressed(Key::ArrowRight),
+                input.key_pressed(Key::ArrowUp),
+                input.key_pressed(Key::ArrowDown),
+                input.key_pressed(Key::Plus) || input.key_pressed(Key::Equals),
+                input.key_pressed(Key::Minus),
+                input.key_pressed(Key::F1)
+                    || input.key_pressed(Key::Questionmark)
+                    || pressed(Key::Slash, false, Some(true)),
+                input.key_pressed(Key::Escape),
+                pressed(Key::Z, true, Some(false)),
+                pressed(Key::Z, true, Some(true)) || pressed(Key::Y, true, None),
+                pressed(Key::P, false, None),
             )
         });
 
@@ -1099,6 +1217,15 @@ impl PlanetGenApp {
         }
         if escape && self.show_help {
             self.show_help = false;
+        }
+        if undo {
+            self.undo();
+        }
+        if redo {
+            self.redo();
+        }
+        if image {
+            self.save_image(ctx);
         }
         if randomize_seed {
             self.params.seed = rand_seed();
@@ -1480,6 +1607,38 @@ impl PlanetGenApp {
         self.needs_terrain = true;
     }
 
+    fn undo(&mut self) {
+        let now = self.collect_settings();
+        if let Some(file) = self.history.undo(&now) {
+            self.restore_settings(&now, &file);
+        }
+    }
+
+    fn redo(&mut self) {
+        let now = self.collect_settings();
+        if let Some(file) = self.history.redo(&now) {
+            self.restore_settings(&now, &file);
+        }
+    }
+
+    /// Goes from the settings `now` to `file`, redoing only the work that
+    /// their differences need.
+    fn restore_settings(&mut self, now: &PlanetFile, file: &PlanetFile) {
+        let terrain_was_due = self.needs_terrain;
+        self.apply_settings(file);
+        match rebuild_between(now, file) {
+            Rebuild::Terrain => {}
+            Rebuild::Weather => {
+                self.needs_terrain = terrain_was_due;
+                self.invalidate_weather();
+            }
+            Rebuild::View => {
+                self.needs_terrain = terrain_was_due;
+                self.needs_render = true;
+            }
+        }
+    }
+
     fn set_file_msg(&mut self, ok: bool, text: String) {
         let until = web_time::Instant::now() + std::time::Duration::from_secs(8);
         self.file_msg = Some((ok, text, until));
@@ -1492,7 +1651,7 @@ impl PlanetGenApp {
         let file = self.collect_settings();
         let result = serde_json::to_string_pretty(&file)
             .map_err(|e| e.to_string())
-            .and_then(|json| store_file(path, json.as_bytes()));
+            .and_then(|json| store_file(path, "application/json", json.as_bytes()));
         match result {
             Ok(()) => {
                 self.set_file_msg(true, format!("saved {}", path.display()));
@@ -1665,21 +1824,48 @@ impl PlanetGenApp {
         let Some((name, bytes)) = picked else {
             return; // picker cancelled
         };
-        let json = match String::from_utf8(bytes) {
-            Ok(json) => json,
-            Err(_) => {
-                self.set_file_msg(false, format!("{name} is not a UTF-8 planet file"));
-                return;
-            }
-        };
-        match planet_file::checked_load(&json) {
+        self.open_planet(std::path::PathBuf::from(name), &bytes);
+    }
+
+    /// Applies the planet file `bytes` read from `path`, all-or-nothing, and
+    /// makes it the current file. Undo starts over with the opened planet.
+    fn open_planet(&mut self, path: std::path::PathBuf, bytes: &[u8]) {
+        let file = std::str::from_utf8(bytes)
+            .map_err(|_| "not a text file".to_owned())
+            .and_then(planet_file::checked_load);
+        match file {
             Ok(file) => {
                 self.apply_settings(&file);
-                self.last_file_path = Some(std::path::PathBuf::from(&name));
-                self.saved_settings = Some(self.collect_settings());
-                self.set_file_msg(true, format!("loaded {name}"));
+                self.set_file_msg(true, format!("loaded {}", path.display()));
+                self.last_file_path = Some(path);
+                // Compare against the app's own view of the file so fields it
+                // normalises on load do not read as edits.
+                let settings = self.collect_settings();
+                self.history = History::new(settings.clone());
+                self.saved_settings = Some(settings);
             }
-            Err(e) => self.set_file_msg(false, e),
+            Err(e) => self.set_file_msg(false, format!("{} not loaded: {e}", path.display())),
+        }
+    }
+
+    /// Opens a planet file dropped onto the window. Browsers hand over the
+    /// contents, the desktop the path.
+    fn open_dropped_file(&mut self, ctx: &egui::Context) {
+        let Some(file) = ctx.input(|input| input.raw.dropped_files.first().cloned()) else {
+            return;
+        };
+        match (file.bytes, file.path) {
+            (Some(bytes), _) => self.open_planet(file.name.into(), &bytes),
+            (None, Some(path)) => self.open_planet_file(path),
+            (None, None) => {}
+        }
+    }
+
+    /// Reads and opens the planet file at `path`.
+    pub fn open_planet_file(&mut self, path: std::path::PathBuf) {
+        match std::fs::read(&path) {
+            Ok(bytes) => self.open_planet(path, &bytes),
+            Err(e) => self.set_file_msg(false, format!("{} not read: {e}", path.display())),
         }
     }
 
@@ -1690,20 +1876,7 @@ impl PlanetGenApp {
             dialog = dialog.set_directory(dir);
         }
         if let Some(path) = dialog.pick_file() {
-            match std::fs::read_to_string(&path) {
-                Ok(json) => match planet_file::checked_load(&json) {
-                    Ok(file) => {
-                        self.apply_settings(&file);
-                        self.last_file_path = Some(path.clone());
-                        // Compare against the app's own view of the file so
-                        // fields it normalises on load do not read as edits.
-                        self.saved_settings = Some(self.collect_settings());
-                        self.set_file_msg(true, format!("loaded {}", path.display()));
-                    }
-                    Err(e) => self.set_file_msg(false, e),
-                },
-                Err(e) => self.set_file_msg(false, format!("read failed: {e}")),
-            }
+            self.open_planet_file(path);
         } // dialog cancelled — silent no-op
         ctx.request_repaint();
     }
@@ -1787,10 +1960,25 @@ impl PlanetGenApp {
                 }
                 if ui
                     .small_button(RichText::new("LOAD").color(theme::TEXT_DIM))
-                    .on_hover_text("Load parameters from a JSON file (L)")
+                    .on_hover_text("Load a planet file (L), or drop one onto the window")
                     .clicked()
                 {
                     self.load_planet_file(ctx);
+                }
+                ui.add_space(12.0);
+                let step = |ui: &mut egui::Ui, enabled: bool, label: &str, tip: &str| {
+                    ui.add_enabled(
+                        enabled,
+                        egui::Button::new(RichText::new(label).color(theme::TEXT_DIM)).small(),
+                    )
+                    .on_hover_text(tip)
+                    .clicked()
+                };
+                if step(ui, self.history.can_undo(), "UNDO", "Undo (Ctrl+Z)") {
+                    self.undo();
+                }
+                if step(ui, self.history.can_redo(), "REDO", "Redo (Ctrl+Shift+Z)") {
+                    self.redo();
                 }
                 if let Some(name) = self.last_file_path.as_ref().and_then(|p| p.file_name()) {
                     let dirty = self.has_unsaved_changes();
@@ -2753,32 +2941,17 @@ impl PlanetGenApp {
 
     fn viewport_header(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("viewport_bar").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let group_label = |ui: &mut egui::Ui, t: &str| {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(t).small().color(theme::TEXT_FAINT));
-                };
-                group_label(ui, "SHADE");
-                if let Some(id) =
-                    widgets::chip_bar(ui, &view_opts(ViewGroup::Shaded), self.view_mode)
-                {
-                    self.view_mode = id;
-                    self.needs_render = true;
-                }
-                group_label(ui, "MAPS");
-                if let Some(id) = widgets::chip_bar(ui, &view_opts(ViewGroup::Maps), self.view_mode)
-                {
-                    self.view_mode = id;
-                    self.needs_render = true;
-                }
-                group_label(ui, "DEBUG");
-                if let Some(id) =
-                    widgets::chip_bar(ui, &view_opts(ViewGroup::Debug), self.view_mode)
-                {
-                    self.view_mode = id;
-                    self.needs_render = true;
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Tight enough that each row of chips fits the default window.
+            ui.spacing_mut().button_padding.x = 7.0;
+            let mut picked = None;
+            let group_label = |ui: &mut egui::Ui, t: &str| {
+                ui.label(RichText::new(t).small().color(theme::TEXT_FAINT));
+            };
+            // The buttons take their width first; the chips wrap in the rest.
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 0.0),
+                egui::Layout::right_to_left(egui::Align::Min),
+                |ui| {
                     if ui
                         .small_button(RichText::new("RESET VIEW").color(theme::TEXT_DIM))
                         .on_hover_text("Reset rotation, zoom and pan (R)")
@@ -2786,8 +2959,39 @@ impl PlanetGenApp {
                     {
                         self.reset_preview();
                     }
-                });
+                    if ui
+                        .add_enabled(
+                            self.can_save_image(),
+                            egui::Button::new(RichText::new("SAVE IMAGE").color(theme::TEXT_DIM))
+                                .small(),
+                        )
+                        .on_hover_text("Save this view as a PNG (P)")
+                        .clicked()
+                    {
+                        self.save_image(ctx);
+                    }
+                    ui.with_layout(
+                        egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                        |ui| {
+                            group_label(ui, "SHADE");
+                            let shaded = view_opts(ViewGroup::Shaded);
+                            picked = widgets::chips(ui, &shaded, self.view_mode);
+                            group_label(ui, "MAPS");
+                            let maps = view_opts(ViewGroup::Maps);
+                            picked = picked.or(widgets::chips(ui, &maps, self.view_mode));
+                        },
+                    );
+                },
+            );
+            ui.horizontal_wrapped(|ui| {
+                group_label(ui, "DEBUG");
+                let debug = view_opts(ViewGroup::Debug);
+                picked = picked.or(widgets::chips(ui, &debug, self.view_mode));
             });
+            if let Some(id) = picked {
+                self.view_mode = id;
+                self.needs_render = true;
+            }
             match self.view_mode {
                 20 => widgets::dim(
                     ui,
@@ -3190,7 +3394,10 @@ impl PlanetGenApp {
                     ("S", "Save as… dialog (remembers folder)"),
                     ("Ctrl/⌘ S", "Save: overwrite current file"),
                     ("Ctrl/⌘ ⇧ S", "Save next version (abc.001 → abc.002)"),
-                    ("L", "Load… dialog (last folder)"),
+                    ("L", "Load… dialog (last folder), or drop a file"),
+                    ("P", "Save the viewport as a PNG"),
+                    ("Ctrl/⌘ Z", "Undo"),
+                    ("Ctrl/⌘ ⇧ Z", "Redo (also Ctrl/⌘ Y)"),
                     ("← → ↑ ↓", "Rotate planet"),
                     ("+ / −", "Zoom in / out"),
                     ("Drag", "Rotate planet"),
@@ -3236,10 +3443,14 @@ impl eframe::App for PlanetGenApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Expire transient save/load feedback.
-        if let Some((_, _, until)) = &self.file_msg
-            && *until <= web_time::Instant::now()
-        {
-            self.file_msg = None;
+        if let Some((_, _, until)) = &self.file_msg {
+            let left = until.saturating_duration_since(web_time::Instant::now());
+            if left.is_zero() {
+                self.file_msg = None;
+            } else {
+                // An idle app draws no frames; wake it to clear the message.
+                ctx.request_repaint_after(left);
+            }
         }
         if !self.deferred_input.is_empty() {
             ctx.request_repaint();
@@ -3248,6 +3459,8 @@ impl eframe::App for PlanetGenApp {
         self.poll_terrain_job();
         self.poll_erosion_job();
         self.poll_planet_file_pick();
+        self.poll_image_job();
+        self.open_dropped_file(ctx);
         if let Some(error) = self
             .uncaptured_error
             .lock()
@@ -3379,16 +3592,17 @@ impl eframe::App for PlanetGenApp {
                         self.needs_render = true;
                     }
                 } else {
-                    ui.centered_and_justified(|ui| {
-                        ui.spinner();
-                    });
-                    ui.centered_and_justified(|ui| {
-                        ui.label(
-                            RichText::new("GENERATING TERRAIN")
-                                .monospace()
-                                .size(10.5)
-                                .color(theme::TEXT_FAINT),
-                        );
+                    let row = egui::Rect::from_center_size(rect.center(), egui::vec2(side, 48.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("GENERATING TERRAIN")
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(theme::TEXT_FAINT),
+                            );
+                        });
                     });
                 }
 
@@ -3444,6 +3658,23 @@ impl eframe::App for PlanetGenApp {
         }
 
         self.hud_overlay(ctx);
+        if ctx.input(|input| !input.raw.hovered_files.is_empty()) {
+            widgets::hud_chip(
+                ctx,
+                egui::Id::new("hud_drop"),
+                self.hud_rect,
+                egui::Align2::CENTER_CENTER,
+                0.0,
+                |ui| {
+                    ui.label(
+                        RichText::new("DROP TO LOAD PLANET")
+                            .monospace()
+                            .size(11.0)
+                            .color(theme::TEXT),
+                    );
+                },
+            );
+        }
         self.help_window(ctx);
 
         // Two-frame terrain generation:
@@ -3494,6 +3725,11 @@ impl eframe::App for PlanetGenApp {
             && !self.gpu_failed.load(Ordering::Relaxed)
         {
             self.render_preview();
+        }
+        // A drag or typed edit becomes one undo step when it ends.
+        if !mouse_busy && !ctx.wants_keyboard_input() {
+            let settings = self.collect_settings();
+            self.history.record(&settings);
         }
     }
 
@@ -3572,21 +3808,41 @@ fn rot3_orthonormalize(m: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
     [r0, r1, cross(r0, r1)]
 }
 
-/// Saves a planet file: natively to `path`, in the browser as a download
-/// named after its file name.
-fn store_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+/// Saves a file: natively to `path`, in the browser as a download of type
+/// `mime` named after its file name.
+fn store_file(path: &std::path::Path, mime: &str, bytes: &[u8]) -> Result<(), String> {
     #[cfg(target_arch = "wasm32")]
     {
         let name = path.file_name().map_or_else(
             || "planet.json".to_owned(),
             |n| n.to_string_lossy().into_owned(),
         );
-        crate::web::download_bytes(&name, "application/json", bytes)
+        crate::web::download_bytes(&name, mime, bytes)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        let _ = mime;
         write_atomically(path, bytes).map_err(|e| e.to_string())
     }
+}
+
+/// Encodes square, display-encoded RGBA rows as an opaque PNG.
+fn encode_png(rgba: &[u8], size: u32) -> Result<Vec<u8>, String> {
+    let rgb: Vec<u8> = rgba
+        .chunks_exact(4)
+        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+        .collect();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::write_buffer_with_format(
+        &mut png,
+        &rgb,
+        size,
+        size,
+        image::ExtendedColorType::Rgb8,
+        image::ImageFormat::Png,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(png.into_inner())
 }
 
 /// Write `bytes` to `path` via a temporary file in the same folder and a

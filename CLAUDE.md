@@ -25,6 +25,7 @@ src/
   export.rs       — Tiled EXR export, including six-channel cloud reconstruction output
   web.rs          — Browser build (wasm32): WebGPU setup, loading/failure screen, downloads
   task.rs, storage.rs, exr_memory.rs, zip_store.rs — Platform split: background jobs, export files, web EXR/ZIP writers
+  history.rs      — Undo/redo over whole planet settings; decides what an undo must rebuild
   planet.rs       — PlanetParams, DerivedProperties, physics model
   lib.rs          — Module declarations
   shaders/
