@@ -10,6 +10,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::export::{direction_to_face_uv, face_uv_to_direction};
+use crate::task::Pacer;
 use crate::terrain_compute::TectonicTerrain;
 
 /// Face resolution of the occlusion field (about 0.18° per texel).
@@ -39,7 +40,7 @@ pub struct BroadAoField {
 impl BroadAoField {
     /// Builds the field from the export terrain. Heights below `ocean_level`
     /// are flattened to it so the sea floor never occludes the coast.
-    pub fn from_terrain(
+    pub async fn from_terrain(
         terrain: &TectonicTerrain,
         ocean_level: f32,
         cancel: &AtomicBool,
@@ -51,12 +52,14 @@ impl BroadAoField {
             .min(terrain.resolution)
             .max(MIN_LEVEL_RESOLUTION);
         let base = downsample(terrain, resolution, ocean_level);
+        let mut pacer = Pacer::default();
         let mut levels = Vec::with_capacity(LEVEL_DIVISORS.len());
         for divisor in LEVEL_DIVISORS {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Cancelled while building broad AO".into());
             }
             let level_resolution = (resolution / divisor).max(MIN_LEVEL_RESOLUTION);
+            pacer.pause_if_due().await;
             levels.push(spherical_downsample(&base, level_resolution));
         }
 
@@ -64,7 +67,10 @@ impl BroadAoField {
         let faces = {
             let mut faces: [Vec<f32>; 6] = Default::default();
             for (face, slot) in faces.iter_mut().enumerate() {
-                *slot = occlusion_face(&levels, face, resolution, cancel)?;
+                for y in 0..resolution {
+                    pacer.pause_if_due().await;
+                    slot.extend(occlusion_row(&levels, face, resolution, y, cancel)?);
+                }
             }
             faces
         };
@@ -206,28 +212,37 @@ fn sample_height(level: &TectonicTerrain, direction: [f32; 3]) -> f32 {
     top + (bottom - top) * ty
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn occlusion_face(
     levels: &[TectonicTerrain],
     face: usize,
     resolution: u32,
     cancel: &AtomicBool,
 ) -> Result<Vec<f32>, String> {
-    let res = resolution as usize;
-    let mut out = Vec::with_capacity(res * res);
-    for y in 0..res {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled while building broad AO".into());
-        }
-        for x in 0..res {
-            let direction = normalize(face_uv_to_direction(
-                face,
-                x as f32 / (res - 1) as f32,
-                y as f32 / (res - 1) as f32,
-            ));
-            out.push(occlusion_at(levels, direction));
-        }
+    let mut out = Vec::with_capacity((resolution * resolution) as usize);
+    for y in 0..resolution {
+        out.extend(occlusion_row(levels, face, resolution, y, cancel)?);
     }
     Ok(out)
+}
+
+fn occlusion_row(
+    levels: &[TectonicTerrain],
+    face: usize,
+    resolution: u32,
+    y: u32,
+    cancel: &AtomicBool,
+) -> Result<Vec<f32>, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled while building broad AO".into());
+    }
+    let last = (resolution - 1) as f32;
+    Ok((0..resolution)
+        .map(|x| {
+            let direction = normalize(face_uv_to_direction(face, x as f32 / last, y as f32 / last));
+            occlusion_at(levels, direction)
+        })
+        .collect())
 }
 
 fn occlusion_at(levels: &[TectonicTerrain], direction: [f32; 3]) -> f32 {
@@ -295,6 +310,11 @@ fn normalize(v: [f32; 3]) -> [f32; 3] {
 mod tests {
     use super::*;
 
+    fn build(terrain: &TectonicTerrain, ocean_level: f32) -> BroadAoField {
+        let cancel = AtomicBool::new(false);
+        pollster::block_on(BroadAoField::from_terrain(terrain, ocean_level, &cancel)).unwrap()
+    }
+
     fn terrain(resolution: u32, height: impl Fn([f32; 3]) -> f32) -> TectonicTerrain {
         let res = resolution as usize;
         let faces = std::array::from_fn(|face| {
@@ -311,8 +331,7 @@ mod tests {
 
     #[test]
     fn flat_terrain_is_unoccluded() {
-        let field = BroadAoField::from_terrain(&terrain(64, |_| 0.4), 0.0, &AtomicBool::new(false))
-            .unwrap();
+        let field = build(&terrain(64, |_| 0.4), 0.0);
         for face in 0..6 {
             assert!((field.sample(face, 0.3, 0.7) - 1.0).abs() < 1e-5);
         }
@@ -325,8 +344,7 @@ mod tests {
             let angle = p[2].clamp(-1.0, 1.0).acos();
             0.2 + 0.4 * smoothstep(0.0, 0.3, angle)
         };
-        let field =
-            BroadAoField::from_terrain(&terrain(256, bowl), -1.0, &AtomicBool::new(false)).unwrap();
+        let field = build(&terrain(256, bowl), -1.0);
         let floor = field.sample(4, 0.5, 0.5);
         let plain = field.sample(0, 0.5, 0.5);
         assert!(floor < 0.9, "basin floor should be occluded: {floor}");
@@ -346,7 +364,7 @@ mod tests {
                 }
             }
         }
-        let field = BroadAoField::from_terrain(&flat, 0.0, &AtomicBool::new(false)).unwrap();
+        let field = build(&flat, 0.0);
         let samples: Vec<f32> = (0..32)
             .map(|i| field.sample(2, 0.2 + i as f32 * 0.019, 0.5))
             .collect();
@@ -359,8 +377,7 @@ mod tests {
     fn ocean_is_flattened_before_occlusion() {
         // A deep ocean basin below sea level does not darken the coast beside it.
         let basin = |p: [f32; 3]| if p[0] < 0.0 { -0.9 } else { 0.1 };
-        let field =
-            BroadAoField::from_terrain(&terrain(128, basin), 0.0, &AtomicBool::new(false)).unwrap();
+        let field = build(&terrain(128, basin), 0.0);
         // +Z face, just on the land side of the x = 0 coastline.
         let coast = field.sample(4, 0.53, 0.5);
         assert!((coast - 1.0).abs() < 1e-3, "coast stays lit: {coast}");

@@ -4450,7 +4450,7 @@ async fn export_planet(
     let bake_ao = layers.albedo && config.albedo_ao.is_some();
     let broad_ao = if layers.ao || bake_ao {
         progress.begin("broad_ao");
-        Some(BroadAoField::from_terrain(&terrain, ocean_level, cancel)?)
+        Some(BroadAoField::from_terrain(&terrain, ocean_level, cancel).await?)
     } else {
         None
     };
