@@ -486,3 +486,15 @@ Plan: [docs/plans/2026-10-28-001-feat-giants-icy-worlds-rings-plan.md](docs/plan
 | 20.5 | Icy crusts: ice crust AUTO beyond 1.2-1.8 frost lines, age-darkened ice, lineae and chaos, grooved terrain, fresh-crater ice, brighter photometry | `icy_moons_get_an_ice_crust`; Europa 0.67, Ganymede 0.43, Callisto 0.22 (green geometric albedo; targets 0.67, 0.43, 0.20) | 20.2 | cc:完了 [d0896c1] |
 | 20.6 | Controls and presets: Envelope and Ice crust overrides, planet-file fields; JUPITER, SATURN, URANUS, NEPTUNE, HOT JUPITER, EUROPA, GANYMEDE, CALLISTO | Earth preview captures and export (albedo, clouds) byte-identical to main at water loss 0.5 and 0.35 | 20.3, 20.5 | cc:完了 [d0896c1] |
 | 20.7 | R's review: storm swirl moved points by its tangent-plane rebuild even at zero twist (straight seams near vortices), now moves by the twist offset; Distance down to 0.01 AU; WARM JUPITER preset at 1 AU with tan class II belts | Seams gone in R's planet file at 1536 px; geometric albedos of Jupiter, Saturn, Uranus, Neptune and HOT JUPITER within 0.001 of 20.3; Earth and RINGED captures byte-identical | 20.3 | cc:完了 [bde606d] |
+
+## Phase 21: Browser Version
+
+The app also builds for WebAssembly + WebGPU and is published to GitHub Pages from `main`. WebGL cannot run it: every layer comes from compute shaders.
+
+Plan: [docs/plans/2026-12-23-001-feat-browser-version-plan.md](docs/plans/2026-12-23-001-feat-browser-version-plan.md) · Notes: [docs/WEB.md](docs/WEB.md)
+
+| Task | 内容 | DoD | Depends | Status |
+|------|------|-----|---------|--------|
+| 21.1 | Async GPU readbacks and export; platform modules for jobs, files, EXR and ZIP; browser entry point, downloads, failure screen | wasm32 clippy clean; `rows_generated_in_order_match_the_worker_threads`; desktop tests unchanged | - | cc:完了 [c7abe7b] |
+| 21.2 | `pages.yml` builds the site with trunk on pull requests and publishes `main`; docs | Workflow green on the PR | 21.1 | cc:完了 |
+| 21.3 | R: set Settings > Pages > Source to GitHub Actions, then check on real GPUs in Chrome, Safari and Firefox | Site loads, planet renders, 2K export downloads | 21.2 | cc:TODO |

@@ -12,6 +12,10 @@ Built with Rust, wgpu (WebGPU), and egui.
   <img src="docs/images/earth.png" width="900" alt="Planet Gen: Earth-like terrestrial planet with plate tectonics, biomes, clouds, and atmosphere in the real-time preview">
 </p>
 
+## Try it in your browser
+
+**<https://ra100.github.io/planet-gen/>** runs the app without installing anything. It needs a browser with WebGPU: current Chrome or Edge, Safari 26 or newer, or Firefox on Windows and Apple Silicon Macs. Exports go up to 2K there; use the desktop app for 4K to 16K. Details: [docs/WEB.md](docs/WEB.md).
+
 ## Download
 
 Grab the latest build from the [Releases page](https://github.com/ra100/planet-gen/releases/latest). Nothing else needs to be installed.
@@ -46,6 +50,8 @@ Requires a recent stable Rust toolchain and OpenEXR for the native EXR writer:
 - **Linux:** `apt install libopenexr-dev pkg-config`
 - **macOS:** `brew install openexr`
 - **Windows:** `vcpkg install openexr:x64-windows`, then point `OPENEXR_INCLUDE_DIR` / `OPENEXR_LIB_DIR` at the install (see `.github/workflows/ci.yml`)
+
+For the browser version, run `trunk serve --release` ([docs/WEB.md](docs/WEB.md)).
 
 Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`; see [docs/RELEASING.md](docs/RELEASING.md).
 
@@ -217,6 +223,10 @@ src/
   export.rs             -- Tiled equirectangular export with selective layers
   export_staging.rs     -- Memory-mapped staging for large exports
   openexr_writer.rs     -- Native OpenEXR writer (C++ bridge)
+  web.rs                -- Browser build: WebGPU setup, loading screen, downloads
+  task.rs               -- Background jobs on desktop threads or browser tasks
+  storage.rs            -- Export files on disk, or in memory in the browser
+  exr_memory.rs, zip_store.rs -- EXR and ZIP writers for the browser
   shaders/
     plates.wgsl              -- Terrain compute: plate assignment + terrain generation
     preview_cubemap.wgsl     -- Preview fragment: biomes, climate, clouds, atmosphere
@@ -246,6 +256,7 @@ See [Plans.md](Plans.md) for the full implementation plan.
 - [x] Phase 13: Blender cloud bridge
 - [x] Phase 14: Preview cloud detail
 - [x] Phase 15: Cloud synthesis
+- [ ] Phase 21: Browser version (check on real GPUs left)
 
 ## Troubleshooting
 

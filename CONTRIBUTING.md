@@ -21,6 +21,7 @@ CI runs these on Linux, macOS, and Windows; run them locally first:
 ```
 cargo fmt -- --check
 cargo clippy --all-targets -- -D warnings
+cargo clippy --target wasm32-unknown-unknown --lib --bin planet-gen -- -D warnings
 cargo test --lib -- --skip gpu --skip preview --skip export
 ```
 
