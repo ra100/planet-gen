@@ -3,6 +3,7 @@
 
 use planet_gen::app::PlanetGenApp;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     // `--version` lets packaging smoke-test a bundled binary without a GPU.
     if let Some(arg) = std::env::args().nth(1) {
@@ -52,4 +53,42 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| Ok(Box::new(PlanetGenApp::new(cc)?))),
     )
+}
+
+/// Browser entry point: `trunk build` turns this binary into the static site
+/// published on GitHub Pages. Rendering and compute need WebGPU; without it
+/// the page shows why instead of a blank canvas.
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    use eframe::wasm_bindgen::JsCast as _;
+
+    eframe::WebLogger::init(log::LevelFilter::Info).ok();
+    planet_gen::web::install_panic_message();
+
+    let web_options = eframe::WebOptions {
+        wgpu_options: planet_gen::web::wgpu_configuration(),
+        ..Default::default()
+    };
+
+    wasm_bindgen_futures::spawn_local(async {
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            log::error!("no browser document to attach Planet Gen to");
+            return;
+        };
+        let Some(canvas) = document
+            .get_element_by_id("planet_gen_canvas")
+            .and_then(|element| element.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+        else {
+            log::error!("index.html is missing the planet_gen_canvas element");
+            return;
+        };
+        let started = eframe::WebRunner::new()
+            .start(
+                canvas,
+                web_options,
+                Box::new(|cc| Ok(Box::new(PlanetGenApp::new(cc)?))),
+            )
+            .await;
+        planet_gen::web::finish_loading(&document, started.err().map(|error| format!("{error:?}")));
+    });
 }

@@ -182,6 +182,7 @@ impl TectonicTerrain {
     }
 }
 
+#[derive(Clone)]
 pub struct TerrainComputePipeline {
     pipeline: wgpu::ComputePipeline,
     bind_group_layout: wgpu::BindGroupLayout,
@@ -282,7 +283,7 @@ impl TerrainComputePipeline {
     }
 
     /// Dispatch a single tile and read back the heightmap data.
-    pub fn dispatch_tile(
+    pub async fn dispatch_tile(
         &self,
         gpu: &GpuContext,
         plates_buffer: &wgpu::Buffer,
@@ -353,30 +354,9 @@ impl TerrainComputePipeline {
         encoder.copy_buffer_to_buffer(&output_buffer, 0, &staging_buffer, 0, buffer_size);
         gpu.queue.submit(Some(encoder.finish()));
 
-        let slice = staging_buffer.slice(..);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result.map_err(|error| error.to_string()));
-        });
-        loop {
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err("Cancelled while waiting for terrain readback".into());
-            }
-            match receiver.try_recv() {
-                Ok(result) => {
-                    result.map_err(|error| format!("terrain readback failed: {error}"))?
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    return Err("terrain readback callback disconnected".into());
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    let _ = gpu.device.poll(wgpu::PollType::Poll);
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                    continue;
-                }
-            }
-            break;
-        }
+        crate::gpu::map_read(gpu, staging_buffer.slice(..), Some(cancel))
+            .await
+            .map_err(|error| format!("terrain readback: {error}"))?;
 
         let mapped = staging_buffer.slice(..).get_mapped_range();
         let result: Vec<f32> = bytemuck::cast_slice(&mapped).to_vec();
@@ -387,6 +367,7 @@ impl TerrainComputePipeline {
     }
 
     /// Generate tectonic terrain for all 6 cube faces.
+    #[cfg(not(target_arch = "wasm32"))]
     #[expect(
         clippy::too_many_arguments,
         reason = "terrain passes take the GPU context, grid layout and generation inputs explicitly"
@@ -441,6 +422,7 @@ impl TerrainComputePipeline {
 
     /// Generate all 6 cube faces at `resolution` from the derived terrain
     /// parameters, including any stagnant-lid surface history.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn generate_params(
         &self,
         gpu: &GpuContext,
@@ -448,6 +430,19 @@ impl TerrainComputePipeline {
         resolution: u32,
         terrain: &TerrainGenerationParams,
     ) -> TectonicTerrain {
+        pollster::block_on(self.generate_params_async(gpu, plates, resolution, terrain))
+            .expect("terrain readback failed")
+    }
+
+    /// [`Self::generate_params`] for callers that cannot block on the GPU (the
+    /// browser): each face's readback yields until the buffer is mapped.
+    pub async fn generate_params_async(
+        &self,
+        gpu: &GpuContext,
+        plates: &[PlateGpu],
+        resolution: u32,
+        terrain: &TerrainGenerationParams,
+    ) -> Result<TectonicTerrain, String> {
         let total_pixels = (resolution * resolution) as usize;
         let buffer_size = (total_pixels * std::mem::size_of::<f32>()) as u64;
 
@@ -533,13 +528,9 @@ impl TerrainComputePipeline {
             encoder.copy_buffer_to_buffer(&output_buffer, 0, &staging_buffer, 0, buffer_size);
             gpu.queue.submit(Some(encoder.finish()));
 
-            staging_buffer
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, |_| {});
-            let _ = gpu.device.poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            });
+            crate::gpu::map_read(gpu, staging_buffer.slice(..), None)
+                .await
+                .map_err(|error| format!("terrain readback: {error}"))?;
 
             let mapped = staging_buffer.slice(..).get_mapped_range();
             faces[face_idx as usize] = bytemuck::cast_slice(&mapped).to_vec();
@@ -547,7 +538,7 @@ impl TerrainComputePipeline {
             staging_buffer.unmap();
         }
 
-        TectonicTerrain { faces, resolution }
+        Ok(TectonicTerrain { faces, resolution })
     }
 }
 
@@ -1159,6 +1150,34 @@ fn erosion_tiles(
         .collect())
 }
 
+fn erosion_wait_error(error: crate::gpu::GpuWaitError) -> ErosionError {
+    match error {
+        crate::gpu::GpuWaitError::Cancelled => ErosionError::ReadbackCancelled,
+        crate::gpu::GpuWaitError::Disconnected => {
+            ErosionError::ReadbackFailed("callback disconnected".into())
+        }
+        crate::gpu::GpuWaitError::Poll(error) => ErosionError::ReadbackFailed(error),
+    }
+}
+
+/// Submits one erosion batch, waits for the queue to drain (keeping each
+/// submission short), and returns a fresh encoder for the next batch.
+async fn submit_erosion_batch(
+    gpu: &GpuContext,
+    encoder: wgpu::CommandEncoder,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<wgpu::CommandEncoder, ErosionError> {
+    crate::gpu::submit_and_wait(gpu, encoder, Some(cancel))
+        .await
+        .map_err(erosion_wait_error)?;
+    Ok(gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("erosion batch"),
+        }))
+}
+
+#[derive(Clone)]
 pub struct ErosionPipeline {
     prepare_pipeline: wgpu::ComputePipeline,
     flow_pipeline: wgpu::ComputePipeline,
@@ -1341,11 +1360,68 @@ impl ErosionPipeline {
         self.erode_batched(gpu, terrain, iterations, ocean_level, climate, cancel, 32)
     }
 
+    /// [`Self::erode`] for callers that cannot block on the GPU (the browser).
+    pub async fn erode_async(
+        &self,
+        gpu: &GpuContext,
+        terrain: &mut TectonicTerrain,
+        iterations: u32,
+        ocean_level: f32,
+        climate: ErosionClimate,
+    ) -> Result<(), ErosionError> {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        self.erode_batched_async(gpu, terrain, iterations, ocean_level, climate, &cancel, 32)
+            .await
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "terrain passes take the GPU context, grid layout and generation inputs explicitly"
     )]
     fn erode_batched(
+        &self,
+        gpu: &GpuContext,
+        terrain: &mut TectonicTerrain,
+        iterations: u32,
+        ocean_level: f32,
+        climate: ErosionClimate,
+        cancel: &std::sync::atomic::AtomicBool,
+        flow_batch_size: u32,
+    ) -> Result<(), ErosionError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            pollster::block_on(self.erode_batched_async(
+                gpu,
+                terrain,
+                iterations,
+                ocean_level,
+                climate,
+                cancel,
+                flow_batch_size,
+            ))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (
+                gpu,
+                terrain,
+                iterations,
+                ocean_level,
+                climate,
+                cancel,
+                flow_batch_size,
+            );
+            Err(ErosionError::ReadbackFailed(
+                "the browser cannot block on erosion readback; use erode_async".into(),
+            ))
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "terrain passes take the GPU context, grid layout and generation inputs explicitly"
+    )]
+    async fn erode_batched_async(
         &self,
         gpu: &GpuContext,
         terrain: &mut TectonicTerrain,
@@ -1539,39 +1615,6 @@ impl ErosionPipeline {
                 })
                 .collect();
 
-            let submit_batch =
-                |encoder: wgpu::CommandEncoder| -> Result<wgpu::CommandEncoder, ErosionError> {
-                    gpu.queue.submit(Some(encoder.finish()));
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    gpu.queue.on_submitted_work_done(move || {
-                        let _ = tx.send(());
-                    });
-                    loop {
-                        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                            return Err(ErosionError::ReadbackCancelled);
-                        }
-                        match rx.try_recv() {
-                            Ok(()) => break,
-                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                                return Err(ErosionError::ReadbackFailed(
-                                    "completion callback disconnected".into(),
-                                ));
-                            }
-                            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                                gpu.device.poll(wgpu::PollType::Poll).map_err(|error| {
-                                    ErosionError::ReadbackFailed(error.to_string())
-                                })?;
-                                std::thread::sleep(std::time::Duration::from_millis(1));
-                            }
-                        }
-                    }
-                    Ok(gpu
-                        .device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("erosion batch"),
-                        }))
-                };
-
             macro_rules! synchronize_halos {
                 ($field:ident, $components:expr) => {
                     let row_bytes =
@@ -1641,7 +1684,7 @@ impl ErosionPipeline {
                         );
                     }
                     if (sub + 1).is_multiple_of(flow_batch_size) {
-                        encoder = submit_batch(encoder)?;
+                        encoder = submit_erosion_batch(gpu, encoder, cancel).await?;
                     }
                 }
 
@@ -1660,7 +1703,7 @@ impl ErosionPipeline {
                         1,
                     );
                 }
-                encoder = submit_batch(encoder)?;
+                encoder = submit_erosion_batch(gpu, encoder, cancel).await?;
             }
 
             let staging: Vec<_> = tile_buffers
@@ -1686,35 +1729,24 @@ impl ErosionPipeline {
                 .collect();
             gpu.queue.submit(Some(encoder.finish()));
 
-            let (sender, receiver) = std::sync::mpsc::channel();
-            for buffer in &staging {
-                let sender = sender.clone();
-                buffer
-                    .slice(..)
-                    .map_async(wgpu::MapMode::Read, move |result| {
-                        let _ = sender.send(result.map_err(|error| error.to_string()));
-                    });
-            }
-            drop(sender);
-            for _ in &staging {
-                loop {
-                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                        return Err(ErosionError::ReadbackCancelled);
-                    }
-                    match receiver.try_recv() {
-                        Ok(Ok(())) => break,
-                        Ok(Err(error)) => return Err(ErosionError::ReadbackFailed(error)),
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                            return Err(ErosionError::ReadbackFailed(
-                                "callback disconnected".into(),
-                            ));
-                        }
-                        Err(std::sync::mpsc::TryRecvError::Empty) => {
-                            let _ = gpu.device.poll(wgpu::PollType::Poll);
-                            std::thread::sleep(std::time::Duration::from_millis(1));
-                        }
-                    }
-                }
+            // Request every tile's mapping before waiting on any of them.
+            let mappings: Vec<_> = staging
+                .iter()
+                .map(|buffer| {
+                    let (sender, receiver) = futures_channel::oneshot::channel();
+                    buffer
+                        .slice(..)
+                        .map_async(wgpu::MapMode::Read, move |result| {
+                            let _ = sender.send(result.map_err(|error| error.to_string()));
+                        });
+                    receiver
+                })
+                .collect();
+            for receiver in mappings {
+                crate::gpu::wait_for_callback(gpu, receiver, Some(cancel))
+                    .await
+                    .map_err(erosion_wait_error)?
+                    .map_err(ErosionError::ReadbackFailed)?;
             }
 
             let mut face = vec![0.0; (res * res) as usize];
@@ -2926,14 +2958,13 @@ mod tests {
         let cancel = std::sync::atomic::AtomicBool::new(false);
         for face in [0, 2, 5] {
             for (ox, oy) in [(0, 0), (half, 0), (0, half), (half, half)] {
-                let tile = pipeline
-                    .dispatch_tile(
-                        &gpu,
-                        &buffer,
-                        &TerrainGenParams::for_tile(&moon, face, half, count, ox, oy, resolution),
-                        &cancel,
-                    )
-                    .unwrap();
+                let tile = pollster::block_on(pipeline.dispatch_tile(
+                    &gpu,
+                    &buffer,
+                    &TerrainGenParams::for_tile(&moon, face, half, count, ox, oy, resolution),
+                    &cancel,
+                ))
+                .unwrap();
                 for y in 0..half {
                     for x in 0..half {
                         let expected =

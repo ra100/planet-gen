@@ -254,8 +254,11 @@ impl PreviewRenderer {
             "const CLOUD_RAY_SAMPLES: u32 = 8u;",
             &format!("const CLOUD_RAY_SAMPLES: u32 = {samples}u;"),
         );
+        // Every texture here has a single mip level, so implicit-LOD sampling
+        // inside non-uniform branches is well defined. Browsers (Tint) reject
+        // it unless this rule is relaxed; naga already accepts it.
         let shader_source = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "diagnostic(off, derivative_uniformity);\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("shaders/noise.wgsl"),
             include_str!("shaders/climate.wgsl"),
             include_str!("shaders/surface_material.wgsl"),

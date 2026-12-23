@@ -1411,6 +1411,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "futures-channel"
+version = "0.3.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07bbe89c50d7a535e539b8c17bc0b49bdb77747034daa8087407d655f3f7cc1d"
+dependencies = [
+ "futures-core",
+]
+
+[[package]]
 name = "futures-core"
 version = "0.3.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2797,12 +2806,15 @@ version = "0.4.0"
 dependencies = [
  "bytemuck",
  "cc",
+ "crc32fast",
  "eframe",
  "egui",
  "env_logger",
  "exr",
+ "futures-channel",
  "half",
  "image",
+ "js-sys",
  "log",
  "memmap2",
  "pkg-config",
@@ -2812,6 +2824,9 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.18",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "wgpu",
 ]
 

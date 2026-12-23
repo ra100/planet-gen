@@ -67,6 +67,12 @@ fn main() {
     println!("cargo:rerun-if-env-changed=OPENEXR_INCLUDE_DIR");
     println!("cargo:rerun-if-env-changed=OPENEXR_LIB_DIR");
 
+    // The browser build has no C++ toolchain or OpenEXR; it writes EXR with
+    // the pure-Rust `exr` crate instead (see `src/exr_memory.rs`).
+    if std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "wasm32") {
+        return;
+    }
+
     let mut build = cc::Build::new();
     build.cpp(true).file("src/openexr_writer.cpp");
     // Probe quietly first for the headers; the link flags are emitted after

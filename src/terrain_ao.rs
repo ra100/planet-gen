@@ -60,6 +60,15 @@ impl BroadAoField {
             levels.push(spherical_downsample(&base, level_resolution));
         }
 
+        #[cfg(target_arch = "wasm32")] // no threads in the browser
+        let faces = {
+            let mut faces: [Vec<f32>; 6] = Default::default();
+            for (face, slot) in faces.iter_mut().enumerate() {
+                *slot = occlusion_face(&levels, face, resolution, cancel)?;
+            }
+            faces
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         let faces = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..6)
                 .map(|face| {

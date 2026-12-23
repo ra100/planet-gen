@@ -1,0 +1,7 @@
+# Browser build: `trunk serve` for local testing, `trunk build --release` for
+# the GitHub Pages site (see .github/workflows/pages.yml and docs/WEB.md).
+[build]
+target = "web/index.html"
+dist = "dist"
+# Relative asset URLs, so the site works under https://<user>.github.io/planet-gen/
+public_url = "./"

@@ -79,7 +79,11 @@ pub fn accent_alpha(a: u8) -> Color32 {
 // ---- Style ----------------------------------------------------------------
 
 /// Build and apply the instrument-panel style. Called once at startup.
+///
+/// The panel exists in a dark version only, so a light system theme (which
+/// browsers report) must not switch egui to its unstyled light theme.
 pub fn apply(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
     let mut style = egui::Style {
         visuals: egui::Visuals::dark(),
         ..Default::default()
