@@ -9,7 +9,7 @@
 //! palette: edit the OKLCH triple in the comment AND its byte triple, run the
 //! test.
 
-use eframe::egui::{self, Color32, CornerRadius, Stroke, TextStyle, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, FontFamily, Stroke, TextStyle, Vec2};
 
 fn gamma_encode(u: f32) -> f32 {
     let u = u.clamp(0.0, 1.0);
@@ -76,6 +76,22 @@ pub fn accent_alpha(a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), a)
 }
 
+// ---- Fonts ----------------------------------------------------------------
+
+/// egui's fonts, with the monospace face as the last resort of the body text:
+/// only it has `⊕` (Earth masses) and `●` (changed values).
+fn fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    let monospace = fonts.families[&FontFamily::Monospace].clone();
+    let body = fonts.families.entry(FontFamily::Proportional).or_default();
+    for name in monospace {
+        if !body.contains(&name) {
+            body.push(name);
+        }
+    }
+    fonts
+}
+
 // ---- Style ----------------------------------------------------------------
 
 /// Build and apply the instrument-panel style. Called once at startup.
@@ -84,6 +100,7 @@ pub fn accent_alpha(a: u8) -> Color32 {
 /// browsers report) must not switch egui to its unstyled light theme.
 pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
+    ctx.set_fonts(fonts());
     let mut style = egui::Style {
         visuals: egui::Visuals::dark(),
         ..Default::default()
@@ -211,6 +228,20 @@ mod tests {
                     .zip(want)
                     .all(|(g, e)| (*g as i16 - e as i16).abs() <= 1),
                 "{name}: runtime {got:?} vs token {want:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn body_text_has_every_symbol_the_labels_use() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let body = egui::FontId::proportional(13.0);
+        for symbol in "M⊕ R⊕ ● · • → ° × ± ≥ … – — ₂ ²".chars() {
+            assert!(
+                ctx.fonts_mut(|fonts| fonts.has_glyph(&body, symbol)),
+                "no glyph for {symbol}"
             );
         }
     }
