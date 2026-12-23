@@ -105,7 +105,7 @@ The app ships with curated presets (Planet tab → PRESETS). Each preset is a fu
 | **SATURN** — 9.5 AU, 95 M⊕ | GasGiant · muted bands, main rings | <img src="docs/images/saturn.png" width="360"> |
 | **NEPTUNE** — 30 AU, 17 M⊕ | IceGiant · methane blue | <img src="docs/images/neptune.png" width="360"> |
 | **EUROPA** — 5.2 AU, 0.008 M⊕ | IcyRocky · young ice with lineae | <img src="docs/images/europa.png" width="360"> |
-| **HOT ROCKY** — Earth preset at 0.10 AU (Distance slider) | HotRocky · 544 °C | <img src="docs/images/hotrocky.png" width="360"> |
+| **HOT ROCKY** — Earth preset at 0.10 AU (Distance slider) | HotRocky · airless · 533 °C | <img src="docs/images/hotrocky.png" width="360"> |
 
 MERCURY, URANUS, WARM JUPITER, HOT JUPITER, GANYMEDE, and CALLISTO come as presets too.
 
