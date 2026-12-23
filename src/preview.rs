@@ -3,6 +3,7 @@ use crate::gpu::GpuContext;
 use crate::plates::PlateGpu;
 use crate::terrain_compute::TectonicTerrain;
 use bytemuck::{Pod, Zeroable};
+use std::{cell::RefCell, collections::HashMap};
 use wgpu::util::DeviceExt;
 
 pub const DEFAULT_PREVIEW_SIZE: u32 = 768;
@@ -208,11 +209,11 @@ fn plate_motion_bytes(plates: &[PlateGpu], seed: u32, warp_strength: f32) -> Vec
 }
 
 pub struct PreviewRenderer {
-    /// Shader for the lit planet and, second, for the map views.
-    shaders: [wgpu::ShaderModule; 2],
+    shader_source: String,
     pipeline_layout: wgpu::PipelineLayout,
-    /// Built on first use; see [`PreviewRenderer::pipeline`].
-    pipelines: [std::cell::OnceCell<wgpu::RenderPipeline>; 4],
+    /// Built on first use, by target format and view; see
+    /// [`PreviewRenderer::pipeline`].
+    pipelines: RefCell<HashMap<(wgpu::TextureFormat, u32), wgpu::RenderPipeline>>,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     plate_buffer: wgpu::Buffer,
@@ -275,18 +276,6 @@ impl PreviewRenderer {
             synthesis_source,
             preview_shader,
         );
-
-        let map_source = shader_source.replace(
-            "const MAP_VIEWS: bool = false;",
-            "const MAP_VIEWS: bool = true;",
-        );
-        let shaders = [shader_source, map_source].map(|source| {
-            gpu.device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("preview cubemap shader"),
-                    source: wgpu::ShaderSource::Wgsl(source.into()),
-                })
-        });
 
         let bind_group_layout =
             gpu.device
@@ -409,7 +398,7 @@ impl PreviewRenderer {
         );
 
         let renderer = Self {
-            shaders,
+            shader_source,
             pipeline_layout,
             pipelines: Default::default(),
             bind_group_layout,
@@ -420,13 +409,8 @@ impl PreviewRenderer {
             target_view,
             size: DEFAULT_PREVIEW_SIZE,
         };
-        // Desktop: compile what the app shows at startup, so switching views
-        // never stalls. Browser: the map views wait until one is opened, to
-        // keep the time to the first planet short.
-        #[cfg(not(target_arch = "wasm32"))]
-        for view_mode in [0, 1] {
-            renderer.pipeline(gpu, Self::INTERACTIVE_FORMAT, view_mode);
-        }
+        // Compile the lit planet now rather than on the first frame.
+        renderer.pipeline(gpu, Self::INTERACTIVE_FORMAT, 0);
         renderer
     }
 
@@ -440,45 +424,63 @@ impl PreviewRenderer {
         gpu: &GpuContext,
         format: wgpu::TextureFormat,
         view_mode: u32,
-    ) -> &wgpu::RenderPipeline {
-        let maps = usize::from(view_mode != 0);
-        let interactive = format == Self::INTERACTIVE_FORMAT;
-        self.pipelines[usize::from(interactive) * 2 + maps].get_or_init(|| {
-            let module = &self.shaders[maps];
-            gpu.device
-                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("preview pipeline"),
-                    layout: Some(&self.pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module,
-                        entry_point: Some("vs_main"),
-                        buffers: &[],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module,
-                        entry_point: Some(if interactive {
-                            "fs_main_display"
-                        } else {
-                            "fs_main"
-                        }),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format,
-                            blend: None,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: Default::default(),
+    ) -> wgpu::RenderPipeline {
+        self.pipelines
+            .borrow_mut()
+            .entry((format, view_mode))
+            .or_insert_with(|| self.create_pipeline(gpu, format, view_mode))
+            .clone()
+    }
+
+    fn create_pipeline(
+        &self,
+        gpu: &GpuContext,
+        format: wgpu::TextureFormat,
+        view_mode: u32,
+    ) -> wgpu::RenderPipeline {
+        let source = self.shader_source.replace(
+            "const VIEW: u32 = 0u;",
+            &format!("const VIEW: u32 = {view_mode}u;"),
+        );
+        let shader = gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("preview cubemap shader"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+        gpu.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("preview pipeline"),
+                layout: Some(&self.pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(if format == Self::INTERACTIVE_FORMAT {
+                        "fs_main_display"
+                    } else {
+                        "fs_main"
                     }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        ..Default::default()
-                    },
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview: None,
-                    cache: None,
-                })
-        })
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
     }
 
     fn create_target(gpu: &GpuContext, size: u32) -> (wgpu::Texture, wgpu::TextureView) {
@@ -572,7 +574,7 @@ impl PreviewRenderer {
         self.encode_render(
             gpu,
             &mut encoder,
-            self.pipeline(gpu, Self::INTERACTIVE_FORMAT, uniforms.view_mode),
+            &self.pipeline(gpu, Self::INTERACTIVE_FORMAT, uniforms.view_mode),
             uniforms,
             cubemap_view,
             cloud_view,
@@ -936,7 +938,7 @@ impl PreviewRenderer {
         self.encode_render(
             gpu,
             &mut encoder,
-            self.pipeline(gpu, wgpu::TextureFormat::Rgba8UnormSrgb, uniforms.view_mode),
+            &self.pipeline(gpu, wgpu::TextureFormat::Rgba8UnormSrgb, uniforms.view_mode),
             uniforms,
             cubemap_view,
             cloud_view,

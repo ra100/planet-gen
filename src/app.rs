@@ -703,6 +703,10 @@ impl PlanetGenApp {
                 cloud_ref,
                 weather_views,
             );
+            #[cfg(target_arch = "wasm32")]
+            self.gpu
+                .queue
+                .on_submitted_work_done(crate::web::hide_loading);
         }
         self.needs_render = false;
     }

@@ -81,12 +81,18 @@ pub fn report_device_loss(device: &wgpu::Device) {
     });
 }
 
-/// Hides the loading screen once the app runs, or replaces its text with the
-/// reason it could not start (most often: this browser has no WebGPU).
+/// Turns the loading screen into a note over the running app, or replaces it
+/// with the reason the app could not start (most often: no WebGPU). The first
+/// frame's shaders still have to compile then, which can take 15 seconds
+/// without anything moving; [`hide_loading`] removes the note afterwards.
 pub fn finish_loading(document: &web_sys::Document, error: Option<String>) {
     let Some(error) = error else {
-        if let Some(loading) = document.get_element_by_id("loading") {
-            loading.remove();
+        if let Some(loading) = document
+            .get_element_by_id("loading")
+            .filter(|loading| loading.class_name() != "error")
+        {
+            loading.set_text_content(Some("COMPILING SHADERS… THE FIRST START TAKES A WHILE"));
+            loading.set_class_name("compiling");
         }
         return;
     };
@@ -106,6 +112,17 @@ pub fn finish_loading(document: &web_sys::Document, error: Option<String>) {
         "{cause} Use a current Chrome or Edge, Safari 26 or newer, or Firefox on Windows or an \
          Apple Silicon Mac. The desktop app needs no browser: {RELEASES_URL}"
     ));
+}
+
+/// Removes the note left by [`finish_loading`], but never an error.
+pub fn hide_loading() {
+    if let Some(loading) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id("loading"))
+        .filter(|loading| loading.class_name() == "compiling")
+    {
+        loading.remove();
+    }
 }
 
 /// Offers `bytes` to the user as a download named `file_name`.

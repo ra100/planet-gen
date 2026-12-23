@@ -21,8 +21,9 @@ behaviour).
 ### Fixed
 
 - Straight seams in giant cloud decks around storms.
-- Browser version: Chrome no longer loses the GPU half a minute after loading.
-  One weather shader took too long to compile there.
+- Browser version: Chrome no longer loses the GPU half a minute after loading
+  or when a map view opens. Three shaders took too long to compile there. A
+  note now says when the first start is compiling shaders.
 
 ## [0.4.0] - 2026-10-29
 

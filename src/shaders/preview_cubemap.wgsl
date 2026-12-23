@@ -74,10 +74,11 @@ struct Uniforms {
 }
 
 const CLOUD_RAY_SAMPLES: u32 = 8u;
-// The lit planet (`view_mode` 0) and the map views are compiled as separate
-// pipelines: together they take twice as long, and a browser kills its GPU
-// process when one compilation runs for about half a minute.
-const MAP_VIEWS: bool = false;
+// The view this pipeline draws: 0 is the lit planet, the others are map and
+// debug views. `PreviewRenderer` compiles one pipeline per view and sets this,
+// so each contains only its own code. One shader for all views took the NVIDIA
+// driver 27 s, and a browser kills its GPU process at about 30.
+const VIEW: u32 = 0u;
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var height_tex: texture_cube<f32>;
@@ -1698,7 +1699,7 @@ fn ring_sun_transmittance(pos: vec3<f32>, sun_dir: vec3<f32>) -> f32 {
 
 fn shade_planet(in: VertexOutput) -> vec4<f32> {
     let body = shade_body(in);
-    if (uniforms.view_mode != 0u || uniforms.ring_inner <= 0.01
+    if (VIEW != 0u || uniforms.ring_inner <= 0.01
         || uniforms.ring_outer <= uniforms.ring_inner) {
         return body;
     }
@@ -1758,7 +1759,7 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
     var cloud_radius = visible_cloud_top;
     if (hit_planet) {
         color = shade_surface(ndc, sun_dir, s_color, angular_pixel_footprint, terrain_pixel_footprint);
-        if (MAP_VIEWS) {
+        if (VIEW != 0u) {
             return vec4<f32>(color, 1.0);
         }
         surface_z = sqrt(max(1.0 - r2, 0.0));
@@ -1766,7 +1767,7 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
         let geometry = sample_weather_cube(weather_geometry_tex, rotated);
         cloud_radius = 1.0 + geometry.a / max(uniforms.planet_radius_km, 1.0);
     }
-    if (!MAP_VIEWS) {
+    if (VIEW == 0u) {
         color = composite_volumes(color, ndc, surface_z, cloud_radius, sun_dir, angular_pixel_footprint);
     }
 
@@ -1899,12 +1900,12 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     }
 
     // Map and debug views
-    if (MAP_VIEWS) {
+    if (VIEW != 0u) {
         let temp = compute_temperature(rotated, height, uniforms.season);
         let moisture = compute_moisture(rotated, height, uniforms.season);
         var debug_color: vec3<f32>;
 
-        switch (uniforms.view_mode) {
+        switch (VIEW) {
             case 1u: { let h = (height + 1.0) * 0.5; debug_color = vec3<f32>(h, h, h); }
             case 2u: {
                 let t = clamp(temp / 50.0, -1.0, 1.0);
