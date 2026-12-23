@@ -1448,7 +1448,7 @@ impl ErosionPipeline {
             (res / 8).max(16)
         };
 
-        for face_idx in 0..6usize {
+        for (face_idx, face_heights) in terrain.faces.iter_mut().enumerate() {
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(ErosionError::ReadbackCancelled);
             }
@@ -1461,9 +1461,7 @@ impl ErosionPipeline {
                             let global_y =
                                 (tile.row_offset + local_y).saturating_sub(1).min(res - 1);
                             let start = (global_y * res) as usize;
-                            terrain.faces[face_idx][start..start + res as usize]
-                                .iter()
-                                .copied()
+                            face_heights[start..start + res as usize].iter().copied()
                         })
                         .collect::<Vec<_>>();
                     let tile_pixels = u64::from(res) * u64::from(tile.interior_rows + 2);
@@ -1772,11 +1770,11 @@ impl ErosionPipeline {
                     let t = (distance / edge_width).clamp(0.0, 1.0);
                     let weight = t * t * (3.0 - 2.0 * t);
                     let index = (y * res + x) as usize;
-                    let original = terrain.faces[face_idx][index];
+                    let original = face_heights[index];
                     face[index] = original + (face[index] - original) * weight;
                 }
             }
-            terrain.faces[face_idx] = face;
+            *face_heights = face;
         }
         Ok(())
     }
