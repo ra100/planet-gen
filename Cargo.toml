@@ -25,15 +25,18 @@ required-features = ["validation"]
 wgpu = "27"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
+# Cross-platform readback completion (awaited in the browser, polled natively)
+futures-channel = "0.3"
 
 # UI
-eframe = { version = "0.33", features = ["wgpu", "persistence"] }
 egui = "0.33"
 
 # Image export
 image = "0.25"
 exr = "1.74"
 png = "0.18"
+# Checksums for the browser export's ZIP download
+crc32fast = "1"
 
 # Serialization + native file dialogs (planet save/load)
 serde = { version = "1", features = ["derive"] }
@@ -46,6 +49,37 @@ log = "0.4"
 env_logger = "0.11"
 thiserror = "2"
 half = "2"
+# std::time on native, performance.now()/Date.now() in the browser
+web-time = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+eframe = { version = "0.33", features = ["wgpu", "persistence"] }
+
+# Browser build: WebGPU only. eframe's default `glow` feature would take over
+# the web renderer, and the compute pipelines have no WebGL equivalent.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+eframe = { version = "0.33", default-features = false, features = [
+    "wgpu",
+    "persistence",
+    "default_fonts",
+] }
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "BlobPropertyBag",
+    "Document",
+    "Element",
+    "HtmlAnchorElement",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "Location",
+    "MessageChannel",
+    "MessagePort",
+    "Url",
+    "UrlSearchParams",
+    "Window",
+] }
 
 [build-dependencies]
 cc = "1"

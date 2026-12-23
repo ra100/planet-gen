@@ -13,6 +13,7 @@ use crate::plates::generate_plates;
 use crate::presets;
 use crate::preview::{PreviewRenderer, PreviewUniforms};
 use crate::scene;
+use crate::task::Pending;
 use crate::terrain_compute::{
     DynamicsTextures, ErosionClimate, ErosionPipeline, TerrainComputePipeline,
     TerrainGenerationParams, WindFieldPipeline, earth_relative_rotation_rate,
@@ -20,6 +21,25 @@ use crate::terrain_compute::{
 use crate::weather::{
     DEFAULT_WEATHER_RESOLUTION, WeatherFieldPipeline, WeatherLifecycle, WeatherSnapshot,
 };
+
+/// A terrain readback and the inputs needed to finish it.
+struct TerrainJob {
+    terrain: Result<crate::terrain_compute::TectonicTerrain, String>,
+    plates: Vec<crate::plates::PlateGpu>,
+    terrain_params: TerrainGenerationParams,
+    started: web_time::Instant,
+}
+
+/// Name and contents of a file the user picked in the browser.
+type PickedFile = (String, Vec<u8>);
+
+/// An erosion batch; the terrain moves through the job and back.
+struct ErosionJob {
+    terrain: crate::terrain_compute::TectonicTerrain,
+    iterations: u32,
+    result: Result<(), crate::terrain_compute::ErosionError>,
+    started: web_time::Instant,
+}
 
 pub struct PlanetGenApp {
     gpu: Arc<GpuContext>,
@@ -102,12 +122,21 @@ pub struct PlanetGenApp {
     viewport_render_size: u32,
     needs_terrain: bool,   // full terrain recompute (plates + compute + erosion)
     terrain_pending: bool, // true = overlay painted, next frame does the work
-    terrain_start: Option<std::time::Instant>, // when terrain gen started (for overlay delay)
+    terrain_start: Option<web_time::Instant>, // when terrain gen started (for overlay delay)
     needs_render: bool,    // just re-render sphere from cached cubemap
     cached_cubemap_view: Option<wgpu::TextureView>,
     // Progressive erosion state
     erosion_terrain: Option<crate::terrain_compute::TectonicTerrain>,
     erosion_remaining: u32,
+    /// Terrain generation or erosion batch waiting for its GPU readback.
+    terrain_job: Option<Pending<TerrainJob>>,
+    /// Browser file picker result: file name and contents, `None` if cancelled.
+    planet_file_pick: Option<Pending<Option<PickedFile>>>,
+    erosion_job: Option<Pending<ErosionJob>>,
+    /// Repaints the app when browser-side GPU work finishes.
+    egui_ctx: egui::Context,
+    /// Browser only: GPU errors reported asynchronously, shown in the banner.
+    uncaptured_error: Arc<std::sync::Mutex<Option<String>>>,
     /// Input events held back after a pointer release; see `ui::input`.
     deferred_input: Vec<egui::Event>,
     erosion_ocean_level: f32,
@@ -137,9 +166,9 @@ pub struct PlanetGenApp {
     /// Index of the running step; steps before it are done.
     export_step: usize,
     export_step_fraction: f32,
-    export_started: Option<std::time::Instant>,
+    export_started: Option<web_time::Instant>,
     /// Smoothed time remaining and when it was last updated.
-    export_eta: Option<(std::time::Duration, std::time::Instant)>,
+    export_eta: Option<(std::time::Duration, web_time::Instant)>,
     export_done_ok: bool,
     export_destination: String,
     export_layers: String,
@@ -154,7 +183,7 @@ pub struct PlanetGenApp {
     /// pending work, raise the error banner).
     gpu_device_lost: bool,
     /// Transient save/load feedback: (ok, text, expiry). Shown in the top bar.
-    file_msg: Option<(bool, String, std::time::Instant)>,
+    file_msg: Option<(bool, String, web_time::Instant)>,
     /// The current file: last written by a save or opened by a load. Its
     /// folder seeds the next save/load dialog; Ctrl+S overwrites it and
     /// Ctrl+Shift+S saves the next version beside it (`abc.001.json` →
@@ -182,18 +211,32 @@ impl PlanetGenApp {
         // device. Record them so the update loop can stop GPU work and keep
         // the UI alive instead of panicking on the next device call.
         let gpu_failed = Arc::new(AtomicBool::new(false));
+        let uncaptured_error = Arc::new(std::sync::Mutex::new(None));
         {
             let failed = Arc::clone(&gpu_failed);
+            #[cfg(target_arch = "wasm32")]
+            let report = Arc::clone(&uncaptured_error);
             gpu.device
                 .on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
                     log::error!("uncaptured GPU error: {error:?}");
+                    #[cfg(target_arch = "wasm32")]
+                    if let Ok(mut slot) = report.lock() {
+                        slot.get_or_insert_with(|| error.to_string());
+                    }
                     // OutOfMemory invalidates the whole device; later calls panic.
                     if matches!(error, wgpu::Error::OutOfMemory { .. }) {
                         failed.store(true, Ordering::Relaxed);
                     }
                 }));
         }
+        #[cfg(target_arch = "wasm32")]
+        crate::web::report_device_loss(&gpu.device);
+        let started = web_time::Instant::now();
         let preview_renderer = PreviewRenderer::new(&gpu);
+        log::info!(
+            "preview pipeline: {:.0}ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
         let texture_id = render_state.renderer.write().register_native_texture(
             &gpu.device,
             preview_renderer.target_view(),
@@ -203,6 +246,10 @@ impl PlanetGenApp {
         let erosion_pipeline = Some(ErosionPipeline::new(&gpu));
         let wind_pipeline = WindFieldPipeline::new(&gpu)?;
         let weather_pipeline = WeatherFieldPipeline::new(&gpu)?;
+        log::info!(
+            "GPU pipelines ready: {:.0}ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
         let params = PlanetParams::default();
         let derived = DerivedProperties::from_params(&params);
         let default_cloud_seed = params.seed.wrapping_add(1000);
@@ -274,7 +321,7 @@ impl PlanetGenApp {
             active_tab: 0,
             show_help: false,
             weather_busy: false,
-            preview_resolution: crate::preview::DEFAULT_PREVIEW_SIZE,
+            preview_resolution: initial_preview_resolution(),
             viewport_render_size: crate::preview::DEFAULT_PREVIEW_SIZE,
             needs_terrain: true,
             terrain_pending: false,
@@ -283,11 +330,20 @@ impl PlanetGenApp {
             cached_cubemap_view: None,
             erosion_terrain: None,
             erosion_remaining: 0,
+            terrain_job: None,
+            planet_file_pick: None,
+            erosion_job: None,
+            egui_ctx: cc.egui_ctx.clone(),
+            uncaptured_error,
             deferred_input: Vec::new(),
             erosion_ocean_level: 0.0,
             measured_ocean_coverage: None,
             planet_name: format!("planet_{}", PlanetParams::default().seed),
-            export_resolution: export::DEFAULT_EXPORT_RESOLUTION,
+            export_resolution: if cfg!(target_arch = "wasm32") {
+                2048
+            } else {
+                export::DEFAULT_EXPORT_RESOLUTION
+            },
             export_albedo: true,
             export_ao: true,
             export_bake_ao: false,
@@ -344,8 +400,7 @@ impl PlanetGenApp {
     }
 
     fn regenerate_terrain_inner(&mut self) {
-        use std::time::Instant;
-        let t0 = Instant::now();
+        let t0 = web_time::Instant::now();
 
         let plates = generate_plates(&scene::plate_params(
             &self.collect_settings(),
@@ -358,12 +413,44 @@ impl PlanetGenApp {
         );
 
         let terrain_params = self.terrain_params();
-        let terrain = self.terrain_compute.generate_params(
-            &self.gpu,
-            &plates,
-            self.preview_resolution,
-            &terrain_params,
-        );
+        let pipeline = self.terrain_compute.clone();
+        let gpu = Arc::clone(&self.gpu);
+        let resolution = self.preview_resolution;
+        self.terrain_job = Some(Pending::spawn(&self.egui_ctx, async move {
+            let terrain = pipeline
+                .generate_params_async(&gpu, &plates, resolution, &terrain_params)
+                .await;
+            TerrainJob {
+                terrain,
+                plates,
+                terrain_params,
+                started: t0,
+            }
+        }));
+        self.poll_terrain_job();
+    }
+
+    /// Finishes a terrain generation once its readback has arrived (at once
+    /// natively, a few frames later in the browser).
+    fn poll_terrain_job(&mut self) {
+        let Some(job) = self.terrain_job.as_ref().and_then(Pending::take) else {
+            return;
+        };
+        self.terrain_job = None;
+        let TerrainJob {
+            terrain,
+            plates,
+            terrain_params,
+            started: t0,
+        } = job;
+        let terrain = match terrain {
+            Ok(terrain) => terrain,
+            Err(error) => {
+                self.gpu_error = Some(error);
+                self.needs_render = true;
+                return;
+            }
+        };
 
         let ocean_level = scene::terrain_sea_level(&self.derived, self.water_loss);
 
@@ -431,7 +518,6 @@ impl PlanetGenApp {
     }
 
     fn erode_batch_inner(&mut self) {
-        use std::time::Instant;
         let batch_size = 5u32;
         let iters = batch_size.min(self.erosion_remaining);
         let climate = ErosionClimate {
@@ -442,32 +528,66 @@ impl PlanetGenApp {
             ocean_fraction: self.derived.ocean_fraction,
         };
 
-        if let Some(ref mut terrain) = self.erosion_terrain {
-            let t = Instant::now();
-            if let Err(error) = self
+        if let Some(mut terrain) = self.erosion_terrain.take() {
+            let pipeline = self
                 .erosion_pipeline
-                .as_ref()
-                .expect("procedural terrain owns erosion pipeline")
-                .erode(&self.gpu, terrain, iters, self.erosion_ocean_level, climate)
-            {
-                self.gpu_error = Some(error.to_string());
-                self.erosion_remaining = 0;
-                return;
-            }
-            self.cached_cubemap_view =
-                Some(self.preview_renderer.upload_terrain(&self.gpu, terrain));
-            self.erosion_remaining -= iters;
-            self.measured_ocean_coverage =
-                Some(terrain.solid_angle_ocean_coverage(self.erosion_ocean_level));
-
-            log::info!(
-                "[erosion batch] {} iters in {:.0}ms, {} remaining",
-                iters,
-                t.elapsed().as_secs_f64() * 1000.0,
-                self.erosion_remaining,
-            );
+                .clone()
+                .expect("procedural terrain owns erosion pipeline");
+            let gpu = Arc::clone(&self.gpu);
+            let ocean_level = self.erosion_ocean_level;
+            let started = web_time::Instant::now();
+            self.erosion_job = Some(Pending::spawn(&self.egui_ctx, async move {
+                let result = pipeline
+                    .erode_async(&gpu, &mut terrain, iters, ocean_level, climate)
+                    .await;
+                ErosionJob {
+                    terrain,
+                    iterations: iters,
+                    result,
+                    started,
+                }
+            }));
+            self.poll_erosion_job();
+        } else {
+            self.finish_erosion_batch();
         }
+    }
 
+    /// Applies a finished erosion batch: shows the eroded terrain and, after
+    /// the last batch, hands the terrain to the weather solver.
+    fn poll_erosion_job(&mut self) {
+        let Some(job) = self.erosion_job.as_ref().and_then(Pending::take) else {
+            return;
+        };
+        self.erosion_job = None;
+        let ErosionJob {
+            terrain,
+            iterations,
+            result,
+            started,
+        } = job;
+        if let Err(error) = result {
+            self.erosion_terrain = Some(terrain);
+            self.gpu_error = Some(error.to_string());
+            self.erosion_remaining = 0;
+            return;
+        }
+        self.cached_cubemap_view = Some(self.preview_renderer.upload_terrain(&self.gpu, &terrain));
+        self.erosion_remaining -= iterations;
+        self.measured_ocean_coverage =
+            Some(terrain.solid_angle_ocean_coverage(self.erosion_ocean_level));
+        self.erosion_terrain = Some(terrain);
+
+        log::info!(
+            "[erosion batch] {} iters in {:.0}ms, {} remaining",
+            iterations,
+            started.elapsed().as_secs_f64() * 1000.0,
+            self.erosion_remaining,
+        );
+        self.finish_erosion_batch();
+    }
+
+    fn finish_erosion_batch(&mut self) {
         if self.erosion_remaining == 0 {
             self.weather_terrain = self.erosion_terrain.take();
             self.measured_ocean_coverage = self
@@ -481,6 +601,20 @@ impl PlanetGenApp {
         self.needs_render = true;
     }
 
+    /// True while terrain or an erosion batch waits for its GPU readback.
+    fn gpu_job_in_flight(&self) -> bool {
+        self.terrain_job.is_some() || self.erosion_job.is_some()
+    }
+
+    /// Natively, runs `operation` inside error scopes and reports what they
+    /// caught. The browser cannot block on a scope, so there `operation` runs
+    /// bare and errors arrive through the device's uncaptured-error handler.
+    #[cfg(target_arch = "wasm32")]
+    fn run_gpu_work(&mut self, operation: fn(&mut Self)) {
+        operation(self);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn run_gpu_work(&mut self, operation: fn(&mut Self)) {
         let device = self.gpu.device.clone();
         device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -665,6 +799,7 @@ impl PlanetGenApp {
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default().join("output"))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn pick_export_dir(&mut self) {
         let mut dialog = rfd::FileDialog::new().set_title("Export folder");
         let start = self.export_root();
@@ -689,7 +824,11 @@ impl PlanetGenApp {
             self.ocean_level(),
         );
         let output_dir = self.export_root();
-        self.export_destination = output_dir.join(&self.planet_name).display().to_string();
+        self.export_destination = if cfg!(target_arch = "wasm32") {
+            format!("{}.zip", self.planet_name)
+        } else {
+            output_dir.join(&self.planet_name).display().to_string()
+        };
         self.export_layers = self
             .export_layer_flags()
             .iter()
@@ -755,7 +894,7 @@ impl PlanetGenApp {
         self.export_steps.clear();
         self.export_step = 0;
         self.export_step_fraction = 0.0;
-        self.export_started = Some(std::time::Instant::now());
+        self.export_started = Some(web_time::Instant::now());
         self.export_eta = None;
         self.export_done_ok = false;
     }
@@ -766,6 +905,8 @@ impl PlanetGenApp {
         // competing standalone context.
         let _ = self.gpu.device.poll(wgpu::PollType::Poll);
         let mut finished = false;
+        #[cfg(target_arch = "wasm32")]
+        let output_root = self.export_root();
         if let Some(ref handle) = self.export_handle {
             while let Ok(progress) = handle.progress_rx.try_recv() {
                 match progress {
@@ -784,6 +925,12 @@ impl PlanetGenApp {
                         self.export_step_fraction = step_fraction;
                     }
                     ExportProgress::Complete => {
+                        #[cfg(target_arch = "wasm32")]
+                        if let Err(error) =
+                            crate::web::download_export(&output_root, &self.planet_name)
+                        {
+                            self.gpu_error = Some(format!("Export download failed: {error}"));
+                        }
                         self.export_status = format!(
                             "Export complete: wrote {} (layers: {}).",
                             self.export_destination, self.export_layers
@@ -794,6 +941,9 @@ impl PlanetGenApp {
                         finished = true;
                     }
                     ExportProgress::Error(e) => {
+                        // Drop the layers finished so far; they only exist in memory.
+                        #[cfg(target_arch = "wasm32")]
+                        let _ = crate::storage::remove_dir_all(&output_root);
                         self.export_status = if e == "Cancelled" {
                             format!(
                                 "Export cancelled for {} (layers: {}). Recovery: adjust settings and retry.",
@@ -829,7 +979,7 @@ impl PlanetGenApp {
         let Some(started) = self.export_started else {
             return;
         };
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         let raw = export::estimate_remaining(started.elapsed(), self.export_progress);
         self.export_eta = match (raw, self.export_eta) {
             (Some(raw), Some((shown, at))) => {
@@ -1327,7 +1477,7 @@ impl PlanetGenApp {
     }
 
     fn set_file_msg(&mut self, ok: bool, text: String) {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let until = web_time::Instant::now() + std::time::Duration::from_secs(8);
         self.file_msg = Some((ok, text, until));
     }
 
@@ -1338,7 +1488,7 @@ impl PlanetGenApp {
         let file = self.collect_settings();
         let result = serde_json::to_string_pretty(&file)
             .map_err(|e| e.to_string())
-            .and_then(|json| write_atomically(path, json.as_bytes()).map_err(|e| e.to_string()));
+            .and_then(|json| store_file(path, json.as_bytes()));
         match result {
             Ok(()) => {
                 self.set_file_msg(true, format!("saved {}", path.display()));
@@ -1375,7 +1525,13 @@ impl PlanetGenApp {
             None => app,
         };
         if title != self.window_title {
+            #[cfg(not(target_arch = "wasm32"))]
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = ctx;
+                crate::web::set_document_title(&title);
+            }
             self.window_title = title;
         }
     }
@@ -1383,6 +1539,16 @@ impl PlanetGenApp {
     /// Open the native save dialog (seeded with the last used folder) and
     /// write the current configuration. The chosen path becomes the current
     /// file for Ctrl+S overwrite and incremental saves.
+    /// Browser: download the configuration as `<planet>.json`; the browser
+    /// decides where it goes (usually the Downloads folder).
+    #[cfg(target_arch = "wasm32")]
+    fn save_planet_file(&mut self, ctx: &egui::Context) {
+        let name = planet_file::default_filename(&self.planet_name);
+        self.write_planet_file(std::path::Path::new(&name));
+        ctx.request_repaint();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_planet_file(&mut self, ctx: &egui::Context) {
         let default_name = planet_file::default_filename(&self.planet_name);
         let mut dialog = rfd::FileDialog::new()
@@ -1469,6 +1635,51 @@ impl PlanetGenApp {
     /// a planet file. The file is fully parsed and validated before any app
     /// state is assigned (all-or-nothing). A successful load makes that file
     /// the current file for Ctrl+S overwrite.
+    /// Browser: pick a planet file with the browser's file picker; it is
+    /// applied on a later frame by [`Self::poll_planet_file_pick`].
+    #[cfg(target_arch = "wasm32")]
+    fn load_planet_file(&mut self, ctx: &egui::Context) {
+        if self.planet_file_pick.is_some() {
+            return;
+        }
+        self.planet_file_pick = Some(Pending::spawn(ctx, async {
+            let file = rfd::AsyncFileDialog::new()
+                .add_filter("Planet JSON", &["json"])
+                .pick_file()
+                .await?;
+            Some((file.file_name(), file.read().await))
+        }));
+    }
+
+    /// Applies a planet file picked in the browser, all-or-nothing like the
+    /// desktop load.
+    fn poll_planet_file_pick(&mut self) {
+        let Some(picked) = self.planet_file_pick.as_ref().and_then(Pending::take) else {
+            return;
+        };
+        self.planet_file_pick = None;
+        let Some((name, bytes)) = picked else {
+            return; // picker cancelled
+        };
+        let json = match String::from_utf8(bytes) {
+            Ok(json) => json,
+            Err(_) => {
+                self.set_file_msg(false, format!("{name} is not a UTF-8 planet file"));
+                return;
+            }
+        };
+        match planet_file::checked_load(&json) {
+            Ok(file) => {
+                self.apply_settings(&file);
+                self.last_file_path = Some(std::path::PathBuf::from(&name));
+                self.saved_settings = Some(self.collect_settings());
+                self.set_file_msg(true, format!("loaded {name}"));
+            }
+            Err(e) => self.set_file_msg(false, e),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn load_planet_file(&mut self, ctx: &egui::Context) {
         let mut dialog = rfd::FileDialog::new().add_filter("Planet JSON", &["json"]);
         if let Some(dir) = self.last_file_path.as_ref().and_then(|p| p.parent()) {
@@ -2685,179 +2896,201 @@ impl PlanetGenApp {
                                 .desired_width(f32::INFINITY),
                         );
 
-                        widgets::section_header(ui, "folder");
-                        ui.horizontal(|ui| {
-                            let is_exporting = self.export_handle.is_some();
-                            if ui
-                                .add_enabled(!is_exporting, egui::Button::new("Choose…"))
-                                .on_hover_text("Pick the folder exports are written into")
-                                .clicked()
-                            {
-                                self.pick_export_dir();
-                            }
-                            if self.export_dir.is_some()
-                                && ui
-                                    .add_enabled(!is_exporting, egui::Button::new("Reset"))
-                                    .on_hover_text("Export to ./output again")
-                                    .clicked()
-                            {
-                                self.export_dir = None;
-                            }
-                        });
-                        let root = self.export_root();
+                        self.export_controls(ui);
+                    });
+            });
+    }
+
+    /// Where exports go: a folder of the user's choice.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn export_folder_controls(&mut self, ui: &mut egui::Ui) {
+        widgets::section_header(ui, "folder");
+        ui.horizontal(|ui| {
+            let is_exporting = self.export_handle.is_some();
+            if ui
+                .add_enabled(!is_exporting, egui::Button::new("Choose…"))
+                .on_hover_text("Pick the folder exports are written into")
+                .clicked()
+            {
+                self.pick_export_dir();
+            }
+            if self.export_dir.is_some()
+                && ui
+                    .add_enabled(!is_exporting, egui::Button::new("Reset"))
+                    .on_hover_text("Export to ./output again")
+                    .clicked()
+            {
+                self.export_dir = None;
+            }
+        });
+        let root = self.export_root();
+        ui.label(
+            RichText::new(root.join(&self.planet_name).display().to_string())
+                .monospace()
+                .size(10.5)
+                .color(theme::TEXT_FAINT),
+        )
+        .on_hover_text(root.display().to_string());
+    }
+
+    /// Browsers save exports as one download; larger maps than 2K need more
+    /// memory than a browser tab gets.
+    #[cfg(target_arch = "wasm32")]
+    fn export_folder_controls(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new(format!("Downloads as {}.zip", self.planet_name))
+                .small()
+                .color(theme::TEXT_FAINT),
+        );
+        ui.hyperlink_to(
+            RichText::new("4K to 16K: use the desktop app").small(),
+            "https://github.com/ra100/planet-gen/releases/latest",
+        );
+    }
+
+    /// Folder, resolution, layers and the export button.
+    fn export_controls(&mut self, ui: &mut egui::Ui) {
+        self.export_folder_controls(ui);
+
+        widgets::section_header(ui, "resolution");
+        let res_opts: Vec<(u32, &'static str)> = if cfg!(target_arch = "wasm32") {
+            vec![(1024, "1K"), (2048, "2K")]
+        } else {
+            vec![(2048, "2K"), (4096, "4K"), (8192, "8K"), (16384, "16K")]
+        };
+        if let Some(res) = widgets::chip_bar(ui, &res_opts, self.export_resolution) {
+            self.export_resolution = res;
+        }
+        ui.label(
+            RichText::new(format!(
+                "{} × {} pixels",
+                self.export_resolution * 2,
+                self.export_resolution,
+            ))
+            .small()
+            .color(theme::TEXT_FAINT),
+        );
+
+        widgets::section_header(ui, "layers");
+        {
+            let flags = [
+                &mut self.export_albedo,
+                &mut self.export_ao,
+                &mut self.export_roughness,
+                &mut self.export_clouds,
+                &mut self.export_height,
+                &mut self.export_emission,
+                &mut self.export_water_mask,
+                &mut self.export_normals,
+            ];
+            for (flag, (label, file)) in flags.into_iter().zip(EXPORT_LAYERS) {
+                ui.horizontal(|ui| {
+                    ui.checkbox(flag, RichText::new(*label).color(theme::TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            RichText::new(root.join(&self.planet_name).display().to_string())
+                            RichText::new(*file)
                                 .monospace()
                                 .size(10.5)
                                 .color(theme::TEXT_FAINT),
-                        )
-                        .on_hover_text(root.display().to_string());
-
-                        widgets::section_header(ui, "resolution");
-                        let res_opts: Vec<(u32, &'static str)> = [
-                            (2048u32, "2K"),
-                            (4096, "4K"),
-                            (8192, "8K"),
-                            (16384, "16K"),
-                        ]
-                        .into_iter()
-                        .collect();
-                        if let Some(res) =
-                            widgets::chip_bar(ui, &res_opts, self.export_resolution)
-                        {
-                            self.export_resolution = res;
-                        }
-                        ui.label(
-                            RichText::new(format!(
-                                "{} × {} pixels",
-                                self.export_resolution * 2,
-                                self.export_resolution,
-                            ))
-                            .small()
-                            .color(theme::TEXT_FAINT),
                         );
-
-                        widgets::section_header(ui, "layers");
-                        {
-                            let flags = [
-                                &mut self.export_albedo,
-                                &mut self.export_ao,
-                                &mut self.export_roughness,
-                                &mut self.export_clouds,
-                                &mut self.export_height,
-                                &mut self.export_emission,
-                                &mut self.export_water_mask,
-                                &mut self.export_normals,
-                            ];
-                            for (flag, (label, file)) in flags.into_iter().zip(EXPORT_LAYERS) {
-                                ui.horizontal(|ui| {
-                                    ui.checkbox(flag, RichText::new(*label).color(theme::TEXT));
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(*file)
-                                                    .monospace()
-                                                    .size(10.5)
-                                                    .color(theme::TEXT_FAINT),
-                                            );
-                                        },
-                                    );
-                                });
-                            }
-                        }
-                        if self.export_albedo {
-                            ui.indent("albedo_extras", |ui| {
-                                ui.checkbox(
-                                    &mut self.export_bake_ao,
-                                    RichText::new("Bake AO into albedo").color(theme::TEXT),
-                                )
-                                .on_hover_text(
-                                    "Darken albedo.png in valleys and basins using the smooth, hill-scale AO",
-                                );
-                                if self.export_bake_ao {
-                                    widgets::slider_row(
-                                        ui,
-                                        &mut self.export_bake_ao_strength,
-                                        0.0..=1.0,
-                                        Param::new(
-                                            "AO strength",
-                                            "How strongly the AO darkens albedo. 1 multiplies albedo by the full AO",
-                                            0.6,
-                                        )
-                                        .with(2, ""),
-                                    );
-                                }
-                            });
-                        }
-                        if self.export_clouds {
-                            ui.indent("cloud_extras", |ui| {
-                                ui.checkbox(
-                                    &mut self.export_cloud_reconstruction,
-                                    RichText::new("Reconstruction (clouds.exr)").color(theme::TEXT),
-                                );
-                                ui.checkbox(
-                                    &mut self.export_cloud_drivers,
-                                    RichText::new("Cloud + climate drivers").color(theme::TEXT),
-                                );
-                            });
-                        }
-                        widgets::dim(
-                            ui,
-                            "Clouds export: cloud_density.exr (optical depth), cloud_height.exr (0–1 + km) and wind_drivers.exr; clouds.exr and the cloud/climate drivers are optional.",
-                        );
-
-                        let is_exporting = self.export_handle.is_some();
-                        let has_layers = self.export_layer_flags().iter().any(|f| *f);
-                        ui.add_space(6.0);
-                        if is_exporting {
-                            let elapsed = self
-                                .export_started
-                                .map(|started| export::format_duration(started.elapsed()))
-                                .unwrap_or_default();
-                            ui.add(egui::ProgressBar::new(self.export_progress).text(
-                                RichText::new(format!(
-                                    "{:.0}% · {} · {elapsed} elapsed",
-                                    self.export_progress * 100.0,
-                                    self.export_eta_text()
-                                ))
-                                .small(),
-                            ));
-                            ui.label(
-                                RichText::new(&self.export_status)
-                                    .small()
-                                    .color(theme::TEXT_DIM),
-                            );
-                            self.export_step_list(ui);
-                            if ui.button("Cancel export").clicked()
-                                && let Some(ref handle) = self.export_handle
-                            {
-                                handle.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                                self.export_status = format!(
-                                    "Cancelling export to {} (layers: {}).",
-                                    self.export_destination, self.export_layers
-                                );
-                            }
-                        } else {
-                            let button = widgets::primary_button(ui, "EXPORT TEXTURES", has_layers);
-                            let clicked = button.clicked();
-                            if !has_layers {
-                                button.on_disabled_hover_text("Select at least one export layer");
-                            } else if clicked {
-                                self.start_export();
-                            }
-                            if self.export_done_ok {
-                                ui.add_space(4.0);
-                                widgets::callout(
-                                    ui,
-                                    "DONE",
-                                    &format!("Export complete: {}", self.export_destination),
-                                    theme::OK,
-                                );
-                            }
-                        }
                     });
+                });
+            }
+        }
+        if self.export_albedo {
+            ui.indent("albedo_extras", |ui| {
+                ui.checkbox(
+                    &mut self.export_bake_ao,
+                    RichText::new("Bake AO into albedo").color(theme::TEXT),
+                )
+                .on_hover_text(
+                    "Darken albedo.png in valleys and basins using the smooth, hill-scale AO",
+                );
+                if self.export_bake_ao {
+                    widgets::slider_row(
+                        ui,
+                        &mut self.export_bake_ao_strength,
+                        0.0..=1.0,
+                        Param::new(
+                            "AO strength",
+                            "How strongly the AO darkens albedo. 1 multiplies albedo by the full AO",
+                            0.6,
+                        )
+                        .with(2, ""),
+                    );
+                }
             });
+        }
+        if self.export_clouds {
+            ui.indent("cloud_extras", |ui| {
+                ui.checkbox(
+                    &mut self.export_cloud_reconstruction,
+                    RichText::new("Reconstruction (clouds.exr)").color(theme::TEXT),
+                );
+                ui.checkbox(
+                    &mut self.export_cloud_drivers,
+                    RichText::new("Cloud + climate drivers").color(theme::TEXT),
+                );
+            });
+        }
+        widgets::dim(
+            ui,
+            "Clouds export: cloud_density.exr (optical depth), cloud_height.exr (0–1 + km) and wind_drivers.exr; clouds.exr and the cloud/climate drivers are optional.",
+        );
+
+        let is_exporting = self.export_handle.is_some();
+        let has_layers = self.export_layer_flags().iter().any(|f| *f);
+        ui.add_space(6.0);
+        if is_exporting {
+            let elapsed = self
+                .export_started
+                .map(|started| export::format_duration(started.elapsed()))
+                .unwrap_or_default();
+            ui.add(
+                egui::ProgressBar::new(self.export_progress).text(
+                    RichText::new(format!(
+                        "{:.0}% · {} · {elapsed} elapsed",
+                        self.export_progress * 100.0,
+                        self.export_eta_text()
+                    ))
+                    .small(),
+                ),
+            );
+            ui.label(
+                RichText::new(&self.export_status)
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
+            self.export_step_list(ui);
+            if ui.button("Cancel export").clicked()
+                && let Some(ref handle) = self.export_handle
+            {
+                handle
+                    .cancel
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                self.export_status = format!(
+                    "Cancelling export to {} (layers: {}).",
+                    self.export_destination, self.export_layers
+                );
+            }
+        } else {
+            let button = widgets::primary_button(ui, "EXPORT TEXTURES", has_layers);
+            let clicked = button.clicked();
+            if !has_layers {
+                button.on_disabled_hover_text("Select at least one export layer");
+            } else if clicked {
+                self.start_export();
+            }
+            if self.export_done_ok {
+                ui.add_space(4.0);
+                widgets::callout(
+                    ui,
+                    "DONE",
+                    &format!("Export complete: {}", self.export_destination),
+                    theme::OK,
+                );
+            }
+        }
     }
 
     /// Todo-style list of the export's steps: done, running (with its own
@@ -2996,12 +3229,24 @@ impl eframe::App for PlanetGenApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Expire transient save/load feedback.
         if let Some((_, _, until)) = &self.file_msg
-            && *until <= std::time::Instant::now()
+            && *until <= web_time::Instant::now()
         {
             self.file_msg = None;
         }
         if !self.deferred_input.is_empty() {
             ctx.request_repaint();
+        }
+        // Browser GPU work finishes between frames; pick up its results.
+        self.poll_terrain_job();
+        self.poll_erosion_job();
+        self.poll_planet_file_pick();
+        if let Some(error) = self
+            .uncaptured_error
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        {
+            self.gpu_error = Some(error);
         }
         self.handle_keyboard_shortcuts(ctx);
         self.sync_window_title(ctx);
@@ -3016,6 +3261,8 @@ impl eframe::App for PlanetGenApp {
             }
             self.needs_terrain = false;
             self.terrain_pending = false;
+            self.terrain_job = None;
+            self.erosion_job = None;
             self.erosion_remaining = 0;
             self.needs_render = false;
             self.gpu_error = Some(
@@ -3142,7 +3389,9 @@ impl eframe::App for PlanetGenApp {
                     .terrain_start
                     .map(|t| t.elapsed().as_secs_f32())
                     .unwrap_or(0.0);
-                if (self.terrain_pending || self.erosion_remaining > 0)
+                if (self.terrain_pending
+                    || self.terrain_job.is_some()
+                    || self.erosion_remaining > 0)
                     && self.export_handle.is_none()
                     && gen_elapsed > 1.0
                 {
@@ -3159,7 +3408,7 @@ impl eframe::App for PlanetGenApp {
             .terrain_start
             .map(|t| t.elapsed().as_secs_f32())
             .unwrap_or(0.0);
-        if (self.terrain_pending || self.erosion_remaining > 0)
+        if (self.terrain_pending || self.terrain_job.is_some() || self.erosion_remaining > 0)
             && self.export_handle.is_none()
             && gen_elapsed > 1.0
         {
@@ -3196,10 +3445,11 @@ impl eframe::App for PlanetGenApp {
         if self.needs_terrain && !self.terrain_pending {
             self.terrain_pending = true;
             self.needs_terrain = false;
-            self.terrain_start = Some(std::time::Instant::now());
+            self.terrain_start = Some(web_time::Instant::now());
             ctx.request_repaint();
         } else if self.terrain_pending
             && self.export_handle.is_none()
+            && !self.gpu_job_in_flight()
             && !self.gpu_failed.load(Ordering::Relaxed)
         {
             self.terrain_pending = false;
@@ -3210,6 +3460,7 @@ impl eframe::App for PlanetGenApp {
         let mouse_busy = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_down());
         if self.erosion_remaining > 0
             && self.export_handle.is_none()
+            && !self.gpu_job_in_flight()
             && !mouse_busy
             && !self.gpu_failed.load(Ordering::Relaxed)
         {
@@ -3238,6 +3489,15 @@ impl eframe::App for PlanetGenApp {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn on_exit(&mut self) {
+        self.render_state
+            .renderer
+            .write()
+            .free_texture(&self.texture_id);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.render_state
             .renderer
@@ -3304,8 +3564,26 @@ fn rot3_orthonormalize(m: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
     [r0, r1, cross(r0, r1)]
 }
 
+/// Saves a planet file: natively to `path`, in the browser as a download
+/// named after its file name.
+fn store_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let name = path.file_name().map_or_else(
+            || "planet.json".to_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        crate::web::download_bytes(&name, "application/json", bytes)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        write_atomically(path, bytes).map_err(|e| e.to_string())
+    }
+}
+
 /// Write `bytes` to `path` via a temporary file in the same folder and a
 /// rename, so a failed or interrupted save never leaves a truncated file.
+#[cfg(not(target_arch = "wasm32"))]
 fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let name = path
         .file_name()
@@ -3319,8 +3597,21 @@ fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     result
 }
 
+/// Terrain resolution the app starts with. In the browser `?preview=256`
+/// (one of the viewport chips) lets slower GPUs start smaller.
+fn initial_preview_resolution() -> u32 {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(resolution) = crate::web::query_param("preview")
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|value| [256, 512, 768, 1024, 2048].contains(value))
+    {
+        return resolution;
+    }
+    crate::preview::DEFAULT_PREVIEW_SIZE
+}
+
 fn rand_seed() -> u32 {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use web_time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

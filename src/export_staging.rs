@@ -1,12 +1,11 @@
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use memmap2::Mmap;
+use crate::storage::{self, File, MappedFile};
 
 const ROW_CANCEL_CHECK_INTERVAL: u32 = 128;
 pub const MAX_EQUIRECT_INTERMEDIATE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -28,7 +27,7 @@ pub struct FaceStage {
     /// One lazily created shared mapping per face. Region reads then copy from
     /// page-cache-backed mapped memory instead of issuing a seek + read syscall
     /// per row (an 8K region read is 512 rows).
-    mmaps: Mutex<Vec<Option<Arc<Mmap>>>>,
+    mmaps: Mutex<Vec<Option<Arc<MappedFile>>>>,
 }
 
 /// The on-disk backing store for a streamed cubemap export.
@@ -536,31 +535,25 @@ impl EquirectStage {
         }
         let row_bytes = usize::try_from(u64::from(width) * u64::from(components) * 4)
             .map_err(|_| "equirect staging row size exceeds usize")?;
-        std::fs::create_dir_all(output_dir)
+        storage::create_dir_all(output_dir)
             .map_err(|error| format!("failed to create equirect staging parent: {error}"))?;
         let root = loop {
             let candidate = output_dir.join(format!(
                 ".planet-gen-equirect-stage-{}-{}",
-                std::process::id(),
+                storage::process_id(),
                 STAGE_ID.fetch_add(1, Ordering::Relaxed)
             ));
-            match std::fs::create_dir(&candidate) {
+            match storage::create_dir(&candidate) {
                 Ok(()) => break candidate,
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(format!("failed to create equirect staging: {error}")),
             }
         };
         let path = root.join(file_name);
-        let file = match OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(true)
-            .open(&path)
-        {
+        let file = match storage::open_read_write(&path, true) {
             Ok(file) => file,
             Err(error) => {
-                let _ = std::fs::remove_dir_all(&root);
+                let _ = storage::remove_dir_all(&root);
                 return Err(format!("failed to create equirect staging file: {error}"));
             }
         };
@@ -630,7 +623,7 @@ impl EquirectStage {
 
 impl Drop for EquirectStage {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let _ = storage::remove_dir_all(&self.root);
     }
 }
 
@@ -673,15 +666,15 @@ impl FaceStage {
             .and_then(|value| value.checked_mul(u64::from(metadata.components)))
             .and_then(|value| value.checked_mul(4))
             .ok_or("staging face size overflows u64")?;
-        std::fs::create_dir_all(output_dir)
+        storage::create_dir_all(output_dir)
             .map_err(|error| format!("failed to create export staging parent: {error}"))?;
         let root = loop {
             let candidate = output_dir.join(format!(
                 ".planet-gen-stage-{}-{}",
-                std::process::id(),
+                storage::process_id(),
                 STAGE_ID.fetch_add(1, Ordering::Relaxed)
             ));
-            match std::fs::create_dir(&candidate) {
+            match storage::create_dir(&candidate) {
                 Ok(()) => break candidate,
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(format!("failed to create export staging: {error}")),
@@ -689,8 +682,8 @@ impl FaceStage {
         };
         let manifest = root.join("metadata.v1");
         let part = root.join("metadata.v1.part");
-        std::fs::write(&part, format!("version=1\nresolution={}\ncomponents={}\nhalo={}\nface_bytes={expected_face_bytes}\n", metadata.face_resolution, metadata.components, metadata.halo)).map_err(|error| format!("failed to write staging metadata: {error}"))?;
-        std::fs::rename(part, manifest)
+        storage::write(&part, format!("version=1\nresolution={}\ncomponents={}\nhalo={}\nface_bytes={expected_face_bytes}\n", metadata.face_resolution, metadata.components, metadata.halo)).map_err(|error| format!("failed to write staging metadata: {error}"))?;
+        storage::rename(part, manifest)
             .map_err(|error| format!("failed to publish staging metadata: {error}"))?;
         Ok(Self {
             root,
@@ -711,12 +704,7 @@ impl FaceStage {
         data: &[f32],
     ) -> Result<(), String> {
         self.validate(face, origin_x, origin_y, width, height, data.len())?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(self.face_path(face))
+        let mut file = storage::open_read_write(&self.face_path(face), false)
             .map_err(|error| format!("failed to open staged face: {error}"))?;
         let row_bytes =
             width as usize * self.metadata.components as usize * std::mem::size_of::<f32>();
@@ -780,7 +768,7 @@ impl FaceStage {
         let values = usize::try_from(values).map_err(|_| "staged region size exceeds usize")?;
         self.validate(face, origin_x, origin_y, width, height, values)?;
         let mmap = self.face_bytes(face)?;
-        let mapped: &Mmap = &mmap;
+        let mapped: &MappedFile = &mmap;
         let bytes: &[u8] = mapped;
         let mut result = Vec::with_capacity(values);
         let row_bytes = width as usize * self.metadata.components as usize * 4;
@@ -802,19 +790,17 @@ impl FaceStage {
     }
 
     /// Returns the mapped face file, creating the shared mapping on first use.
-    fn face_bytes(&self, face: u32) -> Result<Arc<Mmap>, String> {
+    fn face_bytes(&self, face: u32) -> Result<Arc<MappedFile>, String> {
         let mut slots = self.mmaps.lock().map_err(|_| "staged mmap lock poisoned")?;
         if let Some(existing) = &slots[face as usize] {
             return Ok(Arc::clone(existing));
         }
-        let file = File::open(self.face_path(face))
-            .map_err(|error| format!("failed to open staged face: {error}"))?;
-        // SAFETY: `Mmap::map` requires that the file is not modified while mapped.
         // Face files are fully written and size-validated before any sampler is
         // constructed, so the mapping never observes a partial or changing file.
-        let mmap = Arc::new(unsafe {
-            Mmap::map(&file).map_err(|error| format!("failed to map staged face: {error}"))?
-        });
+        let mmap = Arc::new(
+            storage::map_file(&self.face_path(face))
+                .map_err(|error| format!("failed to map staged face: {error}"))?,
+        );
         slots[face as usize] = Some(Arc::clone(&mmap));
         Ok(mmap)
     }
@@ -839,18 +825,18 @@ impl FaceStage {
             .iter()
             .map(|r| format!("{} {} {} {}\n", r.x, r.y, r.width, r.height))
             .collect::<String>();
-        std::fs::write(&part, body)
+        storage::write(&part, body)
             .map_err(|error| format!("failed to write staged coverage: {error}"))?;
-        std::fs::rename(part, self.coverage_path(face))
+        storage::rename(part, self.coverage_path(face))
             .map_err(|error| format!("failed to publish staged coverage: {error}"))
     }
 
     fn load_regions(&self, face: u32) -> Result<Vec<WrittenRegion>, String> {
         let path = self.coverage_path(face);
-        if !path.exists() {
+        if !storage::exists(&path) {
             return Ok(Vec::new());
         }
-        std::fs::read_to_string(path)
+        storage::read_to_string(path)
             .map_err(|error| format!("failed to read staged coverage: {error}"))?
             .lines()
             .map(|line| {
@@ -916,7 +902,7 @@ impl FaceStage {
         if face >= 6 {
             return Err("staged face index is invalid".into());
         }
-        let length = std::fs::metadata(self.face_path(face))
+        let length = storage::metadata(self.face_path(face))
             .map_err(|error| format!("failed to inspect staged face: {error}"))?
             .len();
         if length != self.expected_face_bytes {
@@ -964,7 +950,7 @@ impl FaceStage {
 
 impl Drop for FaceStage {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let _ = storage::remove_dir_all(&self.root);
     }
 }
 

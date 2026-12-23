@@ -4,23 +4,27 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
 use half::f16;
 use thiserror::Error;
+use web_time::Instant;
 use wgpu::util::DeviceExt;
 
 use crate::cloud_synthesis::{CloudSynthesisGpu, weather_systems_with_storms};
 use crate::export_staging::{
     EquirectStage, ExportStage, StageMetadata, StagedCubemapSampler, StagedEquirectRowGenerator,
+    StagedSamplerDiagnostics,
 };
-use crate::gpu::GpuContext;
+use crate::gpu::{GpuContext, GpuWaitError, wait_for_callback, wait_for_callback_counted};
 use crate::openexr_writer::AtomicScanlineExrWriter;
 use crate::planet::{DerivedProperties, PlanetParams};
 use crate::plates::{PlateGenParams, generate_plates};
 use crate::png_writer::{AtomicScanlinePngWriter, PngRowFormat};
 use crate::preview::{GiantUniforms, PreviewUniforms, RockyUniforms};
+use crate::storage;
+use crate::task::Pacer;
 use crate::tectonic_history::{plate_count, plate_records};
 use crate::terrain_ao::{BroadAoField, albedo_bake_factor};
 use crate::terrain_compute::{
@@ -1074,7 +1078,7 @@ impl CloudExportPipeline {
         clippy::too_many_arguments,
         reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
     )]
-    fn dispatch_tile(
+    async fn dispatch_tile(
         &self,
         gpu: &GpuContext,
         uniforms: &PreviewUniforms,
@@ -1096,6 +1100,7 @@ impl CloudExportPipeline {
             CLOUD_EXR_CHANNELS.len(),
             cancel,
         )
+        .await
     }
 
     /// Runs one `tile_width` x `tile_height` grid writing `components` floats per invocation.
@@ -1103,7 +1108,7 @@ impl CloudExportPipeline {
         clippy::too_many_arguments,
         reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
     )]
-    fn dispatch(
+    async fn dispatch(
         &self,
         gpu: &GpuContext,
         uniforms: &PreviewUniforms,
@@ -1198,7 +1203,7 @@ impl CloudExportPipeline {
         }
         encoder.copy_buffer_to_buffer(&output, 0, &staging, 0, bytes);
         gpu.queue.submit(Some(encoder.finish()));
-        wait_for_readback(gpu, staging.slice(..), cancel)?;
+        wait_for_readback(gpu, staging.slice(..), cancel).await?;
         let mapped = staging.slice(..).get_mapped_range();
         let values = bytemuck::cast_slice(&mapped).to_vec();
         drop(mapped);
@@ -1412,7 +1417,7 @@ impl MapTileBatch {
             && map_batch_fits(self.owned_bytes, tile_bytes, self.byte_cap)
     }
 
-    fn submit_and_read(
+    async fn submit_and_read(
         self,
         gpu: &GpuContext,
         pipeline: &MapPipeline,
@@ -1455,45 +1460,35 @@ impl MapTileBatch {
         }
         gpu.queue.submit(Some(encoder.finish()));
 
-        let (sender, receiver) = std::sync::mpsc::channel();
-        for (index, tile) in self.tiles.iter().enumerate() {
-            let sender = sender.clone();
-            tile.staging
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, move |result| {
-                    let _ = sender.send((index, result.map_err(|error| error.to_string())));
-                });
-        }
-        drop(sender);
-        let mut completed = 0;
+        // Request every tile's mapping before waiting on any of them.
+        let mappings: Vec<_> = self
+            .tiles
+            .iter()
+            .map(|tile| {
+                let (sender, receiver) = futures_channel::oneshot::channel();
+                tile.staging
+                    .slice(..)
+                    .map_async(wgpu::MapMode::Read, move |result| {
+                        let _ = sender.send(result);
+                    });
+                receiver
+            })
+            .collect();
         let mut polls = 0;
-        while completed < self.tiles.len() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(MapBatchFailure {
-                    message: "Cancelled while waiting for map batch readback".into(),
-                    metrics: MapBatchMetrics { polls, ..metrics },
-                });
-            }
-            match receiver.try_recv() {
-                Ok((_, Ok(()))) => completed += 1,
-                Ok((_, Err(error))) => {
-                    return Err(MapBatchFailure {
-                        message: format!("GPU batch readback failed: {error}"),
-                        metrics: MapBatchMetrics { polls, ..metrics },
-                    });
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    return Err(MapBatchFailure {
-                        message: "GPU batch readback callback disconnected".into(),
-                        metrics: MapBatchMetrics { polls, ..metrics },
-                    });
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    let _ = gpu.device.poll(wgpu::PollType::Poll);
-                    polls += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-            }
+        for receiver in mappings {
+            let message =
+                match wait_for_callback_counted(gpu, receiver, Some(cancel), &mut polls).await {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(error)) => format!("GPU batch readback failed: {error}"),
+                    Err(GpuWaitError::Cancelled) => {
+                        "Cancelled while waiting for map batch readback".into()
+                    }
+                    Err(error) => format!("GPU batch readback: {error}"),
+                };
+            return Err(MapBatchFailure {
+                message,
+                metrics: MapBatchMetrics { polls, ..metrics },
+            });
         }
 
         let results = self
@@ -1686,29 +1681,14 @@ impl MapPipeline {
     }
 }
 
-fn wait_for_readback(
+async fn wait_for_readback(
     gpu: &GpuContext,
     slice: wgpu::BufferSlice<'_>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| {
-        let _ = sender.send(result.map_err(|error| error.to_string()));
-    });
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled while waiting for GPU readback".into());
-        }
-        match receiver.try_recv() {
-            Ok(result) => return result.map_err(|error| format!("GPU readback failed: {error}")),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                return Err("GPU readback callback disconnected".into());
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-        }
-        let _ = gpu.device.poll(wgpu::PollType::Poll);
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    crate::gpu::map_read(gpu, slice, Some(cancel))
+        .await
+        .map_err(|error| format!("GPU readback: {error}"))
 }
 
 // ============ Tiled Terrain Generation ============
@@ -1717,14 +1697,14 @@ fn wait_for_readback(
     clippy::too_many_arguments,
     reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
 )]
-fn generate_terrain_tiled(
+async fn generate_terrain_tiled(
     gpu: &GpuContext,
     terrain_pipeline: &TerrainComputePipeline,
     plates_buffer: &wgpu::Buffer,
     coordinator: &TileCoordinator,
     num_plates: u32,
     terrain_params: &TerrainGenerationParams,
-    progress: &mut ProgressTracker,
+    progress: &mut ProgressTracker<'_>,
     cancel: &AtomicBool,
 ) -> Result<TectonicTerrain, String> {
     let res = coordinator.face_resolution;
@@ -1755,8 +1735,9 @@ fn generate_terrain_tiled(
                     res,
                 );
 
-                let tile_data =
-                    terrain_pipeline.dispatch_tile(gpu, plates_buffer, &params, cancel)?;
+                let tile_data = terrain_pipeline
+                    .dispatch_tile(gpu, plates_buffer, &params, cancel)
+                    .await?;
 
                 // Copy tile into face
                 for row in 0..tile_size {
@@ -1793,7 +1774,7 @@ fn generate_map_tiled<P: Pod>(
     coordinator: &TileCoordinator,
     make_params: impl Fn(TileRegion) -> P,
     output_element_bytes: usize,
-    progress: &mut ProgressTracker,
+    progress: &mut ProgressTracker<'_>,
     map_name: &str,
     face: u32,
     cancel: &AtomicBool,
@@ -1808,7 +1789,7 @@ fn generate_map_tiled<P: Pod>(
     let mut batch_regions = Vec::with_capacity(MAP_BATCH_SIZE);
 
     let mut consume = |batch: MapTileBatch, regions: Vec<TileRegion>| -> Result<(), String> {
-        let read = match batch.submit_and_read(gpu, pipeline, cancel) {
+        let read = match pollster::block_on(batch.submit_and_read(gpu, pipeline, cancel)) {
             Ok(read) => read,
             Err(failure) => return Err(failure.message),
         };
@@ -1970,25 +1951,14 @@ fn materialize_staged_terrain_for_weather(
     Ok(TectonicTerrain { faces, resolution })
 }
 
-fn wait_for_gpu_completion(gpu: &GpuContext, cancel: &AtomicBool) -> Result<(), String> {
-    let (sender, receiver) = mpsc::channel();
+async fn wait_for_gpu_completion(gpu: &GpuContext, cancel: &AtomicBool) -> Result<(), String> {
+    let (sender, receiver) = futures_channel::oneshot::channel();
     gpu.queue.on_submitted_work_done(move || {
         let _ = sender.send(());
     });
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled while waiting for export weather GPU work".into());
-        }
-        match receiver.try_recv() {
-            Ok(()) => return Ok(()),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                return Err("export weather GPU completion callback disconnected".into());
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
-        }
-        let _ = gpu.device.poll(wgpu::PollType::Poll);
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    wait_for_callback(gpu, receiver, Some(cancel))
+        .await
+        .map_err(|error| format!("export weather GPU work: {error}"))
 }
 
 fn cloud_export_uniforms(snapshot: WeatherSnapshot, cloud_thin_lift: f32) -> PreviewUniforms {
@@ -2111,7 +2081,7 @@ fn create_cloud_export_height_texture(
     clippy::too_many_arguments,
     reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
 )]
-fn stage_cloud_faces(
+async fn stage_cloud_faces(
     gpu: &GpuContext,
     output_dir: &Path,
     terrain: &TectonicTerrain,
@@ -2121,7 +2091,7 @@ fn stage_cloud_faces(
     cloud_thin_lift: f32,
     synthesis: &CloudSynthesisGpu,
     coordinator: &TileCoordinator,
-    progress: &mut ProgressTracker,
+    progress: &mut ProgressTracker<'_>,
     cancel: &AtomicBool,
 ) -> Result<ExportStage, String> {
     let stage = ExportStage::create(
@@ -2142,25 +2112,27 @@ fn stage_cloud_faces(
                     return Err("Cancelled".into());
                 }
                 let region = coordinator.region(tile_x, tile_y);
-                let values = pipeline.dispatch_tile(
-                    gpu,
-                    &uniforms,
-                    &height_view,
-                    dynamics,
-                    weather,
-                    synthesis,
-                    CloudExportParams {
-                        face,
-                        tile_offset_x: region.origin_x + region.crop_x,
-                        tile_offset_y: region.origin_y + region.crop_y,
-                        tile_width: region.crop_width,
-                        tile_height: region.crop_height,
-                        full_resolution: coordinator.face_resolution,
-                        _pad0: 0,
-                        _pad1: 0,
-                    },
-                    cancel,
-                )?;
+                let values = pipeline
+                    .dispatch_tile(
+                        gpu,
+                        &uniforms,
+                        &height_view,
+                        dynamics,
+                        weather,
+                        synthesis,
+                        CloudExportParams {
+                            face,
+                            tile_offset_x: region.origin_x + region.crop_x,
+                            tile_offset_y: region.origin_y + region.crop_y,
+                            tile_width: region.crop_width,
+                            tile_height: region.crop_height,
+                            full_resolution: coordinator.face_resolution,
+                            _pad0: 0,
+                            _pad1: 0,
+                        },
+                        cancel,
+                    )
+                    .await?;
                 stage.write_tile(
                     face,
                     region.origin_x + region.crop_x,
@@ -2245,7 +2217,7 @@ fn stage_broad_ao(
     terrain: &TectonicTerrain,
     coordinator: &TileCoordinator,
     ocean_level: f32,
-    progress: &mut ProgressTracker,
+    progress: &mut ProgressTracker<'_>,
     cancel: &AtomicBool,
     output_dir: &Path,
 ) -> Result<ExportStage, String> {
@@ -2315,14 +2287,14 @@ fn bake_ao_into_albedo_tile(
     clippy::too_many_arguments,
     reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
 )]
-fn stage_map_layer<P: Pod>(
+async fn stage_map_layer<P: Pod>(
     gpu: &GpuContext,
     pipeline: &MapPipeline,
     terrain: &TectonicTerrain,
     coordinator: &TileCoordinator,
     make_params: impl Fn(u32, TileRegion) -> P,
     output_element_bytes: usize,
-    progress: &mut ProgressTracker,
+    progress: &mut ProgressTracker<'_>,
     map_name: &str,
     cancel: &AtomicBool,
     output_dir: &Path,
@@ -2342,6 +2314,7 @@ fn stage_map_layer<P: Pod>(
         metrics,
         None,
     )
+    .await
 }
 
 /// Adjusts one cropped tile in place before it is staged: face, global
@@ -2352,19 +2325,19 @@ type TilePostprocess<'a> = &'a dyn Fn(u32, u32, u32, u32, u32, &mut [f32]);
     clippy::too_many_arguments,
     reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
 )]
-fn stage_map_layer_with<P: Pod>(
+async fn stage_map_layer_with<P: Pod>(
     gpu: &GpuContext,
     pipeline: &MapPipeline,
     terrain: &TectonicTerrain,
     coordinator: &TileCoordinator,
     make_params: impl Fn(u32, TileRegion) -> P,
     output_element_bytes: usize,
-    progress: &mut ProgressTracker,
+    progress: &mut ProgressTracker<'_>,
     map_name: &str,
     cancel: &AtomicBool,
     output_dir: &Path,
     metrics: &mut MapBatchMetrics,
-    postprocess: Option<TilePostprocess>,
+    postprocess: Option<TilePostprocess<'_>>,
 ) -> Result<ExportStage, String> {
     let components = u32::try_from(output_element_bytes / std::mem::size_of::<f32>())
         .map_err(|_| "staged map component count exceeds u32")?;
@@ -2383,10 +2356,10 @@ fn stage_map_layer_with<P: Pod>(
     let mut batch = pipeline.begin_batch(batch_cap);
     let mut batch_regions = Vec::with_capacity(MAP_BATCH_SIZE);
     let mut consume =
-        |batch: MapTileBatch, regions: Vec<(u32, TileRegion)>| -> Result<(), String> {
+        async |batch: MapTileBatch, regions: Vec<(u32, TileRegion)>| -> Result<(), String> {
             metrics.reached = true;
-            let started = std::time::Instant::now();
-            let read = match batch.submit_and_read(gpu, pipeline, cancel) {
+            let started = Instant::now();
+            let read = match batch.submit_and_read(gpu, pipeline, cancel).await {
                 Ok(read) => read,
                 Err(failure) => {
                     metrics.failed = true;
@@ -2462,7 +2435,7 @@ fn stage_map_layer_with<P: Pod>(
                     output_element_bytes,
                 )?;
                 if !batch.tiles.is_empty() && !batch.can_fit(tile_bytes) {
-                    consume(batch, batch_regions)?;
+                    consume(batch, batch_regions).await?;
                     batch = pipeline.begin_batch(batch_cap);
                     batch_regions = Vec::with_capacity(MAP_BATCH_SIZE);
                 }
@@ -2478,7 +2451,7 @@ fn stage_map_layer_with<P: Pod>(
                 batch.push_reserved(tile)?;
                 batch_regions.push((face, region));
                 if batch.tiles.len() == MAP_BATCH_SIZE {
-                    consume(batch, batch_regions)?;
+                    consume(batch, batch_regions).await?;
                     batch = pipeline.begin_batch(batch_cap);
                     batch_regions = Vec::with_capacity(MAP_BATCH_SIZE);
                 }
@@ -2486,7 +2459,7 @@ fn stage_map_layer_with<P: Pod>(
         }
     }
     if !batch.tiles.is_empty() {
-        consume(batch, batch_regions)?;
+        consume(batch, batch_regions).await?;
     }
     Ok(stage)
 }
@@ -2908,7 +2881,7 @@ fn export_equirect_exr_gray(
     clippy::too_many_arguments,
     reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
 )]
-fn materialize_staged_equirect<F>(
+async fn materialize_staged_equirect<F>(
     layer: &'static str,
     stage: &ExportStage,
     width: u32,
@@ -2939,13 +2912,14 @@ where
         worker_cap,
         finish,
     )
+    .await
 }
 
 #[expect(
     clippy::too_many_arguments,
     reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
 )]
-fn materialize_staged_equirect_with_worker_cap<F>(
+async fn materialize_staged_equirect_with_worker_cap<F>(
     layer: &'static str,
     stage: &ExportStage,
     width: u32,
@@ -2995,7 +2969,8 @@ where
                 .ok_or_else(|| "staged equirect intermediate is already finalized".to_owned())?;
             finish(stage)
         },
-    )?;
+    )
+    .await?;
     let intermediate = intermediate
         .into_inner()
         .ok_or_else(|| StagedExportFailure {
@@ -3009,7 +2984,7 @@ where
     clippy::too_many_arguments,
     reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
 )]
-fn consume_staged_equirect_rows_with_worker_cap<F, G>(
+async fn consume_staged_equirect_rows_with_worker_cap<F, G>(
     layer: &'static str,
     stage: &ExportStage,
     width: u32,
@@ -3069,161 +3044,34 @@ where
     };
     let mut rows_written = 0;
     let worker_peaks = Arc::new(Mutex::new(vec![0; row_config.workers]));
-    let parallel_result = std::thread::scope(|scope| {
-        let (job_tx, job_rx) = mpsc::sync_channel(row_config.queue_bound);
-        let job_rx = Arc::new(Mutex::new(job_rx));
-        let (row_tx, row_rx) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-
-        for worker in 0..row_config.workers {
-            let job_rx = Arc::clone(&job_rx);
-            let row_tx = row_tx.clone();
-            let stop = Arc::clone(&stop);
-            let worker_peaks = Arc::clone(&worker_peaks);
-            scope.spawn(move || {
-                let sampler = match StagedCubemapSampler::new(stage, region_side, cache_regions) {
-                    Ok(sampler) => sampler,
-                    Err(message) => {
-                        stop.store(true, Ordering::Relaxed);
-                        let _ = row_tx.send(ParallelRow::failure(message));
-                        return;
-                    }
-                };
-                let mut generator =
-                    match StagedEquirectRowGenerator::new(sampler, width, height, channels) {
-                        Ok(generator) => generator,
-                        Err(message) => {
-                            stop.store(true, Ordering::Relaxed);
-                            let _ = row_tx.send(ParallelRow::failure(message));
-                            return;
-                        }
-                    };
-                loop {
-                    if cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let next_job = job_rx
-                        .lock()
-                        .map_err(|_| "parallel equirect job queue lock poisoned")
-                        .and_then(|receiver| {
-                            receiver
-                                .recv_timeout(WORKER_POLL_INTERVAL)
-                                .map_err(|error| match error {
-                                    mpsc::RecvTimeoutError::Timeout => {
-                                        "parallel equirect job queue timed out"
-                                    }
-                                    mpsc::RecvTimeoutError::Disconnected => {
-                                        "parallel equirect job queue closed"
-                                    }
-                                })
-                        });
-                    let y = match next_job {
-                        Ok(y) => y,
-                        Err("parallel equirect job queue timed out") => continue,
-                        Err("parallel equirect job queue closed") => return,
-                        Err(message) => {
-                            stop.store(true, Ordering::Relaxed);
-                            let _ = row_tx.send(ParallelRow::failure(message.to_string()));
-                            return;
-                        }
-                    };
-                    let before = generator.sampler_diagnostics();
-                    let started = Instant::now();
-                    let result = generator.generate_row_with_cancel(y, cancel);
-                    let diagnostics =
-                        sampler_diagnostics_delta(before, generator.sampler_diagnostics());
-                    if let Ok(mut peaks) = worker_peaks.lock() {
-                        peaks[worker] = peaks[worker].max(diagnostics.peak_cached_values);
-                    }
-                    if result.is_err() {
-                        stop.store(true, Ordering::Relaxed);
-                    }
-                    if row_tx
-                        .send(ParallelRow {
-                            y: Some(y),
-                            result,
-                            diagnostics,
-                            elapsed: started.elapsed(),
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
-                    if stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                }
-            });
+    let record_row_write = |metrics: &mut StagedIoMetrics, started: Instant, values: &[f32]| {
+        let write_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let write_bytes = values.len() as u64 * bytes_per_value;
+        if store_intermediate {
+            metrics.intermediate_write_ms += write_ms;
+            metrics.intermediate_write_bytes += write_bytes;
+        } else {
+            metrics.output_write_ms += write_ms;
+            metrics.output_write_bytes += write_bytes;
         }
-        drop(row_tx);
-
-        let mut job_tx = Some(job_tx);
-        let mut rows_submitted = 0;
-        let mut pending = BTreeMap::new();
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                stop.store(true, Ordering::Relaxed);
-                drop(job_tx.take());
-                return Err("Cancelled".into());
-            }
-            while rows_submitted < height
-                && rows_submitted - rows_written < row_config.queue_bound as u32
-                && !stop.load(Ordering::Relaxed)
-            {
-                job_tx
-                    .as_ref()
-                    .ok_or("parallel equirect job queue closed")?
-                    .send(rows_submitted)
-                    .map_err(|_| "parallel equirect workers stopped before completing rows")?;
-                rows_submitted += 1;
-            }
-            if rows_submitted == height {
-                drop(job_tx.take());
-            }
-            if rows_written == height {
-                return Ok(());
-            }
-            let row = match row_rx.recv_timeout(WORKER_POLL_INTERVAL) {
-                Ok(row) => row,
-                Err(mpsc::RecvTimeoutError::Timeout) if cancel.load(Ordering::Relaxed) => {
-                    return Err("Cancelled".into());
+    };
+    let parallel_result = if cfg!(target_arch = "wasm32") {
+        // Browsers cannot start threads here: sample the rows in order.
+        generate_rows_in_order(
+            stage,
+            (width, height, channels),
+            (region_side, cache_regions),
+            cancel,
+            |y, values, elapsed, diagnostics| {
+                metrics.worker_row_generation_wall_sum_ms += elapsed.as_secs_f64() * 1000.0;
+                record_sampler_diagnostics(&mut metrics, diagnostics);
+                if let Ok(mut peaks) = worker_peaks.lock() {
+                    peaks[0] = peaks[0].max(diagnostics.peak_cached_values);
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) if stop.load(Ordering::Relaxed) => {
-                    return Err("parallel equirect worker stopped before completing rows".into());
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err("parallel equirect workers stopped before completing rows".into());
-                }
-            };
-            metrics.worker_row_generation_wall_sum_ms += row.elapsed.as_secs_f64() * 1000.0;
-            record_sampler_diagnostics(&mut metrics, row.diagnostics);
-            merge_worker_cache_peaks(&mut metrics, &worker_peaks);
-            let y = row
-                .y
-                .ok_or("parallel equirect worker failed before selecting a row")?;
-            let values = match row.result {
-                Ok(values) => values,
-                Err(message) => {
-                    stop.store(true, Ordering::Relaxed);
-                    drop(job_tx.take());
-                    return Err(message);
-                }
-            };
-            pending.insert(y, values);
-            while let Some(values) = pending.remove(&rows_written) {
                 let write_started = Instant::now();
                 consume_row(&values)?;
-                let write_ms = write_started.elapsed().as_secs_f64() * 1000.0;
-                let write_bytes = values.len() as u64 * bytes_per_value;
-                if store_intermediate {
-                    metrics.intermediate_write_ms += write_ms;
-                    metrics.intermediate_write_bytes += write_bytes;
-                } else {
-                    metrics.output_write_ms += write_ms;
-                    metrics.output_write_bytes += write_bytes;
-                }
-                rows_written += 1;
+                record_row_write(&mut metrics, write_started, &values);
+                rows_written = y + 1;
                 if rows_written.is_multiple_of(MATERIALIZATION_CHECKPOINT_ROW_INTERVAL)
                     || rows_written == height
                 {
@@ -3238,9 +3086,181 @@ where
                     )
                     .map_err(|failure| failure.message)?;
                 }
+                Ok(())
+            },
+        )
+        .await
+    } else {
+        std::thread::scope(|scope| {
+            let (job_tx, job_rx) = mpsc::sync_channel(row_config.queue_bound);
+            let job_rx = Arc::new(Mutex::new(job_rx));
+            let (row_tx, row_rx) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+
+            for worker in 0..row_config.workers {
+                let job_rx = Arc::clone(&job_rx);
+                let row_tx = row_tx.clone();
+                let stop = Arc::clone(&stop);
+                let worker_peaks = Arc::clone(&worker_peaks);
+                scope.spawn(move || {
+                    let sampler = match StagedCubemapSampler::new(stage, region_side, cache_regions)
+                    {
+                        Ok(sampler) => sampler,
+                        Err(message) => {
+                            stop.store(true, Ordering::Relaxed);
+                            let _ = row_tx.send(ParallelRow::failure(message));
+                            return;
+                        }
+                    };
+                    let mut generator =
+                        match StagedEquirectRowGenerator::new(sampler, width, height, channels) {
+                            Ok(generator) => generator,
+                            Err(message) => {
+                                stop.store(true, Ordering::Relaxed);
+                                let _ = row_tx.send(ParallelRow::failure(message));
+                                return;
+                            }
+                        };
+                    loop {
+                        if cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let next_job = job_rx
+                            .lock()
+                            .map_err(|_| "parallel equirect job queue lock poisoned")
+                            .and_then(|receiver| {
+                                receiver
+                                    .recv_timeout(WORKER_POLL_INTERVAL)
+                                    .map_err(|error| match error {
+                                        mpsc::RecvTimeoutError::Timeout => {
+                                            "parallel equirect job queue timed out"
+                                        }
+                                        mpsc::RecvTimeoutError::Disconnected => {
+                                            "parallel equirect job queue closed"
+                                        }
+                                    })
+                            });
+                        let y = match next_job {
+                            Ok(y) => y,
+                            Err("parallel equirect job queue timed out") => continue,
+                            Err("parallel equirect job queue closed") => return,
+                            Err(message) => {
+                                stop.store(true, Ordering::Relaxed);
+                                let _ = row_tx.send(ParallelRow::failure(message.to_string()));
+                                return;
+                            }
+                        };
+                        let before = generator.sampler_diagnostics();
+                        let started = Instant::now();
+                        let result = generator.generate_row_with_cancel(y, cancel);
+                        let diagnostics =
+                            sampler_diagnostics_delta(before, generator.sampler_diagnostics());
+                        if let Ok(mut peaks) = worker_peaks.lock() {
+                            peaks[worker] = peaks[worker].max(diagnostics.peak_cached_values);
+                        }
+                        if result.is_err() {
+                            stop.store(true, Ordering::Relaxed);
+                        }
+                        if row_tx
+                            .send(ParallelRow {
+                                y: Some(y),
+                                result,
+                                diagnostics,
+                                elapsed: started.elapsed(),
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                    }
+                });
             }
-        }
-    });
+            drop(row_tx);
+
+            let mut job_tx = Some(job_tx);
+            let mut rows_submitted = 0;
+            let mut pending = BTreeMap::new();
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    stop.store(true, Ordering::Relaxed);
+                    drop(job_tx.take());
+                    return Err("Cancelled".into());
+                }
+                while rows_submitted < height
+                    && rows_submitted - rows_written < row_config.queue_bound as u32
+                    && !stop.load(Ordering::Relaxed)
+                {
+                    job_tx
+                        .as_ref()
+                        .ok_or("parallel equirect job queue closed")?
+                        .send(rows_submitted)
+                        .map_err(|_| "parallel equirect workers stopped before completing rows")?;
+                    rows_submitted += 1;
+                }
+                if rows_submitted == height {
+                    drop(job_tx.take());
+                }
+                if rows_written == height {
+                    return Ok(());
+                }
+                let row = match row_rx.recv_timeout(WORKER_POLL_INTERVAL) {
+                    Ok(row) => row,
+                    Err(mpsc::RecvTimeoutError::Timeout) if cancel.load(Ordering::Relaxed) => {
+                        return Err("Cancelled".into());
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) if stop.load(Ordering::Relaxed) => {
+                        return Err(
+                            "parallel equirect worker stopped before completing rows".into()
+                        );
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(
+                            "parallel equirect workers stopped before completing rows".into()
+                        );
+                    }
+                };
+                metrics.worker_row_generation_wall_sum_ms += row.elapsed.as_secs_f64() * 1000.0;
+                record_sampler_diagnostics(&mut metrics, row.diagnostics);
+                merge_worker_cache_peaks(&mut metrics, &worker_peaks);
+                let y = row
+                    .y
+                    .ok_or("parallel equirect worker failed before selecting a row")?;
+                let values = match row.result {
+                    Ok(values) => values,
+                    Err(message) => {
+                        stop.store(true, Ordering::Relaxed);
+                        drop(job_tx.take());
+                        return Err(message);
+                    }
+                };
+                pending.insert(y, values);
+                while let Some(values) = pending.remove(&rows_written) {
+                    let write_started = Instant::now();
+                    consume_row(&values)?;
+                    record_row_write(&mut metrics, write_started, &values);
+                    rows_written += 1;
+                    if rows_written.is_multiple_of(MATERIALIZATION_CHECKPOINT_ROW_INTERVAL)
+                        || rows_written == height
+                    {
+                        emit_materialization_checkpoint(
+                            checkpoints,
+                            layer,
+                            &metrics,
+                            rows_written,
+                            height,
+                            false,
+                            None,
+                        )
+                        .map_err(|failure| failure.message)?;
+                    }
+                }
+            }
+        })
+    };
     merge_worker_cache_peaks(&mut metrics, &worker_peaks);
     metrics.row_generation_wall_ms = materialization_started.elapsed().as_secs_f64() * 1000.0;
     if let Err(message) = parallel_result {
@@ -3279,6 +3299,34 @@ where
     Ok(metrics)
 }
 
+/// Samples every row on this thread and hands it to `consume` (row index,
+/// values, sampling time, cache statistics). Gives the browser regular chances
+/// to draw, so the page stays responsive during an export.
+async fn generate_rows_in_order(
+    stage: &ExportStage,
+    (width, height, channels): (u32, u32, u32),
+    (region_side, cache_regions): (u32, usize),
+    cancel: &AtomicBool,
+    mut consume: impl FnMut(u32, Vec<f32>, Duration, StagedSamplerDiagnostics) -> Result<(), String>,
+) -> Result<(), String> {
+    let sampler = StagedCubemapSampler::new(stage, region_side, cache_regions)?;
+    let mut generator = StagedEquirectRowGenerator::new(sampler, width, height, channels)?;
+    let mut pacer = Pacer::default();
+    for y in 0..height {
+        pacer.pause_if_due().await;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
+        let before = generator.sampler_diagnostics();
+        let started = Instant::now();
+        let values = generator.generate_row_with_cancel(y, cancel)?;
+        let elapsed = started.elapsed();
+        let diagnostics = sampler_diagnostics_delta(before, generator.sampler_diagnostics());
+        consume(y, values, elapsed, diagnostics)?;
+    }
+    Ok(())
+}
+
 fn emit_materialization_checkpoint(
     checkpoints: &mut (
              dyn for<'a> FnMut(&'a LayerMaterializationCheckpoint) -> Result<(), String> + '_
@@ -3314,7 +3362,7 @@ fn emit_materialization_checkpoint(
     clippy::too_many_arguments,
     reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
 )]
-fn export_staged_equirect_exr(
+async fn export_staged_equirect_exr(
     layer: &'static str,
     stage: &ExportStage,
     width: u32,
@@ -3379,10 +3427,11 @@ fn export_staged_equirect_exr(
             *finish_elapsed.borrow_mut() = started.elapsed();
             result
         },
-    )?;
+    )
+    .await?;
     // `consume_*` includes direct scanline writes in its wall interval; only finish is separate.
     metrics.output_finish_ms = finish_elapsed.borrow().as_secs_f64() * 1000.0;
-    metrics.published_file_bytes = std::fs::metadata(path)
+    metrics.published_file_bytes = storage::metadata(path)
         .map_err(|error| StagedExportFailure {
             message: format!("published EXR metadata failed: {error}"),
             metrics,
@@ -3392,7 +3441,7 @@ fn export_staged_equirect_exr(
 }
 
 #[cfg(test)]
-fn export_staged_cloud_exr(
+async fn export_staged_cloud_exr(
     stage: &ExportStage,
     path: &Path,
     width: u32,
@@ -3402,12 +3451,12 @@ fn export_staged_cloud_exr(
              dyn for<'a> FnMut(&'a LayerMaterializationCheckpoint) -> Result<(), String> + '_
          ),
 ) -> Result<StagedIoMetrics, Box<StagedExportFailure>> {
-    export_staged_cloud_maps(stage, path, width, height, true, cancel, checkpoints)
+    export_staged_cloud_maps(stage, path, width, height, true, cancel, checkpoints).await
 }
 
 /// Writes `cloud_density.exr` and `cloud_height.exr` next to `path`, and `path`
 /// itself (`clouds.exr`, the reconstruction channels) only when `reconstruction`.
-fn export_staged_cloud_maps(
+async fn export_staged_cloud_maps(
     stage: &ExportStage,
     path: &Path,
     width: u32,
@@ -3523,6 +3572,7 @@ fn export_staged_cloud_maps(
             result
         },
     )
+    .await
     .map_err(Box::new)?;
     metrics.output_write_bytes += u64::from(width) * u64::from(height) * 3 * 4;
     if !reconstruction {
@@ -3532,7 +3582,7 @@ fn export_staged_cloud_maps(
     }
     metrics.output_finish_ms = finish_elapsed.borrow().as_secs_f64() * 1000.0;
     metrics.published_file_bytes = if reconstruction {
-        std::fs::metadata(path)
+        storage::metadata(path)
             .map_err(|error| {
                 Box::new(StagedExportFailure {
                     message: format!("published EXR metadata failed: {error}"),
@@ -3544,7 +3594,7 @@ fn export_staged_cloud_maps(
         0
     };
     for path in [&density_path, &height_path] {
-        metrics.published_file_bytes += std::fs::metadata(path)
+        metrics.published_file_bytes += storage::metadata(path)
             .map_err(|error| {
                 Box::new(StagedExportFailure {
                     message: format!("published cloud texture metadata failed: {error}"),
@@ -3580,7 +3630,7 @@ pub const fn cloud_driver_dimensions(weather_resolution: u32) -> (u32, u32) {
     clippy::too_many_arguments,
     reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
 )]
-fn export_cloud_drivers(
+async fn export_cloud_drivers(
     gpu: &GpuContext,
     output_dir: &Path,
     terrain: &TectonicTerrain,
@@ -3623,27 +3673,29 @@ fn export_cloud_drivers(
             return Err("Cancelled while exporting cloud drivers".into());
         }
         let band_height = band_rows.min(height - band_start);
-        let values = pipeline.dispatch(
-            gpu,
-            &uniforms,
-            &height_view,
-            dynamics,
-            weather,
-            // Drivers are the solver's own fields: no synthesis.
-            &CloudSynthesisGpu::disabled(),
-            CloudExportParams {
-                face: 0,
-                tile_offset_x: 0,
-                tile_offset_y: band_start,
-                tile_width: width,
-                tile_height: band_height,
-                full_resolution: height,
-                _pad0: 0,
-                _pad1: 0,
-            },
-            CLOUD_DRIVER_COMPONENTS,
-            cancel,
-        )?;
+        let values = pipeline
+            .dispatch(
+                gpu,
+                &uniforms,
+                &height_view,
+                dynamics,
+                weather,
+                // Drivers are the solver's own fields: no synthesis.
+                &CloudSynthesisGpu::disabled(),
+                CloudExportParams {
+                    face: 0,
+                    tile_offset_x: 0,
+                    tile_offset_y: band_start,
+                    tile_width: width,
+                    tile_height: band_height,
+                    full_resolution: height,
+                    _pad0: 0,
+                    _pad1: 0,
+                },
+                CLOUD_DRIVER_COMPONENTS,
+                cancel,
+            )
+            .await?;
         for texel_row in values.chunks_exact(width as usize * CLOUD_DRIVER_COMPONENTS) {
             for (x, texel) in texel_row.chunks_exact(CLOUD_DRIVER_COMPONENTS).enumerate() {
                 for (row, rgba) in rows.iter_mut().zip(texel.chunks_exact(4)) {
@@ -3667,6 +3719,7 @@ fn export_cloud_drivers(
 /// shader and weather inputs as `cloud_density.exr`, without cube staging.
 /// `synthesis_source` replaces the built-in `cloud_synthesis.wgsl` so tools
 /// can iterate on it without a rebuild.
+#[cfg(not(target_arch = "wasm32"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
@@ -3706,7 +3759,7 @@ pub fn render_cloud_columns_equirect(
     let mut band_start = first_row;
     while band_start < end_row {
         let band_height = band_rows.min(end_row - band_start);
-        values.extend(pipeline.dispatch(
+        values.extend(pollster::block_on(pipeline.dispatch(
             gpu,
             &uniforms,
             &height_view,
@@ -3725,7 +3778,7 @@ pub fn render_cloud_columns_equirect(
             },
             CLOUD_EXR_CHANNELS.len(),
             &cancel,
-        )?);
+        ))?);
         band_start += band_height;
     }
     Ok(values)
@@ -3784,7 +3837,7 @@ fn encode_quantized_png_row(
     clippy::too_many_arguments,
     reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
 )]
-fn export_staged_equirect_png_direct(
+async fn export_staged_equirect_png_direct(
     layer: &'static str,
     stage: &ExportStage,
     width: u32,
@@ -3842,9 +3895,10 @@ fn export_staged_equirect_png_direct(
             *finish_elapsed.borrow_mut() = started.elapsed();
             result
         },
-    )?;
+    )
+    .await?;
     metrics.output_finish_ms = finish_elapsed.borrow().as_secs_f64() * 1000.0;
-    metrics.published_file_bytes = std::fs::metadata(path)
+    metrics.published_file_bytes = storage::metadata(path)
         .map_err(|error| StagedExportFailure {
             message: format!("published PNG metadata failed: {error}"),
             metrics,
@@ -3857,7 +3911,7 @@ fn export_staged_equirect_png_direct(
     clippy::too_many_arguments,
     reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
 )]
-fn export_staged_equirect_png(
+async fn export_staged_equirect_png(
     layer: &'static str,
     stage: &ExportStage,
     width: u32,
@@ -3879,7 +3933,8 @@ fn export_staged_equirect_png(
             path,
             cancel,
             checkpoints,
-        );
+        )
+        .await;
     }
     let channels = output_layer.channels();
     let output_dir = path.parent().ok_or_else(|| StagedExportFailure {
@@ -3896,7 +3951,8 @@ fn export_staged_equirect_png(
         cancel,
         checkpoints,
         EquirectStage::finish,
-    )?;
+    )
+    .await?;
     let format = output_layer.png_format();
     let mut writer = match AtomicScanlinePngWriter::create(path, width, height, format) {
         Ok(writer) => writer,
@@ -3908,7 +3964,9 @@ fn export_staged_equirect_png(
         PngRowFormat::Rgba8 => 4,
     };
     let mut encoded = vec![0; width as usize * bytes_per_pixel];
+    let mut pacer = Pacer::default();
     for y in 0..height {
+        pacer.pause_if_due().await;
         if cancel.load(Ordering::Relaxed) {
             return Err(StagedExportFailure {
                 message: "Cancelled".into(),
@@ -3935,7 +3993,7 @@ fn export_staged_equirect_png(
         return Err(StagedExportFailure { message, metrics });
     }
     metrics.output_finish_ms = finish_started.elapsed().as_secs_f64() * 1000.0;
-    metrics.published_file_bytes = std::fs::metadata(path)
+    metrics.published_file_bytes = storage::metadata(path)
         .map_err(|error| StagedExportFailure {
             message: format!("published PNG metadata failed: {error}"),
             metrics,
@@ -4045,6 +4103,7 @@ fn reconstruct_meso_delta_in_place(
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
@@ -4075,6 +4134,7 @@ pub fn run_export(
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
@@ -4107,11 +4167,48 @@ pub fn run_export_with_timings(
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
 )]
 pub fn run_export_with_timings_and_checkpoints(
+    gpu: &GpuContext,
+    config: &ExportConfig,
+    params: &PlanetParams,
+    derived: &DerivedProperties,
+    continental_scale: f32,
+    water_loss: f32,
+    terrain_params: TerrainGenerationParams,
+    progress_tx: &Sender<ExportProgress>,
+    cancel: &AtomicBool,
+    timings: &mut ExportTimings,
+    checkpoints: &mut (
+             dyn for<'a> FnMut(&'a LayerMaterializationCheckpoint) -> Result<(), String> + '_
+         ),
+) -> Result<PathBuf, String> {
+    pollster::block_on(export_planet(
+        gpu,
+        config,
+        params,
+        derived,
+        continental_scale,
+        water_loss,
+        terrain_params,
+        progress_tx,
+        cancel,
+        timings,
+        checkpoints,
+    ))
+}
+
+/// Exports the selected layers. Waits for the GPU by yielding, so it runs in
+/// the browser as well as (through the blocking wrappers above) natively.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "export stages take the GPU context, pipelines, layout and progress state explicitly"
+)]
+async fn export_planet(
     gpu: &GpuContext,
     config: &ExportConfig,
     params: &PlanetParams,
@@ -4145,7 +4242,7 @@ pub fn run_export_with_timings_and_checkpoints(
 
     // Create output directory
     let planet_dir = config.output_dir.join(&config.planet_name);
-    std::fs::create_dir_all(&planet_dir)
+    storage::create_dir_all(&planet_dir)
         .map_err(|e| format!("Failed to create output dir: {e}"))?;
 
     let effective_ocean = derived.ocean_fraction * (1.0 - water_loss);
@@ -4208,7 +4305,8 @@ pub fn run_export_with_timings_and_checkpoints(
         &terrain_params,
         &mut progress,
         cancel,
-    )?;
+    )
+    .await?;
     timings.terrain_tiles_wall_ms = generation_started.elapsed().as_secs_f64() * 1000.0;
     timings.generation_inclusive_ms = generation_started.elapsed().as_secs_f64() * 1000.0;
     timings.generation_completed = true;
@@ -4237,7 +4335,8 @@ pub fn run_export_with_timings_and_checkpoints(
             &terrain_params,
             &mut progress,
             cancel,
-        )?;
+        )
+        .await?;
         let meso_uneroded = meso_terrain.clone();
         progress.begin("erosion");
         erosion_pipeline
@@ -4407,7 +4506,8 @@ pub fn run_export_with_timings_and_checkpoints(
             cancel,
             &planet_dir,
             &mut timings.map_batch_metrics,
-        )?;
+        )
+        .await?;
         progress.begin("height_write");
         merge_staged_export(
             timings,
@@ -4420,7 +4520,8 @@ pub fn run_export_with_timings_and_checkpoints(
                 &planet_dir.join("height.exr"),
                 cancel,
                 &mut tracked_checkpoints(&mut progress, checkpoints),
-            ),
+            )
+            .await,
         )?;
     }
 
@@ -4448,7 +4549,8 @@ pub fn run_export_with_timings_and_checkpoints(
             cancel,
             &planet_dir,
             &mut timings.map_batch_metrics,
-        )?;
+        )
+        .await?;
         progress.begin("normals_write");
         merge_staged_export(
             timings,
@@ -4461,7 +4563,8 @@ pub fn run_export_with_timings_and_checkpoints(
                 &planet_dir.join("normal.exr"),
                 cancel,
                 &mut tracked_checkpoints(&mut progress, checkpoints),
-            ),
+            )
+            .await,
         )?;
     }
 
@@ -4496,7 +4599,8 @@ pub fn run_export_with_timings_and_checkpoints(
             cancel,
             &planet_dir,
             &mut timings.map_batch_metrics,
-        )?;
+        )
+        .await?;
         progress.begin("roughness_write");
         merge_staged_export(
             timings,
@@ -4509,7 +4613,8 @@ pub fn run_export_with_timings_and_checkpoints(
                 &planet_dir.join("roughness.png"),
                 cancel,
                 &mut tracked_checkpoints(&mut progress, checkpoints),
-            ),
+            )
+            .await,
         )?;
     }
 
@@ -4561,7 +4666,8 @@ pub fn run_export_with_timings_and_checkpoints(
             &planet_dir,
             &mut timings.map_batch_metrics,
             albedo_bake.as_ref().map(|bake| bake as TilePostprocess),
-        )?;
+        )
+        .await?;
         progress.begin("albedo_write");
         merge_staged_export(
             timings,
@@ -4574,7 +4680,8 @@ pub fn run_export_with_timings_and_checkpoints(
                 &planet_dir.join("albedo.png"),
                 cancel,
                 &mut tracked_checkpoints(&mut progress, checkpoints),
-            ),
+            )
+            .await,
         )?;
     }
 
@@ -4601,7 +4708,8 @@ pub fn run_export_with_timings_and_checkpoints(
                 &planet_dir.join("ao.png"),
                 cancel,
                 &mut tracked_checkpoints(&mut progress, checkpoints),
-            ),
+            )
+            .await,
         )?;
     }
 
@@ -4620,7 +4728,8 @@ pub fn run_export_with_timings_and_checkpoints(
                 &planet_dir.join("water_mask.png"),
                 cancel,
                 &mut tracked_checkpoints(&mut progress, checkpoints),
-            ),
+            )
+            .await,
         )?;
     }
 
@@ -4661,7 +4770,7 @@ pub fn run_export_with_timings_and_checkpoints(
             .map_err(|error| format!("export weather pipeline unavailable: {error}"))?;
         let weather = weather_pipeline.create_textures(gpu, weather_resolution);
         weather_pipeline.generate(gpu, snapshot, &weather_terrain, &dynamics, &weather);
-        wait_for_gpu_completion(gpu, cancel)?;
+        wait_for_gpu_completion(gpu, cancel).await?;
         timings.export_weather_wall_ms = weather_started.elapsed().as_secs_f64() * 1000.0;
         progress.begin("clouds");
         let cloud_tiles_started = Instant::now();
@@ -4683,7 +4792,8 @@ pub fn run_export_with_timings_and_checkpoints(
             &coordinator,
             &mut progress,
             cancel,
-        )?;
+        )
+        .await?;
         timings.cloud_tile_dispatch_readback_wall_ms =
             cloud_tiles_started.elapsed().as_secs_f64() * 1000.0;
         progress.begin("clouds_write");
@@ -4698,6 +4808,7 @@ pub fn run_export_with_timings_and_checkpoints(
                 cancel,
                 &mut tracked_checkpoints(&mut progress, checkpoints),
             )
+            .await
             .map_err(|failure| *failure),
         )?;
         progress.begin("cloud_drivers");
@@ -4710,7 +4821,8 @@ pub fn run_export_with_timings_and_checkpoints(
             snapshot,
             layers.cloud_drivers,
             cancel,
-        )?;
+        )
+        .await?;
     }
 
     if let Some(pipeline) = emission_pipeline.as_ref() {
@@ -4740,7 +4852,8 @@ pub fn run_export_with_timings_and_checkpoints(
             cancel,
             &planet_dir,
             &mut timings.map_batch_metrics,
-        )?;
+        )
+        .await?;
         progress.begin("emission_write");
         merge_staged_export(
             timings,
@@ -4753,7 +4866,8 @@ pub fn run_export_with_timings_and_checkpoints(
                 &planet_dir.join("emission.exr"),
                 cancel,
                 &mut tracked_checkpoints(&mut progress, checkpoints),
-            ),
+            )
+            .await,
         )?;
     }
 
@@ -4777,6 +4891,7 @@ pub fn run_export_with_timings_and_checkpoints(
 pub struct ExportHandle {
     pub progress_rx: std::sync::mpsc::Receiver<ExportProgress>,
     pub cancel: Arc<AtomicBool>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub thread: std::thread::JoinHandle<()>,
 }
 
@@ -4827,6 +4942,27 @@ pub fn spawn_export(
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_clone = Arc::clone(&cancel);
 
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = export_planet(
+            &gpu,
+            &config,
+            &params,
+            &derived,
+            continental_scale,
+            water_loss,
+            terrain_params,
+            &tx,
+            &cancel_clone,
+            &mut ExportTimings::default(),
+            &mut discard_layer_materialization_checkpoint,
+        )
+        .await;
+        if let Err(error) = result {
+            let _ = tx.send(ExportProgress::Error(error));
+        }
+    });
+    #[cfg(not(target_arch = "wasm32"))]
     let thread = std::thread::spawn(move || {
         // A fatal GPU error (out-of-memory / device lost) panics inside wgpu.
         // Catch it so the worker dies cleanly and the UI gets an Error event
@@ -4866,6 +5002,7 @@ pub fn spawn_export(
     ExportHandle {
         progress_rx: rx,
         cancel,
+        #[cfg(not(target_arch = "wasm32"))]
         thread,
     }
 }
@@ -4874,6 +5011,7 @@ pub fn spawn_export(
 mod tests {
     use super::*;
     use crate::gpu::GpuContext;
+    use pollster::block_on;
 
     fn progress_test_config(face_resolution: u32, erosion_iterations: u32) -> ExportConfig {
         ExportConfig {
@@ -5093,7 +5231,7 @@ mod tests {
     #[test]
     fn export_weather_completion_wait_honors_cancellation() {
         let gpu = GpuContext::new().expect("GPU init failed");
-        assert!(wait_for_gpu_completion(&gpu, &AtomicBool::new(true)).is_err());
+        assert!(block_on(wait_for_gpu_completion(&gpu, &AtomicBool::new(true))).is_err());
     }
 
     #[test]
@@ -5167,7 +5305,17 @@ mod tests {
         let cancel = AtomicBool::new(true);
         let (stage, _) = staged_fixture(&root, 4, CLOUD_EXR_CHANNELS.len() as u32);
         let mut checkpoints = discard_layer_materialization_checkpoint;
-        assert!(export_staged_cloud_exr(&stage, &path, 8, 4, &cancel, &mut checkpoints).is_err());
+        assert!(
+            block_on(export_staged_cloud_exr(
+                &stage,
+                &path,
+                8,
+                4,
+                &cancel,
+                &mut checkpoints
+            ))
+            .is_err()
+        );
         assert!(!path.exists());
         assert!(!path.with_extension("exr.part").exists());
         assert!(!path.with_extension("png").exists());
@@ -5175,6 +5323,65 @@ mod tests {
             assert!(!root.join(name).exists());
             assert!(!root.join(name).with_extension("exr.part").exists());
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The browser build has no worker threads and generates rows one by one;
+    /// its files must match the desktop ones.
+    #[test]
+    fn rows_generated_in_order_match_the_worker_threads() {
+        let root =
+            std::env::temp_dir().join(format!("planet-gen-row-order-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let stage = ExportStage::create(
+            &root,
+            StageMetadata {
+                face_resolution: 16,
+                components: 1,
+                halo: 0,
+            },
+        )
+        .unwrap();
+        for face in 0..6 {
+            let data: Vec<f32> = (0..256u32)
+                .map(|texel| (face * 1000 + texel * 7 % 251) as f32)
+                .collect();
+            stage.write_tile(face, 0, 0, 16, 16, &data).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let mut threaded = Vec::new();
+        block_on(consume_staged_equirect_rows_with_worker_cap(
+            "row_order",
+            &stage,
+            32,
+            16,
+            1,
+            &cancel,
+            &mut discard_layer_materialization_checkpoint,
+            4,
+            false,
+            4,
+            |values| {
+                threaded.extend_from_slice(values);
+                Ok(())
+            },
+            || Ok(()),
+        ))
+        .unwrap();
+        let mut in_order = Vec::new();
+        block_on(generate_rows_in_order(
+            &stage,
+            (32, 16, 1),
+            staged_sampler_config(16, 1).unwrap(),
+            &cancel,
+            |_, values, _, _| {
+                in_order.extend(values);
+                Ok(())
+            },
+        ))
+        .unwrap();
+        assert_eq!(threaded.len(), 32 * 16);
+        assert_eq!(threaded, in_order);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -5199,7 +5406,7 @@ mod tests {
         for face in 0..6 {
             stage.write_tile(face, 0, 0, 4, 4, &data).unwrap();
         }
-        let metrics = export_staged_cloud_maps(
+        let metrics = block_on(export_staged_cloud_maps(
             &stage,
             &root.join("clouds.exr"),
             8,
@@ -5207,7 +5414,7 @@ mod tests {
             false,
             &AtomicBool::new(false),
             &mut discard_layer_materialization_checkpoint,
-        )
+        ))
         .unwrap();
         assert!(!root.join("clouds.exr").exists());
         let total_bytes: u64 = ["cloud_density.exr", "cloud_height.exr"]
@@ -5253,14 +5460,14 @@ mod tests {
             for face in 0..6 {
                 stage.write_tile(face, 0, 0, 4, 4, &data).unwrap();
             }
-            let metrics = export_staged_cloud_exr(
+            let metrics = block_on(export_staged_cloud_exr(
                 &stage,
                 &root.join("clouds.exr"),
                 8,
                 4,
                 &AtomicBool::new(false),
                 &mut discard_layer_materialization_checkpoint,
-            )
+            ))
             .unwrap();
             for value in read("cloud_density.exr", "Y", 1) {
                 assert!((value - density).abs() < 1.0e-6);
@@ -5314,14 +5521,14 @@ mod tests {
         let write = |name: &str| {
             let path = root.join(name);
             let mut checkpoints = discard_layer_materialization_checkpoint;
-            export_staged_cloud_exr(
+            block_on(export_staged_cloud_exr(
                 &stage,
                 &path,
                 8,
                 4,
                 &AtomicBool::new(false),
                 &mut checkpoints,
-            )
+            ))
             .unwrap();
             std::fs::read(&path).unwrap()
         };
@@ -5383,14 +5590,14 @@ mod tests {
         }
         let path = root.join("clouds.exr");
         let mut checkpoints = discard_layer_materialization_checkpoint;
-        export_staged_cloud_exr(
+        block_on(export_staged_cloud_exr(
             &stage,
             &path,
             resolution * 2,
             resolution,
             &AtomicBool::new(false),
             &mut checkpoints,
-        )
+        ))
         .unwrap();
         let image = exr::prelude::read_first_flat_layer_from_file(&path).unwrap();
         let channel = |name: &str| {
@@ -5547,7 +5754,7 @@ mod tests {
         std::fs::create_dir_all(&root).expect("create U5 validation output directory");
         let coordinator = TileCoordinator::try_new(snapshot.resolution, tile_size)
             .expect("valid U5 cloud tile size");
-        let stage = stage_cloud_faces(
+        let stage = block_on(stage_cloud_faces(
             gpu,
             &root,
             terrain,
@@ -5561,7 +5768,7 @@ mod tests {
             &coordinator,
             &mut ProgressTracker::new(&std::sync::mpsc::channel().0, 1),
             &AtomicBool::new(false),
-        )
+        ))
         .expect("stage U5 cloud validation faces");
         let faces = std::array::from_fn(|face| {
             stage
@@ -5864,7 +6071,7 @@ mod tests {
         std::fs::create_dir_all(&root).expect("create output directory");
         let coordinator =
             TileCoordinator::try_new(snapshot.resolution, snapshot.resolution).expect("tiles");
-        let stage = stage_cloud_faces(
+        let stage = block_on(stage_cloud_faces(
             &gpu,
             &root,
             &terrain,
@@ -5876,7 +6083,7 @@ mod tests {
             &coordinator,
             &mut ProgressTracker::new(&std::sync::mpsc::channel().0, 1),
             &AtomicBool::new(false),
-        )
+        ))
         .expect("stage cloud faces");
         let faces: [Vec<f32>; 6] = std::array::from_fn(|face| {
             stage
@@ -6516,7 +6723,7 @@ mod tests {
             cubemap_to_equirect(&faces, resolution, layer.channels() as usize);
         let path = root.join("layer.png");
         let mut checkpoints = discard_layer_materialization_checkpoint;
-        let diagnostics = export_staged_equirect_png(
+        let diagnostics = block_on(export_staged_equirect_png(
             "test",
             &stage,
             width,
@@ -6525,7 +6732,7 @@ mod tests {
             &path,
             &AtomicBool::new(false),
             &mut checkpoints,
-        )
+        ))
         .unwrap();
         assert_eq!(diagnostics.rows_generated, u64::from(height));
         assert!(diagnostics.cache_hits > diagnostics.region_reads);
@@ -6605,7 +6812,7 @@ mod tests {
             recorded.push(checkpoint.clone());
             Ok(())
         };
-        let failure = export_staged_equirect_png(
+        let failure = block_on(export_staged_equirect_png(
             "roughness",
             &stage,
             16,
@@ -6614,7 +6821,7 @@ mod tests {
             &path,
             &cancel,
             &mut checkpoints,
-        )
+        ))
         .unwrap_err();
         assert_eq!(failure.message, "Cancelled");
         assert_eq!(failure.metrics.rows_generated, 0);
@@ -6649,7 +6856,7 @@ mod tests {
             recorded.push(checkpoint.clone());
             Ok(())
         };
-        let failure = match materialize_staged_equirect_with_worker_cap(
+        let failure = match block_on(materialize_staged_equirect_with_worker_cap(
             "height",
             &stage,
             16,
@@ -6660,7 +6867,7 @@ mod tests {
             &mut checkpoints,
             2,
             |_| Err("flush failed".into()),
-        ) {
+        )) {
             Ok(_) => panic!("injected finish failure unexpectedly succeeded"),
             Err(failure) => failure,
         };
@@ -6693,7 +6900,7 @@ mod tests {
             recorded.push(checkpoint.clone());
             Ok(())
         };
-        let (mut intermediate, metrics) = materialize_staged_equirect_with_worker_cap(
+        let (mut intermediate, metrics) = block_on(materialize_staged_equirect_with_worker_cap(
             "normal",
             &stage,
             width,
@@ -6704,7 +6911,7 @@ mod tests {
             &mut checkpoints,
             2,
             EquirectStage::finish,
-        )
+        ))
         .unwrap();
         let actual = (0..height)
             .flat_map(|y| intermediate.read_row(y).unwrap())
@@ -6735,7 +6942,7 @@ mod tests {
         let (stage, _) = staged_fixture(&root, 8, 1);
         let materialize = |stage: &ExportStage| {
             let mut checkpoints = discard_layer_materialization_checkpoint;
-            let (mut intermediate, _) = materialize_staged_equirect_with_worker_cap(
+            let (mut intermediate, _) = block_on(materialize_staged_equirect_with_worker_cap(
                 "height",
                 stage,
                 16,
@@ -6746,7 +6953,7 @@ mod tests {
                 &mut checkpoints,
                 2,
                 EquirectStage::finish,
-            )
+            ))
             .unwrap();
             (0..8)
                 .flat_map(|y| intermediate.read_row(y).unwrap())
@@ -6789,7 +6996,7 @@ mod tests {
             recorded.push(checkpoint.clone());
             Ok(())
         };
-        let failure = match materialize_staged_equirect_with_worker_cap(
+        let failure = match block_on(materialize_staged_equirect_with_worker_cap(
             "height",
             &stage,
             16,
@@ -6800,7 +7007,7 @@ mod tests {
             &mut checkpoints,
             2,
             EquirectStage::finish,
-        ) {
+        )) {
             Ok(_) => panic!("cancelled parallel materialization unexpectedly succeeded"),
             Err(failure) => failure,
         };
@@ -6845,7 +7052,7 @@ mod tests {
             }
             Ok(())
         };
-        let failure = match materialize_staged_equirect_with_worker_cap(
+        let failure = match block_on(materialize_staged_equirect_with_worker_cap(
             "height",
             &stage,
             16,
@@ -6856,7 +7063,7 @@ mod tests {
             &mut checkpoints,
             2,
             EquirectStage::finish,
-        ) {
+        )) {
             Ok(_) => panic!("mid-flight cancellation unexpectedly succeeded"),
             Err(failure) => failure,
         };
@@ -6962,7 +7169,7 @@ mod tests {
             let (stage, _) = normalized_staged_fixture(&root, 8, layer.channels());
             let staged = root.join("staged.png");
             let direct = root.join("direct.png");
-            export_staged_equirect_png(
+            block_on(export_staged_equirect_png(
                 "fixture",
                 &stage,
                 16,
@@ -6971,9 +7178,9 @@ mod tests {
                 &staged,
                 &AtomicBool::new(false),
                 &mut discard_layer_materialization_checkpoint,
-            )
+            ))
             .unwrap();
-            let metrics = export_staged_equirect_png_direct(
+            let metrics = block_on(export_staged_equirect_png_direct(
                 "fixture",
                 &stage,
                 16,
@@ -6982,13 +7189,13 @@ mod tests {
                 &direct,
                 &AtomicBool::new(false),
                 &mut discard_layer_materialization_checkpoint,
-            )
+            ))
             .unwrap();
             assert_eq!(read_png(&staged), read_png(&direct));
             assert_eq!(metrics.intermediate_write_bytes, 0);
             let cancelled = root.join("cancelled.png");
             assert!(
-                export_staged_equirect_png_direct(
+                block_on(export_staged_equirect_png_direct(
                     "fixture",
                     &stage,
                     16,
@@ -6997,7 +7204,7 @@ mod tests {
                     &cancelled,
                     &AtomicBool::new(true),
                     &mut discard_layer_materialization_checkpoint
-                )
+                ))
                 .is_err()
             );
             assert!(!cancelled.exists());
@@ -7147,7 +7354,7 @@ mod tests {
         let (height_stage, height_faces) = staged_fixture(&root, resolution, 1);
         let (height, width, height_px) = cubemap_to_equirect(&height_faces, resolution, 1);
         export_equirect_exr_gray(&height, width, height_px, &height_full).unwrap();
-        let height_metrics = export_staged_equirect_exr(
+        let height_metrics = block_on(export_staged_equirect_exr(
             "height",
             &height_stage,
             width,
@@ -7156,14 +7363,14 @@ mod tests {
             &height_staged,
             &cancel,
             &mut checkpoints,
-        )
+        ))
         .unwrap();
         drop(height_stage);
 
         let (normal_stage, normal_faces) = staged_fixture(&root, resolution, 4);
         let (normal, width, height_px) = cubemap_to_equirect(&normal_faces, resolution, 4);
         export_equirect_exr_rgba(&normal, width, height_px, &normal_full).unwrap();
-        let normal_metrics = export_staged_equirect_exr(
+        let normal_metrics = block_on(export_staged_equirect_exr(
             "normal",
             &normal_stage,
             width,
@@ -7172,7 +7379,7 @@ mod tests {
             &normal_staged,
             &cancel,
             &mut checkpoints,
-        )
+        ))
         .unwrap();
         drop(normal_stage);
 
@@ -7231,7 +7438,7 @@ mod tests {
         let (stage, _) = staged_fixture(&root, 8, 1);
         let path = root.join("height.exr");
         let mut checkpoints = discard_layer_materialization_checkpoint;
-        let failure = export_staged_equirect_exr(
+        let failure = block_on(export_staged_equirect_exr(
             "height",
             &stage,
             16,
@@ -7240,7 +7447,7 @@ mod tests {
             &path,
             &AtomicBool::new(true),
             &mut checkpoints,
-        )
+        ))
         .unwrap_err();
         assert_eq!(failure.message, "Cancelled");
         assert_eq!(failure.metrics.intermediate_write_bytes, 0);
@@ -7839,7 +8046,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let cancel = AtomicBool::new(false);
         let mut progress = ProgressTracker::new(&tx, coord.total_tiles());
 
-        let tiled = generate_terrain_tiled(
+        let tiled = block_on(generate_terrain_tiled(
             &gpu,
             &pipeline,
             &plates_buffer,
@@ -7848,7 +8055,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             &terrain_params,
             &mut progress,
             &cancel,
-        )
+        ))
         .unwrap();
 
         // Compare all faces

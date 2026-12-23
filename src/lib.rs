@@ -3,6 +3,8 @@ pub mod cloud_synthesis;
 pub mod cube_sphere;
 pub mod export;
 pub mod export_staging;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod exr_memory;
 pub mod gpu;
 pub mod noise;
 pub mod openexr_writer;
@@ -14,8 +16,14 @@ pub mod png_writer;
 pub mod presets;
 pub mod preview;
 pub mod scene;
+pub mod storage;
+pub mod task;
 pub mod tectonic_history;
 pub mod terrain_ao;
 pub mod terrain_compute;
 pub mod ui;
 pub mod weather;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod zip_store;

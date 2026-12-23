@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(test)]
 use std::sync::{Condvar, Mutex};
@@ -121,6 +122,116 @@ impl GpuContext {
     pub fn adapter_name(&self) -> &str {
         &self.adapter_info.name
     }
+}
+
+/// Why waiting for a GPU callback ended without its value.
+#[derive(Debug, thiserror::Error)]
+pub enum GpuWaitError {
+    #[error("cancelled while waiting for the GPU")]
+    Cancelled,
+    #[error("GPU callback was dropped before it reported")]
+    Disconnected,
+    #[error("GPU poll failed: {0}")]
+    Poll(String),
+}
+
+/// Waits for the value a `map_async` or `on_submitted_work_done` callback
+/// sends through `receiver`.
+///
+/// Natively this drives the device: with a `cancel` flag it polls every
+/// millisecond and stops once the flag is set, otherwise it blocks in
+/// `poll(Wait)`. In the browser the callback only fires after control returns
+/// to the event loop, so the future yields until it does; there is no way to
+/// block there. Natively the future is always ready after one poll, so
+/// `pollster::block_on` runs it without a real executor.
+pub async fn wait_for_callback<T>(
+    gpu: &GpuContext,
+    receiver: futures_channel::oneshot::Receiver<T>,
+    cancel: Option<&AtomicBool>,
+) -> Result<T, GpuWaitError> {
+    wait_for_callback_counted(gpu, receiver, cancel, &mut 0).await
+}
+
+/// [`wait_for_callback`] that adds the device polls it needed to `polls`
+/// (always none in the browser, which polls by itself).
+pub async fn wait_for_callback_counted<T>(
+    gpu: &GpuContext,
+    receiver: futures_channel::oneshot::Receiver<T>,
+    cancel: Option<&AtomicBool>,
+    polls: &mut u64,
+) -> Result<T, GpuWaitError> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (gpu, polls);
+        let value = receiver.await.map_err(|_| GpuWaitError::Disconnected)?;
+        if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+            return Err(GpuWaitError::Cancelled);
+        }
+        Ok(value)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut receiver = receiver;
+        let Some(cancel) = cancel else {
+            *polls += 1;
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .map_err(|error| GpuWaitError::Poll(error.to_string()))?;
+            return receiver
+                .try_recv()
+                .ok()
+                .flatten()
+                .ok_or(GpuWaitError::Disconnected);
+        };
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(GpuWaitError::Cancelled);
+            }
+            match receiver.try_recv() {
+                Ok(Some(value)) => return Ok(value),
+                Ok(None) => {
+                    *polls += 1;
+                    gpu.device
+                        .poll(wgpu::PollType::Poll)
+                        .map_err(|error| GpuWaitError::Poll(error.to_string()))?;
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(futures_channel::oneshot::Canceled) => {
+                    return Err(GpuWaitError::Disconnected);
+                }
+            }
+        }
+    }
+}
+
+/// Maps `slice` for reading and waits until it is mapped.
+pub async fn map_read(
+    gpu: &GpuContext,
+    slice: wgpu::BufferSlice<'_>,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), String> {
+    let (sender, receiver) = futures_channel::oneshot::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = sender.send(result);
+    });
+    wait_for_callback(gpu, receiver, cancel)
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("buffer mapping failed: {error}"))
+}
+
+/// Submits `encoder` and waits until the queue has finished that work.
+pub async fn submit_and_wait(
+    gpu: &GpuContext,
+    encoder: wgpu::CommandEncoder,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), GpuWaitError> {
+    gpu.queue.submit(Some(encoder.finish()));
+    let (sender, receiver) = futures_channel::oneshot::channel();
+    gpu.queue.on_submitted_work_done(move || {
+        let _ = sender.send(());
+    });
+    wait_for_callback(gpu, receiver, cancel).await
 }
 
 /// Shared GPU context wrapped in Arc for use across the app.

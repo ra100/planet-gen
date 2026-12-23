@@ -1,4 +1,4 @@
-use std::fs::File;
+use crate::storage::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -57,7 +57,7 @@ impl AtomicScanlinePngWriter {
             return Err("PNG dimensions must be positive".into());
         }
         let staging = path.with_extension("png.part");
-        let _ = std::fs::remove_file(&staging);
+        let _ = storage::remove_file(&staging);
         let file = BufWriter::new(
             File::create(&staging)
                 .map_err(|error| format!("failed to create PNG staging file: {error}"))?,
@@ -112,14 +112,14 @@ impl AtomicScanlinePngWriter {
             .ok_or("PNG writer is already finalized")?
             .finish()
             .map_err(|error| format!("failed to finalize PNG: {error}"))?;
-        std::fs::rename(&self.staging, &self.output)
+        storage::rename(&self.staging, &self.output)
             .map_err(|error| format!("failed to publish PNG: {error}"))
     }
 }
 
 impl Drop for AtomicScanlinePngWriter {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.staging);
+        let _ = storage::remove_file(&self.staging);
     }
 }
 
