@@ -516,6 +516,7 @@ Small, independent improvements before the next long feature, in order of effort
 | 22.7 | Small: start with the sun in front of the planet (now a thin crescent) | R's call, changes the default look | - | cc:TODO |
 | 22.8 | Small: Linux ARM and Intel macOS builds in `release.yml` | Bundles pass `--version` | - | cc:TODO |
 | 22.9 | Medium: VENUS and TITAN presets (hot and hazy thick atmospheres) | Colours match spacecraft images | - | cc:TODO |
+| 22.13 | Medium: SNOWBALL renders brown rock with thin cloud instead of an ice-covered planet | Mostly white globe | - | cc:TODO |
 | 22.10 | Medium: turntable image sequence from the current view | Frames loop without a jump | 22.2 | cc:TODO |
 | 22.11 | Large: physically based atmosphere (scattering tables, Hillaire 2020) | Limb and twilight match references | - | cc:TODO |
 | 22.12 | Large: finer rivers and valleys from erosion; mantle convection (9c) | Own plans | - | cc:TODO |
