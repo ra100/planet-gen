@@ -838,8 +838,15 @@ fn ray_march_clouds(
     let detail_amount = cloud_detail_amount();
     var detail_noise = CloudDetailNoise(vec3<f32>(0.0), 1.0, 0.0, vec3<f32>(0.0));
     // Synthesized column mass, evaluated once per ray like the detail noise.
+    // Both sit before the loop, at its first sample: inside it, behind a
+    // first-step check, drivers that unroll the loop compile them for every
+    // step, and the NVIDIA driver did not finish within half a minute.
     let synthesis = cs_strength() > 0.0;
     var synthesized = CsCloud(vec4<f32>(0.0), vec4<f32>(0.0));
+    let first_direction = normalize(vec3<f32>(ndc, z_start - 0.5 * step_len));
+    let first_world = (uniforms.rotation * vec4<f32>(first_direction, 0.0)).xyz;
+    if (detail_amount > 0.0) { detail_noise = cloud_detail_noise(first_world, angular_pixel_footprint); }
+    if (synthesis) { synthesized = cloud_synthesis_cloud(first_world, angular_pixel_footprint); }
 
     for (var i = 0u; i < CLOUD_RAY_SAMPLES; i++) {
         let segment_start = vec3<f32>(ndc, z_start - f32(i) * step_len);
@@ -850,14 +857,12 @@ fn ray_march_clouds(
         let direction = normalize(pos);
         let world = (uniforms.rotation * vec4<f32>(direction, 0.0)).xyz;
         var lookup = world;
-        if (detail_amount > 0.0) {
-            if (i == 0u) { detail_noise = cloud_detail_noise(world, angular_pixel_footprint); }
-            if (!synthesis) { lookup = normalize(world + detail_noise.warp * detail_amount); }
+        if (detail_amount > 0.0 && !synthesis) {
+            lookup = normalize(world + detail_noise.warp * detail_amount);
         }
         var sample: WeatherCloudSample;
         if (synthesis) {
             // Synthesized clouds carry their own heights: decks, towers, shields.
-            if (i == 0u) { synthesized = cloud_synthesis_cloud(world, angular_pixel_footprint); }
             sample = weather_cloud_layers_land_segment_cloud(
                 lookup, altitude_km, segment_start, segment_end, radius_km, angular_pixel_footprint,
                 synthesized.mass, synthesized.geometry,
@@ -1745,19 +1750,44 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
 
     let hit_planet = r2 < 1.0;
 
-    // Atmosphere-only ring (between planet edge and outer atmosphere boundary)
-    if (!hit_planet) {
-        let bg = starfield(ndc, sun_dir, s_color);
-        let bg_tm = bg / (bg + vec3<f32>(1.0));
-        if (uniforms.view_mode != 0u) {
-            return vec4<f32>(bg_tm, 1.0);
+    // Outside the planet's edge only stars lie behind the clouds and air.
+    // Limb and disk share one volume composite, which is slow to compile.
+    let stars = starfield(ndc, sun_dir, s_color);
+    var color = stars;
+    var surface_z = -1.0;
+    var cloud_radius = visible_cloud_top;
+    if (hit_planet) {
+        color = shade_surface(ndc, sun_dir, s_color, angular_pixel_footprint, terrain_pixel_footprint);
+        if (MAP_VIEWS) {
+            return vec4<f32>(color, 1.0);
         }
-        var limb_color = composite_volumes(bg, ndc, -1.0, visible_cloud_top, sun_dir, angular_pixel_footprint);
-        limb_color = limb_color / (limb_color + vec3<f32>(1.0));
-        return vec4<f32>(limb_color, 1.0);
+        surface_z = sqrt(max(1.0 - r2, 0.0));
+        let rotated = (uniforms.rotation * vec4<f32>(normalize(vec3<f32>(ndc, sqrt(1.0 - r2))), 0.0)).xyz;
+        let geometry = sample_weather_cube(weather_geometry_tex, rotated);
+        cloud_radius = 1.0 + geometry.a / max(uniforms.planet_radius_km, 1.0);
+    }
+    if (!MAP_VIEWS) {
+        color = composite_volumes(color, ndc, surface_z, cloud_radius, sun_dir, angular_pixel_footprint);
     }
 
-    // Planet surface hit
+    // Tonemap (Reinhard)
+    color = color / (color + vec3<f32>(1.0));
+
+    // Edge AA at planet boundary (when no atmosphere provides the transition)
+    if (hit_planet && !has_atm) {
+        let stars_tm = stars / (stars + vec3<f32>(1.0));
+        let edge_aa = 1.0 - smooth_step(0.99, 1.0, sqrt(r2));
+        color = mix(stars_tm, color, edge_aa);
+    }
+
+    return vec4<f32>(color, 1.0);
+}
+
+// Linear light leaving the surface or a giant's cloud deck, before clouds and
+// air in front of it; the finished colour of the map views.
+fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
+    angular_pixel_footprint: f32, terrain_pixel_footprint: f32) -> vec3<f32> {
+    let r2 = dot(ndc, ndc);
     let normal = normalize(vec3<f32>(ndc.x, ndc.y, sqrt(1.0 - r2)));
     let rotated = (uniforms.rotation * vec4<f32>(normal, 0.0)).xyz;
 
@@ -2103,7 +2133,7 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
             }
             default: { debug_color = surface_color; }
         }
-        return vec4<f32>(debug_color, 1.0);
+        return debug_color;
     }
 
     // ---- PBR Lighting ----
@@ -2278,22 +2308,7 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
         lit_color += city_glow_through * scatter_strength;
     }
 
-    let geometry = sample_weather_cube(weather_geometry_tex, rotated);
-    let top_radius = 1.0 + geometry.a / max(uniforms.planet_radius_km, 1.0);
-    lit_color = composite_volumes(lit_color, ndc, sqrt(max(1.0 - r2, 0.0)), top_radius, sun_dir, angular_pixel_footprint);
-
-    // Tonemap (Reinhard)
-    lit_color = lit_color / (lit_color + vec3<f32>(1.0));
-
-    // Edge AA at planet boundary (when no atmosphere provides the transition)
-    if (!has_atm) {
-        let edge_bg = starfield(ndc, sun_dir, s_color);
-        let edge_bg_tm = edge_bg / (edge_bg + vec3<f32>(1.0));
-        let edge_aa = 1.0 - smooth_step(0.99, 1.0, sqrt(r2));
-        lit_color = mix(edge_bg_tm, lit_color, edge_aa);
-    }
-
-    return vec4<f32>(lit_color, 1.0);
+    return lit_color;
 }
 
 
