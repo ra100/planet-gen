@@ -73,6 +73,10 @@ const PHYSICAL_INTERVAL_SECONDS: f32 = 1280.0;
 const ALL_OCEAN_SPINUP_ITERATIONS: usize = 16;
 const ALL_OCEAN_PHYSICAL_INTERVAL_SECONDS: f32 = 1600.0;
 const WEATHER_DIAGNOSTIC_ALL_OCEAN_COMPAT: u32 = 32;
+/// Transport passes per GPU submission. The whole spin-up is over a hundred
+/// passes: as one submission it can hold the GPU long enough for the driver
+/// or browser to consider it hung, and nothing else is drawn meanwhile.
+const TRANSPORT_PASSES_PER_SUBMISSION: usize = 8;
 const MAX_WIND_MPS: f32 = 50.0;
 const MAX_SUBSTEP_TEXELS: f32 = 0.85;
 
@@ -1459,6 +1463,12 @@ impl WeatherFieldPipeline {
             );
             pass.set_bind_group(0, if iteration % 2 == 0 { &a_to_b } else { &b_to_a }, &[]);
             pass.dispatch_workgroups(spin_workgroups, spin_workgroups, 6);
+            drop(pass);
+            if (iteration + 1) % TRANSPORT_PASSES_PER_SUBMISSION == 0 {
+                let next = gpu.device.create_command_encoder(&Default::default());
+                gpu.queue
+                    .submit(Some(std::mem::replace(&mut encoder, next).finish()));
+            }
         }
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());

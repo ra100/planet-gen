@@ -73,10 +73,11 @@ pub fn report_device_loss(device: &wgpu::Device) {
             return;
         }
         log::error!("GPU device lost: {message}");
-        show_failure(
-            "The browser lost its connection to the GPU, usually because it ran out of memory. \
-             Reload the page to continue; adding ?preview=512 to the address uses less memory.",
-        );
+        show_failure(&format!(
+            "The browser lost its connection to the GPU. Reload the page to continue. If it \
+             happens again, add ?preview=512 to the address for a lighter preview. \
+             The browser reported: {message}"
+        ));
     });
 }
 

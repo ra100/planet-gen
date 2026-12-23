@@ -41,6 +41,14 @@ Without WebGPU the page says so and links to the desktop app.
 - **Save** downloads the planet's JSON file; **Load** opens the browser's file picker. The files are the same on both.
 - `?preview=256|512|768|1024|2048` sets the starting preview resolution. A smaller one helps on weak GPUs.
 
+## Shader compile time
+
+Chrome compiles pipelines in its GPU process and kills that process when one compilation runs for about 30 seconds; the page then loses its GPU device. Its shader compiler inlines every call and unrolls loops with small fixed bounds, so nested helper calls inside such loops multiply. Desktop drivers cope with code that never finishes compiling in a browser.
+
+- Compute shared values once before a loop instead of in the helpers it calls (`Catalyst` in `weather_field.wgsl`).
+- Keep alternatives that never run together in separate pipelines (`MAP_VIEWS` in `preview_cubemap.wgsl`).
+- The console's "pipelines ready" time does not include compilation. Time `createComputePipelineAsync` in the browser instead.
+
 ## How the code is split
 
 GPU readbacks are `async` everywhere, because a browser page cannot block. The desktop wraps them in `pollster::block_on`. The rest of the platform split sits in a few modules:

@@ -74,6 +74,10 @@ struct Uniforms {
 }
 
 const CLOUD_RAY_SAMPLES: u32 = 8u;
+// The lit planet (`view_mode` 0) and the map views are compiled as separate
+// pipelines: together they take twice as long, and a browser kills its GPU
+// process when one compilation runs for about half a minute.
+const MAP_VIEWS: bool = false;
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var height_tex: texture_cube<f32>;
@@ -1864,8 +1868,8 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
         }
     }
 
-    // Debug views
-    if (uniforms.view_mode > 0u) {
+    // Map and debug views
+    if (MAP_VIEWS) {
         let temp = compute_temperature(rotated, height, uniforms.season);
         let moisture = compute_moisture(rotated, height, uniforms.season);
         var debug_color: vec3<f32>;

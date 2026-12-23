@@ -110,29 +110,36 @@ fn catalyst_center(index: u32) -> vec3<f32> {
     return normalize(base + basis[0] * jitter.x + basis[1] * jitter.y);
 }
 
-fn catalyst_owner_steering(index: u32) -> vec3<f32> {
+// One storm's position and axes. Built once per storm and then reused: when
+// every support lookup rebuilt it, browsers needed minutes and gigabytes to
+// compile the inlined copies in `diagnose`.
+struct Catalyst {
+    center: vec3<f32>,
+    along: vec3<f32>,
+    across: vec3<f32>,
+}
+
+fn catalyst(index: u32) -> Catalyst {
     let center = catalyst_center(index);
     let basis = tangent_basis(center);
     let wind = sample_weather_input(wind_tex, center).xyz;
     let tangent_wind = wind - center * dot(wind, center);
-    return normalize(tangent_wind + basis[0] * 0.0001);
+    let along = normalize(tangent_wind + basis[0] * 0.0001);
+    return Catalyst(center, along, normalize(cross(center, along)));
 }
 
-fn catalyst_support(pos: vec3<f32>, index: u32) -> f32 {
-    let center = catalyst_center(index);
-    let along = catalyst_owner_steering(index);
-    let across = normalize(cross(center, along));
+fn catalyst_support(pos: vec3<f32>, storm: Catalyst) -> f32 {
     let size_t = clamp((params.storm_size - 0.3) / 2.7, 0.0, 1.0);
     let radius = 0.085 + (0.20 - 0.085) * pow(size_t, 2.0135171);
-    let delta = pos - center * dot(pos, center);
+    let delta = pos - storm.center * dot(pos, storm.center);
     let warp_a = snoise(pos * 19.0 + noise_seed_offset(params.seed, 301u));
     let warp_b = snoise(pos * 37.0 + noise_seed_offset(params.seed, 302u));
     let major = radius * 1.45 * (1.0 + warp_a * 0.13);
-    let along_distance = dot(delta, along);
+    let along_distance = dot(delta, storm.along);
     let width_t = smooth_step(-radius * 0.35, radius * 0.55, along_distance);
     let minor = radius * mix(0.56, 0.88, width_t) * (1.0 + warp_b * 0.13);
     let ellipse = pow(along_distance / max(major, 0.001), 2.0)
-        + pow(dot(delta, across) / max(minor, 0.001), 2.0);
+        + pow(dot(delta, storm.across) / max(minor, 0.001), 2.0);
     return smooth_step(1.0, 0.72, ellipse);
 }
 
@@ -150,7 +157,7 @@ fn convective_catalyst(pos: vec3<f32>) -> f32 {
     let active_count = min(params.storm_count, 8u);
     var response = 0.0;
     for (var index = 0u; index < active_count; index++) {
-        response = max(response, catalyst_support(pos, index));
+        response = max(response, catalyst_support(pos, catalyst(index)));
     }
     return response;
 }
@@ -329,24 +336,30 @@ fn diagnose(@builtin(global_invocation_id) id: vec3<u32>) {
     // not a vertical-wind or upper-divergence model.
     let anvil_step = params.wind_scale * clamp(600.0 / max(params.radius_km, 1.0), 0.02, 0.10);
     let anvil_spread = anvil_step * 0.08;
-    var anvil_near = vec4<f32>(0.0);
-    var anvil_far = vec4<f32>(0.0);
-    var anvil_left = vec4<f32>(0.0);
-    var anvil_right = vec4<f32>(0.0);
+    // Near, far, left and right samples; one loop body keeps the shader small.
+    var anvil = array<vec4<f32>, 4>();
     // Owner-local steering only contributes when its source is inside that
     // owner's catalyst support. This avoids Voronoi seams in unsupported air.
     for (var owner = 0u; owner < min(params.storm_count, 8u); owner++) {
-        let steering = catalyst_owner_steering(owner);
-        let lateral = normalize(cross(pos, steering) + tangent_basis(pos)[0] * 0.0001);
-        let near_pos = normalize(pos - steering * anvil_step);
-        let far_pos = normalize(pos - steering * anvil_step * 2.2);
-        let left_pos = normalize(near_pos + lateral * anvil_spread);
-        let right_pos = normalize(near_pos - lateral * anvil_spread);
-        anvil_near = max(anvil_near, sample_weather_input(spinup_state, near_pos) * catalyst_support(near_pos, owner));
-        anvil_far = max(anvil_far, sample_weather_input(spinup_state, far_pos) * catalyst_support(far_pos, owner));
-        anvil_left = max(anvil_left, sample_weather_input(spinup_state, left_pos) * catalyst_support(left_pos, owner));
-        anvil_right = max(anvil_right, sample_weather_input(spinup_state, right_pos) * catalyst_support(right_pos, owner));
+        let storm = catalyst(owner);
+        let lateral = normalize(cross(pos, storm.along) + tangent_basis(pos)[0] * 0.0001);
+        let near_pos = normalize(pos - storm.along * anvil_step);
+        let sources = array<vec3<f32>, 4>(
+            near_pos,
+            normalize(pos - storm.along * anvil_step * 2.2),
+            normalize(near_pos + lateral * anvil_spread),
+            normalize(near_pos - lateral * anvil_spread),
+        );
+        for (var side = 0u; side < 4u; side++) {
+            let source = sources[side];
+            anvil[side] = max(anvil[side],
+                sample_weather_input(spinup_state, source) * catalyst_support(source, storm));
+        }
     }
+    let anvil_near = anvil[0];
+    let anvil_far = anvil[1];
+    let anvil_left = anvil[2];
+    let anvil_right = anvil[3];
     // Transported ice can survive after its lower cloud bank evaporates.
     let frontal_high = clamp(state.w * (1.0 - marine_stability * 0.4), 0.0, 1.0);
     let deep_support = max(
