@@ -517,6 +517,6 @@ Small, independent improvements before the next long feature, in order of effort
 | 22.8 | Small: Linux ARM and Intel macOS builds in `release.yml` | Bundles pass `--version` | - | cc:完了 |
 | 22.9 | Medium: planet styles: haze layer (`haze`, `haze_tint`) with VENUS and TITAN; ARCHEAN, PANGEA and DESERT presets; sand seas | `haze_hides_the_ground_and_reaches_past_the_limb`, `venus_is_hot_and_titan_keeps_a_cold_nitrogen_sky`; EARTH identical to the byte | - | cc:完了 |
 | 22.13 | Medium: SNOWBALL renders brown rock with thin cloud instead of an ice-covered planet | `ice_envelope_buries_relief_and_obeys_mass_balance`; EARTH and MARS identical to the byte | - | cc:完了 |
-| 22.10 | Medium: turntable image sequence from the current view | Frames loop without a jump | 22.2 | cc:TODO |
+| 22.10 | Medium: turntable image sequence from the current view (`turntable.rs`), a folder on the desktop and a ZIP in the browser | `last_frame_leads_back_to_the_first`, `planet_turns_eastward_about_its_tilted_pole`; run in the app and in Chromium | 22.2 | cc:完了 |
 | 22.11 | Large: physically based atmosphere (scattering tables, Hillaire 2020) | Limb and twilight match references | - | cc:TODO |
 | 22.12 | Large: finer rivers and valleys from erosion; mantle convection (9c) | Own plans | - | cc:TODO |

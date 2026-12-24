@@ -7,7 +7,7 @@ use crate::cloud_synthesis::{
 };
 use crate::export::{self, ExportConfig, ExportHandle, ExportLayers, ExportProgress};
 use crate::gpu::GpuContext;
-use crate::history::{History, Rebuild, rebuild_between};
+use crate::history::{History, Rebuild, rebuild_between, same_planet};
 use crate::planet::{DerivedProperties, PlanetParams, SurfaceOverrides};
 use crate::planet_file::{self, PlanetFile};
 use crate::plates::generate_plates;
@@ -19,6 +19,7 @@ use crate::terrain_compute::{
     DynamicsTextures, ErosionClimate, ErosionPipeline, TerrainComputePipeline,
     TerrainGenerationParams, WindFieldPipeline, earth_relative_rotation_rate,
 };
+use crate::turntable::{self, Turntable};
 use crate::weather::{
     DEFAULT_WEATHER_RESOLUTION, WeatherFieldPipeline, WeatherLifecycle, WeatherSnapshot,
 };
@@ -155,6 +156,11 @@ pub struct PlanetGenApp {
     planet_file_pick: Option<Pending<Option<PickedFile>>>,
     erosion_job: Option<Pending<ErosionJob>>,
     image_job: Option<ImageJob>,
+    turntable: Option<Turntable>,
+    turntable_frames: u32,
+    turntable_size: u32,
+    /// How the last turntable ended: success and what to tell the user.
+    turntable_result: Option<(bool, String)>,
     /// Repaints the app when browser-side GPU work finishes.
     egui_ctx: egui::Context,
     /// Browser only: GPU errors reported asynchronously, shown in the banner.
@@ -360,6 +366,10 @@ impl PlanetGenApp {
             planet_file_pick: None,
             erosion_job: None,
             image_job: None,
+            turntable: None,
+            turntable_frames: 120,
+            turntable_size: 1024,
+            turntable_result: None,
             egui_ctx: cc.egui_ctx.clone(),
             uncaptured_error,
             deferred_input: Vec::new(),
@@ -701,14 +711,21 @@ impl PlanetGenApp {
 
     /// Everything the preview shader reads, once there is terrain to show.
     fn preview_inputs(&self) -> Option<PreviewInputs<'_>> {
+        self.preview_inputs_with(self.build_uniforms())
+    }
+
+    fn preview_inputs_with(&self, uniforms: PreviewUniforms) -> Option<PreviewInputs<'_>> {
         Some(PreviewInputs {
-            uniforms: self.build_uniforms(),
+            uniforms,
             cubemap: self.cached_cubemap_view.as_ref()?,
             // Debug views 16/17 use continentality/pressure cubemap in the cloud_tex slot
-            clouds: self.dynamics.as_ref().map(|dynamics| match self.view_mode {
-                17 => &dynamics.pressure,
-                _ => &dynamics.wind_continentality,
-            }),
+            clouds: self
+                .dynamics
+                .as_ref()
+                .map(|dynamics| match uniforms.view_mode {
+                    17 => &dynamics.pressure,
+                    _ => &dynamics.wind_continentality,
+                }),
             weather: self
                 .weather
                 .as_ref()
@@ -815,6 +832,132 @@ impl PlanetGenApp {
             Ok(()) => self.set_file_msg(true, format!("saved {}", path.display())),
             Err(e) => self.set_file_msg(false, format!("image not saved: {e}")),
         }
+    }
+
+    /// Terrain, erosion or weather is still on its way to the preview.
+    fn planet_is_building(&self) -> bool {
+        self.needs_terrain
+            || self.terrain_pending
+            || self.gpu_job_in_flight()
+            || self.erosion_remaining > 0
+            || self.cached_cubemap_view.is_none()
+            || self.weather.as_ref().is_none_or(WeatherLifecycle::is_busy)
+    }
+
+    fn can_start_turntable(&self) -> bool {
+        self.turntable.is_none()
+            && self.export_handle.is_none()
+            && !self.planet_is_building()
+            && !self.gpu_failed.load(Ordering::Relaxed)
+    }
+
+    fn start_turntable(&mut self, ctx: &egui::Context) {
+        if !self.can_start_turntable() {
+            return;
+        }
+        self.sync_cloud_synthesis();
+        match Turntable::start(
+            &self.export_root(),
+            self.collect_settings(),
+            self.build_uniforms(),
+            self.turntable_frames,
+            self.turntable_size,
+        ) {
+            Ok(turntable) => {
+                self.turntable = Some(turntable);
+                self.turntable_result = None;
+                ctx.request_repaint();
+            }
+            Err(error) => {
+                self.turntable_result = Some((false, format!("Turntable not started: {error}")));
+            }
+        }
+    }
+
+    fn stop_turntable(&mut self, reason: &str) {
+        if let Some(turntable) = self.turntable.take() {
+            turntable.discard();
+            self.turntable_result = Some((false, format!("Turntable stopped: {reason}")));
+        }
+    }
+
+    /// Takes the running turntable one frame further.
+    fn poll_turntable(&mut self, ctx: &egui::Context) {
+        let Some(turntable) = self.turntable.as_ref() else {
+            return;
+        };
+        if self.planet_is_building() || !same_planet(&turntable.planet, &self.collect_settings()) {
+            self.stop_turntable("the planet changed.");
+            return;
+        }
+        match self.advance_turntable(ctx) {
+            Ok(false) => {}
+            Ok(true) => self.finish_turntable(),
+            Err(error) => self.stop_turntable(&error),
+        }
+    }
+
+    /// Stores the frame that has arrived and draws the next one. True once
+    /// every frame is stored.
+    fn advance_turntable(&mut self, ctx: &egui::Context) -> Result<bool, String> {
+        let Some(turntable) = self.turntable.as_mut() else {
+            return Ok(false);
+        };
+        if let Some(frame) = &turntable.frame {
+            let Some(png) = frame.take() else {
+                return Ok(false); // the browser repaints when it arrives
+            };
+            turntable.frame = None;
+            turntable.write_frame(&png?).map_err(|e| e.to_string())?;
+        }
+        if turntable.is_finished() {
+            return Ok(true);
+        }
+        let size = turntable.size;
+        let uniforms = turntable.next_uniforms();
+        let inputs = self
+            .preview_inputs_with(uniforms)
+            .ok_or("there is no terrain to show.")?;
+        let pixels = self.preview_renderer.capture(
+            &self.gpu,
+            &inputs.uniforms,
+            inputs.cubemap,
+            inputs.clouds,
+            inputs.weather,
+            size,
+        );
+        let frame = Pending::spawn(ctx, async move { encode_png(&pixels.await?, size) });
+        if let Some(turntable) = self.turntable.as_mut() {
+            turntable.frame = Some(frame);
+        }
+        ctx.request_repaint();
+        Ok(false)
+    }
+
+    fn finish_turntable(&mut self) {
+        let Some(turntable) = self.turntable.take() else {
+            return;
+        };
+        #[cfg(target_arch = "wasm32")]
+        let saved = {
+            let name = turntable
+                .folder
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            crate::web::download_export(&turntable.folder, &name).map(|()| format!("{name}.zip"))
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let saved: Result<String, String> = Ok(turntable.folder.display().to_string());
+        // Also in the top bar: the turntable section may be scrolled away.
+        match &saved {
+            Ok(place) => self.set_file_msg(true, format!("saved turntable {place}")),
+            Err(_) => self.set_file_msg(false, "turntable not saved".into()),
+        }
+        self.turntable_result = Some(match saved {
+            Ok(place) => (true, format!("{} frames: {place}", turntable.frames)),
+            Err(error) => (false, format!("Turntable download failed: {error}")),
+        });
     }
 
     fn request_weather(&mut self, ocean_level: f32) {
@@ -2118,6 +2261,14 @@ impl PlanetGenApp {
                             .color(theme::ACCENT),
                     );
                 }
+                if let Some(turntable) = &self.turntable {
+                    ui.label(
+                        RichText::new(format!("TURNTABLE {:.0}%", turntable.fraction() * 100.0))
+                            .monospace()
+                            .size(10.5)
+                            .color(theme::ACCENT),
+                    );
+                }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
@@ -3189,6 +3340,7 @@ impl PlanetGenApp {
                         );
 
                         self.export_controls(ui);
+                        self.turntable_controls(ui);
                     });
             });
     }
@@ -3370,9 +3522,12 @@ impl PlanetGenApp {
                 );
             }
         } else {
-            let button = widgets::primary_button(ui, "EXPORT TEXTURES", has_layers);
+            let recording = self.turntable.is_some();
+            let button = widgets::primary_button(ui, "EXPORT TEXTURES", has_layers && !recording);
             let clicked = button.clicked();
-            if !has_layers {
+            if recording {
+                button.on_disabled_hover_text("Wait for the turntable to finish");
+            } else if !has_layers {
                 button.on_disabled_hover_text("Select at least one export layer");
             } else if clicked {
                 self.start_export();
@@ -3386,6 +3541,70 @@ impl PlanetGenApp {
                     theme::OK,
                 );
             }
+        }
+    }
+
+    /// A full turn of the planet as numbered pictures.
+    fn turntable_controls(&mut self, ui: &mut egui::Ui) {
+        widgets::section_header(ui, "turntable");
+        if let Some(turntable) = &self.turntable {
+            let left =
+                export::estimate_remaining(turntable.started.elapsed(), turntable.fraction())
+                    .map(|left| format!(" · ~{} left", export::format_duration(left)))
+                    .unwrap_or_default();
+            ui.add(
+                egui::ProgressBar::new(turntable.fraction()).text(
+                    RichText::new(format!(
+                        "frame {} of {}{left}",
+                        turntable.written, turntable.frames
+                    ))
+                    .small(),
+                ),
+            );
+            widgets::dim(ui, "Changing the planet stops the turntable.");
+            if ui.button("Cancel turntable").clicked() {
+                self.stop_turntable("cancelled, no frames kept.");
+            }
+            return;
+        }
+
+        ui.label(RichText::new("FRAMES").small().color(theme::TEXT_FAINT));
+        let frames = [(60, "60"), (120, "120"), (240, "240"), (480, "480")];
+        if let Some(frames) = widgets::chip_bar(ui, &frames, self.turntable_frames) {
+            self.turntable_frames = frames;
+        }
+        ui.label(RichText::new("SIZE").small().color(theme::TEXT_FAINT));
+        // Browsers hold every frame in memory until the download.
+        let sizes: &[(u32, &'static str)] = if cfg!(target_arch = "wasm32") {
+            &[(512, "512"), (1024, "1K")]
+        } else {
+            &[(512, "512"), (1024, "1K"), (2048, "2K")]
+        };
+        if let Some(size) = widgets::chip_bar(ui, sizes, self.turntable_size) {
+            self.turntable_size = size;
+        }
+        widgets::dim(
+            ui,
+            &format!(
+                "One full turn of the current view as PNG frames that loop: {} seconds at {} fps.",
+                self.turntable_frames as f32 / turntable::FRAMES_PER_SECOND as f32,
+                turntable::FRAMES_PER_SECOND,
+            ),
+        );
+        ui.add_space(6.0);
+        let button = widgets::primary_button(ui, "SAVE TURNTABLE", self.can_start_turntable());
+        if button.clicked() {
+            self.start_turntable(ui.ctx());
+        }
+        button.on_disabled_hover_text("Wait until the planet is ready and no export is running");
+        if let Some((ok, text)) = &self.turntable_result {
+            ui.add_space(4.0);
+            let (glyph, color) = if *ok {
+                ("DONE", theme::OK)
+            } else {
+                ("NOTICE", theme::ACCENT)
+            };
+            widgets::callout(ui, glyph, text, color);
         }
     }
 
@@ -3565,6 +3784,7 @@ impl eframe::App for PlanetGenApp {
             if let Some(handle) = self.export_handle.take() {
                 handle.cancel.store(true, Ordering::Relaxed);
             }
+            self.stop_turntable("the GPU device was lost.");
             self.needs_terrain = false;
             self.terrain_pending = false;
             self.terrain_job = None;
@@ -3811,6 +4031,7 @@ impl eframe::App for PlanetGenApp {
         {
             self.render_preview();
         }
+        self.poll_turntable(ctx);
         // A drag or typed edit becomes one undo step when it ends.
         if !mouse_busy && !ctx.wants_keyboard_input() {
             let settings = self.collect_settings();
