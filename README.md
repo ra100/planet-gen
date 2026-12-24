@@ -83,6 +83,7 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 - **Save and load planets** — every parameter and the viewport state go to a JSON planet file
 - **Undo and redo** — every planet setting, up to 200 steps
 - **Save image** — the current view as a PNG, 2048 px or larger
+- **Turntable** — one full turn of the planet as numbered PNG frames that loop
 - **Selective texture export** — albedo, AO, roughness, cloud density and height, height, emission, water mask, and normals at 2K, 4K, 8K, or 16K, into a folder you choose (remembered between sessions)
 - **Smooth AO** — `ao.png` is a broad, hill-scale occlusion field without pixel speckle; it can optionally be baked into the albedo
 - **Blender add-on** — one-click import of exported textures with an auto-wired Principled BSDF, plus a cloud bridge that adds billow detail to the exported clouds at render time
@@ -149,6 +150,10 @@ The app opens with a tabbed control rail on the left, the 3D preview in the midd
 **Sharing:** COPY LINK puts a link on the clipboard that opens the planet, as you see it, in the browser version. The settings are in the link itself; nothing is uploaded.
 
 **Saving:** the top bar has SAVE (overwrite the current file), SAVE AS… (choose a new file), SAVE +1 and LOAD. The current file's name sits beside them, with `•` while there are unsaved changes; the window title shows the same. SAVE +1 writes the next version beside the current file and continues on it: `abc.json` → `abc.001.json` → `abc.002.json`. Versions already ending in a number separated by `.`, `_` or `-` keep their style and padding (`abc_01` → `abc_02`, `abc-v3` → `abc-v4`), and the number goes past the highest existing version, so saving from an older one never overwrites a newer one. Trailing numbers longer than four digits (such as a seed in `planet_3185410`) are treated as part of the name. Saves go through a temporary file, so an interrupted save never leaves a truncated file.
+
+**Turntable:** SAVE TURNTABLE, below the texture export, turns the current view once around the planet's own axis and writes 60 to 480 PNG frames into `<planet>-turntable/` in the export folder. The light and the camera stay put, and the last frame leads back into the first. Turn the frames into a video with, for example, `ffmpeg -framerate 24 -i frame_%04d.png -pix_fmt yuv420p turntable.mp4`.
+
+![Earth turning once](docs/images/turntable.webp) ![Turntable controls](docs/images/turntable-panel.png)
 
 **Shortcuts:** `N` new seed, `R` reset view, arrow keys rotate, `+`/`-` zoom, `S` save as…, `Ctrl+S` save (overwrite the current file), `Ctrl+Shift+S` save the next version, `L` load, `P` save image, `C` copy link, `Ctrl+Z` undo, `Ctrl+Shift+Z` or `Ctrl+Y` redo, `F1` or `?` help.
 

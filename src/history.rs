@@ -80,7 +80,7 @@ fn copy_viewport(from: &PlanetFile, to: &mut PlanetFile) {
 }
 
 /// True when `a` and `b` describe the same planet, whatever the viewport.
-fn same_planet(a: &PlanetFile, b: &PlanetFile) -> bool {
+pub fn same_planet(a: &PlanetFile, b: &PlanetFile) -> bool {
     let mut a = a.clone();
     copy_viewport(b, &mut a);
     a == *b

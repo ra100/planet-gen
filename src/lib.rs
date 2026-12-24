@@ -23,6 +23,7 @@ pub mod task;
 pub mod tectonic_history;
 pub mod terrain_ao;
 pub mod terrain_compute;
+pub mod turntable;
 pub mod ui;
 pub mod weather;
 #[cfg(target_arch = "wasm32")]

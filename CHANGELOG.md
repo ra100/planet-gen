@@ -12,6 +12,7 @@ behaviour).
 - Undo and redo for every planet setting (Ctrl+Z, Ctrl+Shift+Z).
 - SAVE IMAGE (P) writes the current view as a PNG of at least 2048 px.
 - COPY LINK (C) copies a link that opens the planet in the browser version.
+- SAVE TURNTABLE writes one full turn of the planet as PNG frames that loop.
 - Release bundles for Intel Macs and Linux on Arm.
 - New presets: VENUS, TITAN, ARCHEAN (hazy early Earth), PANGEA and DESERT.
 - Haze and Haze color: a global veil, or an opaque deck that hides the ground.
