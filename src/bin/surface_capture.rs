@@ -136,6 +136,7 @@ fn main() {
             output_dir: out.into(),
             planet_name: "export".into(),
             erosion_iterations: 0,
+            river_valleys: 0.0,
             layers: ExportLayers {
                 height: false,
                 albedo: true,

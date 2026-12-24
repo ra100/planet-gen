@@ -1,10 +1,13 @@
-//! Result slots for GPU work that reads data back to the CPU.
+//! Result slots for work that the app collects on a later frame.
+//!
+//! [`Pending::spawn`] is for GPU work that reads data back to the CPU.
 //!
 //! Natively the work blocks until the GPU is done, so a [`Pending`] is ready
 //! as soon as it is created and the app continues in the same frame. In the
 //! browser a readback only completes after control returns to the event loop,
 //! so the future runs as a local task and the app picks up its result on a
-//! later frame.
+//! later frame. [`Pending::compute`] is for long CPU work: a thread natively,
+//! the same local task in the browser.
 
 use std::cell::RefCell;
 use std::future::Future;
@@ -12,6 +15,8 @@ use std::rc::Rc;
 
 pub struct Pending<T> {
     slot: Rc<RefCell<Option<T>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    thread: Option<std::sync::mpsc::Receiver<T>>,
 }
 
 impl<T: 'static> Pending<T> {
@@ -34,11 +39,47 @@ impl<T: 'static> Pending<T> {
                 ctx.request_repaint();
             });
         }
-        Self { slot }
+        Self {
+            slot,
+            #[cfg(not(target_arch = "wasm32"))]
+            thread: None,
+        }
+    }
+
+    /// Like [`Pending::spawn`], but off the UI thread. Dropping the `Pending`
+    /// discards the result.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn compute(ctx: &egui::Context, work: impl Future<Output = T> + Send + 'static) -> Self
+    where
+        T: Send,
+    {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            // Nobody listens any more when the result has gone out of date.
+            if sender.send(pollster::block_on(work)).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+        Self {
+            slot: Rc::default(),
+            thread: Some(receiver),
+        }
+    }
+
+    /// Like [`Pending::spawn`]: the browser build has no threads, so `work`
+    /// has to pause often enough (see [`Pacer`]).
+    #[cfg(target_arch = "wasm32")]
+    pub fn compute(ctx: &egui::Context, work: impl Future<Output = T> + 'static) -> Self {
+        Self::spawn(ctx, work)
     }
 
     /// The result, once the work has finished; `None` while it is running.
     pub fn take(&self) -> Option<T> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(thread) = &self.thread {
+            return thread.try_recv().ok();
+        }
         self.slot.borrow_mut().take()
     }
 }

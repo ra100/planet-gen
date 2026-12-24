@@ -6,6 +6,7 @@ use crate::planet::{AtmosphereType, DerivedProperties, PlanetParams, SurfaceOver
 use crate::planet_file::PlanetFile;
 use crate::plates::PlateGenParams;
 use crate::preview::{GiantUniforms, PreviewUniforms, RockyUniforms};
+use crate::rivers::Rivers;
 use crate::terrain_compute::{RockyTerrainParams, TerrainGenerationParams};
 use crate::weather::WeatherSnapshot;
 
@@ -36,6 +37,18 @@ pub fn surface_overrides(file: &PlanetFile) -> SurfaceOverrides {
 
 pub fn derived(file: &PlanetFile) -> DerivedProperties {
     DerivedProperties::from_params_with(&planet_params(file), &surface_overrides(file))
+}
+
+/// Rainfall and strength of the rivers that carve the terrain.
+pub fn rivers(params: &PlanetParams, derived: &DerivedProperties, valleys: f32) -> Rivers {
+    Rivers {
+        // Rivers need liquid water.
+        strength: valleys.clamp(0.0, 2.0) * derived.liquid_water,
+        seed: params.seed,
+        base_temp_c: derived.base_temperature_c,
+        axial_tilt_rad: params.axial_tilt_deg.to_radians(),
+        ocean_fraction: derived.ocean_fraction,
+    }
 }
 
 /// Sea level of a world that cannot hold liquid water: far below any relief.

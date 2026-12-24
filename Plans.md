@@ -519,4 +519,5 @@ Small, independent improvements before the next long feature, in order of effort
 | 22.13 | Medium: SNOWBALL renders brown rock with thin cloud instead of an ice-covered planet | `ice_envelope_buries_relief_and_obeys_mass_balance`; EARTH and MARS identical to the byte | - | cc:完了 |
 | 22.10 | Medium: turntable image sequence from the current view (`turntable.rs`), a folder on the desktop and a ZIP in the browser | `last_frame_leads_back_to_the_first`, `planet_turns_eastward_about_its_tilted_pole`; run in the app and in Chromium | 22.2 | cc:完了 |
 | 22.11 | Large: physically based atmosphere (scattering tables, Hillaire 2020), [plan](docs/plans/2026-12-24-001-feat-physical-atmosphere-plan.md) | `skylight_matches_earth_from_noon_to_dusk`, `ozone_keeps_twilight_blue`, `twilight_reaches_past_the_terminator` | - | cc:完了 |
-| 22.12 | Large: finer rivers and valleys from erosion; mantle convection (9c) | Own plans | - | cc:TODO |
+| 22.12 | Large: finer rivers and valleys (`rivers.rs`), [plan](docs/plans/2026-12-24-002-feat-rivers-plan.md) | `all_land_drains_to_the_sea_and_rivers_grow_downstream`, `rivers_cut_valleys_while_land_keeps_its_shape`, `the_river_map_follows_rivers_across_faces_and_ends_at_the_sea` | - | cc:完了 |
+| 22.14 | Large: mantle convection (9c) | Own plan | - | cc:TODO |

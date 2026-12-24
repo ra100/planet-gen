@@ -23,6 +23,7 @@ use crate::planet::{DerivedProperties, PlanetParams};
 use crate::plates::{PlateGenParams, generate_plates};
 use crate::png_writer::{AtomicScanlinePngWriter, PngRowFormat};
 use crate::preview::{GiantUniforms, PreviewUniforms, RockyUniforms};
+use crate::rivers::RiverMap;
 use crate::storage;
 use crate::task::Pacer;
 use crate::tectonic_history::{plate_count, plate_records};
@@ -157,6 +158,8 @@ pub struct ExportConfig {
     pub output_dir: PathBuf,
     pub planet_name: String,
     pub erosion_iterations: u32,
+    /// Depth of river valleys, as in the preview (0 = none).
+    pub river_valleys: f32,
     pub layers: ExportLayers,
     /// Copied at export start so UI changes cannot alter the queued weather inputs.
     pub weather: WeatherSnapshot,
@@ -1268,6 +1271,8 @@ fn sampler_entry<'a>(binding: u32, sampler: &'a wgpu::Sampler) -> wgpu::BindGrou
 struct MapPipeline {
     pipeline: wgpu::ComputePipeline,
     bind_group_layout: wgpu::BindGroupLayout,
+    /// River map for the albedo shader; the other maps ignore it.
+    rivers: wgpu::Buffer,
     workgroup_size: u32,
 }
 
@@ -1591,6 +1596,10 @@ impl MapPipeline {
                     binding: 2,
                     resource: params.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.rivers.as_entire_binding(),
+                },
             ],
         });
         Ok(MapTileDispatch {
@@ -1605,6 +1614,19 @@ impl MapPipeline {
             tile_height,
         })
     }
+
+    /// Gives the shader a planet's rivers.
+    fn with_rivers(mut self, gpu: &GpuContext, rivers: &RiverMap) -> Self {
+        let texels: Vec<[u8; 4]> = rivers
+            .faces
+            .iter()
+            .flatten()
+            .map(|&[banks, water]| [banks, water, 0, 0])
+            .collect();
+        self.rivers = river_buffer(gpu, &texels);
+        self
+    }
+
     fn new(gpu: &GpuContext, shader_source: &str, label: &str, workgroup_size: u32) -> Self {
         let bind_group_layout =
             gpu.device
@@ -1644,6 +1666,17 @@ impl MapPipeline {
                             },
                             count: None,
                         },
+                        // binding 3: river map (read-only)
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 3,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        },
                     ],
                 });
 
@@ -1676,9 +1709,19 @@ impl MapPipeline {
         Self {
             pipeline,
             bind_group_layout,
+            rivers: river_buffer(gpu, &[[0; 4]]),
             workgroup_size,
         }
     }
+}
+
+fn river_buffer(gpu: &GpuContext, texels: &[[u8; 4]]) -> wgpu::Buffer {
+    gpu.device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("export river map"),
+            contents: bytemuck::cast_slice(texels),
+            usage: wgpu::BufferUsages::STORAGE,
+        })
 }
 
 async fn wait_for_readback(
@@ -4309,6 +4352,8 @@ async fn export_planet(
         cancel,
     )
     .await?;
+    let rivers = crate::scene::rivers(params, derived, config.river_valleys);
+    let river_map = crate::rivers::carve_valleys(&mut terrain, ocean_level, &rivers).await;
     timings.terrain_tiles_wall_ms = generation_started.elapsed().as_secs_f64() * 1000.0;
     timings.generation_inclusive_ms = generation_started.elapsed().as_secs_f64() * 1000.0;
     timings.generation_completed = true;
@@ -4339,6 +4384,7 @@ async fn export_planet(
             cancel,
         )
         .await?;
+        crate::rivers::carve_valleys(&mut meso_terrain, ocean_level, &rivers).await;
         let meso_uneroded = meso_terrain.clone();
         progress.begin("erosion");
         erosion_pipeline
@@ -4428,7 +4474,7 @@ async fn export_planet(
         None
     };
     let albedo_pipeline = if layers.albedo {
-        Some(MapPipeline::new(
+        let pipeline = MapPipeline::new(
             gpu,
             &format!(
                 "{}\n{}\n{}\n{}\n{}\n{}",
@@ -4445,7 +4491,11 @@ async fn export_planet(
             ),
             "albedo map",
             16,
-        ))
+        );
+        Some(match &river_map {
+            Some(rivers) => pipeline.with_rivers(gpu, rivers),
+            None => pipeline,
+        })
     } else {
         None
     };
@@ -5022,6 +5072,7 @@ mod tests {
             output_dir: std::env::temp_dir(),
             planet_name: "progress".into(),
             erosion_iterations,
+            river_valleys: 0.0,
             layers: ExportLayers::default(),
             weather: WeatherSnapshot::default(),
             night_lights: 0.0,
@@ -5134,6 +5185,7 @@ mod tests {
             output_dir: std::env::temp_dir(),
             planet_name: "snapshot".into(),
             erosion_iterations: 0,
+            river_valleys: 0.0,
             layers: ExportLayers::default(),
             weather: source,
             night_lights: 0.0,
@@ -7608,7 +7660,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let lat = (uv.y - 0.5) * 3.14159265;
     let p = vec3<f32>(cos(lat) * cos(lon), sin(lat), cos(lat) * sin(lon));
     var color = surface_land_albedo(p, fixture.seed, fixture.temp, fixture.moisture,
-        fixture.temp, fixture.elevation, fixture.slope, fixture.valley, fixture.water);
+        fixture.temp, fixture.elevation, fixture.slope, fixture.valley, fixture.water, vec2<f32>(0.0));
     if (fixture.elevation < 0.0) {
         color = surface_ocean_albedo(p, fixture.seed, -fixture.elevation, fixture.temp);
     }
@@ -8090,6 +8142,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             output_dir: tmp_dir.clone(),
             planet_name: "test_planet".into(),
             erosion_iterations: 2,
+            river_valleys: 0.0,
             // clouds.exr is opt-in; turn it on to check its channels.
             layers: ExportLayers {
                 cloud_reconstruction: true,
@@ -8190,6 +8243,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             output_dir: tmp_dir.clone(),
             planet_name: "cancel_test".into(),
             erosion_iterations: 2,
+            river_valleys: 0.0,
             layers: ExportLayers::default(),
             weather: WeatherSnapshot::default(),
             night_lights: 0.5,
@@ -8237,6 +8291,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             output_dir: tmp_dir.clone(),
             planet_name: "benchmark".into(),
             erosion_iterations: 10,
+            river_valleys: 0.0,
             layers: ExportLayers::default(),
             weather: WeatherSnapshot::default(),
             night_lights: 0.5,

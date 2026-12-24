@@ -166,6 +166,12 @@ fn capture(
     let started = std::time::Instant::now();
     let mut terrain = compute.generate_params(gpu, &plates, res, &tp);
     println!("{name}: terrain {:.1}s", started.elapsed().as_secs_f32());
+    let rivers = scene::rivers(&scene::planet_params(file), &derived, file.river_valleys);
+    let river_map = pollster::block_on(planet_gen::rivers::carve_valleys(
+        &mut terrain,
+        terrain_ocean_level,
+        &rivers,
+    ));
     if file.show_erosion {
         let iterations = scene::preview_erosion_iterations(res, file.erosion_iterations);
         ErosionPipeline::new(gpu)
@@ -208,6 +214,7 @@ fn capture(
     let mut renderer = PreviewRenderer::new(gpu);
     renderer.resize_target(gpu, size, |_| {});
     renderer.upload_plates(gpu, &plates, tp.seed, tp.warp_strength);
+    renderer.upload_rivers(gpu, river_map.as_ref());
     let terrain_view = renderer.upload_terrain(gpu, &terrain);
     let wind = WindFieldPipeline::new(gpu).expect("create wind pipeline");
     let dynamics = wind.create_textures(gpu, (res / 2).max(192), &terrain, terrain_ocean_level);
@@ -441,6 +448,7 @@ fn export(gpu: &GpuContext, out: &str, name: &str, file: &PlanetFile, face_resol
         } else {
             0
         },
+        river_valleys: file.river_valleys,
         layers: ExportLayers {
             height: false,
             albedo: true,

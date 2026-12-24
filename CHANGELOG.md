@@ -17,6 +17,10 @@ behaviour).
 - New presets: VENUS, TITAN, ARCHEAN (hazy early Earth), PANGEA and DESERT.
 - Haze and Haze color: a global veil, or an opaque deck that hides the ground.
 - Dust on a dry world with air piles up as sand seas in the lowlands.
+- Rivers: every drop of rain finds its way to the sea, large rivers show with
+  green banks in the preview and in the exported albedo, and they cut branching
+  valleys into the terrain. River valleys sets the depth; saved planets keep
+  their terrain until you raise it.
 - Planet files open by dropping them onto the window or with
   `planet-gen FILE.json`.
 
