@@ -38,7 +38,7 @@ src/
     cloud_density.wgsl   — Shared preview/export density definitions
     cloud_synthesis.wgsl — Shared weather systems, cloud regimes and resolution-free cloud detail
     cloud_export.wgsl    — Direct optical-depth and reconstruction-channel export
-    rocky.wgsl           — Stagnant-lid crust (craters, basins, maria, volcanoes, dichotomy), regolith albedo, frost, photometry
+    rocky.wgsl           — Stagnant-lid crust (craters, basins, maria, volcanoes, dichotomy), regolith albedo, sulphur, magma, frost, photometry
 web/index.html, Trunk.toml — Browser page built by trunk (see docs/WEB.md)
 docs/
   research/       — Research documents (planetary science, GPU techniques)

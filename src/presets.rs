@@ -5,7 +5,7 @@ use crate::cloud_synthesis::DEFAULT_STORM_INTENSITY;
 use crate::planet::PlanetParams;
 use crate::planet_file::PlanetFile;
 
-pub const PRESETS: [&str; 23] = [
+pub const PRESETS: [&str; 28] = [
     "EARTH",
     "MARS",
     "MOON",
@@ -20,12 +20,17 @@ pub const PRESETS: [&str; 23] = [
     "HOTHOUSE",
     "VOLCANIC",
     "RINGED",
+    "EARLY MARS",
+    "EYEBALL",
+    "LAVA WORLD",
+    "SUB-NEPTUNE",
     "JUPITER",
     "SATURN",
     "URANUS",
     "NEPTUNE",
     "WARM JUPITER",
     "HOT JUPITER",
+    "IO",
     "EUROPA",
     "GANYMEDE",
     "CALLISTO",
@@ -242,6 +247,76 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.ring_opacity = 0.75;
             file.cloud_coverage = 0.6;
         }
+        "EARLY MARS" => {
+            // Mars ~3.8 Gyr ago: a northern ocean in the lowlands, rivers off
+            // the southern highlands. The young Sun was fainter; the denser
+            // greenhouse that must have made up for it shows as a nearer orbit.
+            file.star_distance_au = 1.12;
+            file.mass_earth = 0.107;
+            file.axial_tilt_deg = 25.2;
+            file.rotation_period_h = 24.6;
+            file.pressure_override = Some(0.5);
+            file.dichotomy = 1.0;
+            file.water_loss = 0.6;
+            file.climate_moisture = 0.35;
+            file.cloud_coverage = 0.3;
+            file.river_valleys = 1.6;
+            file.mountain_scale = 1.2;
+            file.dust_override = Some(0.6);
+        }
+        "EYEBALL" => {
+            // A tidally locked ocean world of a red dwarf. The pole that the
+            // season keeps under the star stands for the permanent day side:
+            // open water there, ice everywhere else.
+            file.star_distance_au = 1.15;
+            file.axial_tilt_deg = 90.0;
+            file.season = 1.0;
+            file.rotation_period_h = 500.0;
+            file.water_loss = 0.2;
+            file.cloud_coverage = 0.12;
+            file.star_color_temp = 0.85;
+        }
+        "LAVA WORLD" => {
+            // Kepler-10 b: a 20 h year, one side always lit and hot enough to melt.
+            file.star_distance_au = 0.0168;
+            file.mass_earth = 3.3;
+            file.axial_tilt_deg = 0.0;
+            file.rotation_period_h = 20.1;
+            file.water_loss = 1.0;
+            file.climate_moisture = 0.0;
+            file.cloud_coverage = 0.0;
+            file.erosion_iterations = 0;
+            file.pressure_override = Some(0.0);
+            file.envelope_override = Some(0.0);
+            file.crater_age_override = Some(0.1);
+        }
+        "SUB-NEPTUNE" => {
+            // The most common size of planet found so far, missing from the
+            // solar system: 8 M⊕ under hydrogen, veiled by haze (GJ 1214 b).
+            file.star_distance_au = 0.3;
+            file.mass_earth = 8.0;
+            file.axial_tilt_deg = 5.0;
+            file.rotation_period_h = 60.0;
+            file.envelope_override = Some(1.0);
+            file.haze = 0.35;
+        }
+        "IO" => {
+            // Io: tides from Jupiter keep it volcanic, so no crater survives
+            // and sulphur covers the rock.
+            file.star_distance_au = 5.2;
+            file.mass_earth = 0.015;
+            file.axial_tilt_deg = 0.0;
+            file.rotation_period_h = 42.5;
+            file.water_loss = 1.0;
+            file.climate_moisture = 0.0;
+            file.cloud_coverage = 0.0;
+            file.erosion_iterations = 0;
+            file.height_scale = 1.5;
+            file.pressure_override = Some(0.0);
+            file.ice_override = Some(0.0);
+            file.crater_age_override = Some(0.0);
+            file.volcanism_override = Some(1.0);
+        }
         "JUPITER" => {
             // Jupiter: 318 M⊕ at 5.2 AU, 9.9 h day, nearly upright.
             file.star_distance_au = 5.2;
@@ -343,6 +418,19 @@ mod tests {
         file.num_continents = 9;
         apply(&mut file, "EARTH");
         assert_eq!(file, PlanetFile::default());
+    }
+
+    #[test]
+    fn new_worlds_are_what_their_names_say() {
+        let derived = |name: &str| crate::scene::derived(&preset_file(name));
+        let lava = derived("LAVA WORLD");
+        assert_eq!(lava.envelope, 0.0);
+        assert_eq!(lava.surface_pressure_bar, 0.0);
+        let io = derived("IO");
+        assert_eq!((io.ice_crust, io.envelope), (0.0, 0.0));
+        assert_eq!(derived("SUB-NEPTUNE").envelope, 1.0);
+        let early_mars = derived("EARLY MARS").base_temperature_c;
+        assert!((0.0..30.0).contains(&early_mars), "{early_mars}");
     }
 
     #[test]

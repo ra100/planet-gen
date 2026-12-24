@@ -514,7 +514,9 @@ fn rk_volcanic_height(p: vec3<f32>, prm: RockyParams) -> f32 {
         }
         h += rk_shield_height(p, rk_shield(prm, i), i);
     }
-    return h;
+    // A crust that lava buries all the time sinks before a shield can grow
+    // on it: Io's volcanoes are flat (O'Reilly & Davies 1981).
+    return h * rk_ramp(0.0, 0.02, prm.crater_age);
 }
 
 // Basin catalogue entry: center, diameter (km), flood level as a fraction of
@@ -762,7 +764,111 @@ fn rk_albedo(
         color = mix(color, rk_ice_albedo(p, prm, units, slope, insolation), prm.ice);
         return clamp(color * (1.0 + 0.03 * grain), vec3<f32>(0.01), vec3<f32>(0.95));
     }
+    let sulfur = rk_sulfur(prm, insolation);
+    if (sulfur > 0.0) {
+        color = mix(color, rk_sulfur_albedo(p, prm, regional), sulfur);
+        return clamp(color * (1.0 + 0.04 * grain), vec3<f32>(0.01), vec3<f32>(0.85));
+    }
     return clamp(color * (1.0 + 0.04 * grain), vec3<f32>(0.01), vec3<f32>(0.6));
+}
+
+// ---- Sulphur worlds (Io) ----
+// Volcanoes that keep a crust young also vent sulphur and SO2. Far from the
+// star, without air, both freeze out and bury the silicates. Io: yellow
+// sulphur plains, white SO2 frost near the equator, red-brown poles where
+// radiation breaks sulphur chains, dark lava lakes (paterae) and red rings
+// that the largest plumes lay down (McEwen et al. 1998; Geissler et al. 1999).
+
+// 0 to 1: how far sulphur covers the rock.
+fn rk_sulfur(prm: RockyParams, insolation: f32) -> f32 {
+    return prm.airless * prm.volcanism * (1.0 - prm.ice)
+        * rk_ramp(0.5, 0.05, prm.crater_age) * rk_ramp(0.25, 0.08, insolation);
+}
+
+fn rk_sulfur_albedo(p: vec3<f32>, prm: RockyParams, regional: f32) -> vec3<f32> {
+    let off = noise_seed_offset(prm.seed, 241u);
+    let warp = vec3<f32>(snoise(p * 3.0 + off), snoise(p * 3.0 + off * 1.7), snoise(p * 3.0 + off * 0.6));
+    let patchy = snoise(p * 4.0 + warp * 0.5 + off) * 0.6 + snoise(p * 11.0 + warp + off) * 0.4;
+    let fine = snoise(p * 34.0 + warp * 2.0 + off);
+    let latitude = abs(p.y);
+
+    var color = mix(vec3<f32>(0.62, 0.53, 0.20), vec3<f32>(0.66, 0.60, 0.34), rk_ramp(-0.5, 0.6, regional));
+    let frost = rk_ramp(0.0, 0.55, patchy + 0.15 * fine) * rk_ramp(0.75, 0.25, latitude);
+    color = mix(color, vec3<f32>(0.78, 0.76, 0.66), 0.85 * frost);
+    let polar = rk_ramp(0.55, 0.9, latitude + 0.12 * patchy);
+    color = mix(color, vec3<f32>(0.33, 0.20, 0.10), 0.75 * polar);
+    // Old flows weather to a greenish or orange tint.
+    let flows = rk_ramp(0.35, 0.7, snoise(p * 7.0 + warp * 1.4 + off * 2.1));
+    color = mix(color, mix(vec3<f32>(0.46, 0.27, 0.09), vec3<f32>(0.36, 0.36, 0.17), rk_ramp(-0.2, 0.3, regional)), 0.6 * flows);
+
+    let km = 1.0 / max(prm.radius_km, 1.0);
+    let ragged = 1.0 + 0.35 * snoise(p * 26.0 + off) + 0.2 * fine;
+    for (var i = 0u; i < 72u; i++) {
+        let size = rk_rand(prm.seed + 7731u, i);
+        let radius = (14.0 + 95.0 * pow(size, 4.0)) * km;
+        let distance = rk_angle(p, rk_direction(prm.seed + 7730u, i)) / radius;
+        // One volcano in nine throws a plume high enough to leave a ring.
+        if (i % 9u == 0u) {
+            let ring = distance * radius / ((260.0 + 380.0 * size) * km);
+            let deposit = exp(-pow((ring * (0.9 + 0.1 * ragged) - 0.85) / 0.16, 2.0));
+            color = mix(color, vec3<f32>(0.46, 0.13, 0.05), 0.62 * deposit);
+        }
+        if (distance < 5.0) {
+            let halo = exp(-pow(distance * ragged / 2.4, 2.0));
+            color = mix(color, vec3<f32>(0.24, 0.15, 0.06), 0.5 * halo);
+            color = mix(color, vec3<f32>(0.028, 0.024, 0.022), rk_ramp(1.15, 0.85, distance * ragged));
+        }
+    }
+    return color;
+}
+
+// ---- Molten surfaces ----
+
+// Temperature in K where the star stands at `cosine` over airless dark rock.
+fn rk_dayside_temperature(insolation: f32, cosine: f32) -> f32 {
+    return 394.0 * sqrt(sqrt(insolation * max(cosine, 0.0)));
+}
+
+// Colour of glowing rock: red near 1000 K, orange at 1500 K, pale yellow above
+// 2500 K. Brightness rises far slower than Planck's law, as an eye or a camera
+// that adapts would show it.
+fn rk_glow(kelvin: f32) -> vec3<f32> {
+    let t = clamp(kelvin / 1000.0, 0.0, 4.0);
+    let hue = vec3<f32>(1.0, exp(-2.3 / max(t - 0.45, 0.05)), exp(-6.5 / max(t - 0.4, 0.05)));
+    return hue * rk_ramp(0.8, 2.6, t);
+}
+
+struct RockyMagma {
+    // Share of solid crust floating on the melt.
+    crust: f32,
+    glow: vec3<f32>,
+}
+
+// Rock melts from about 1350 K and is liquid at 1750 K. Rafts of crust drift
+// where the melt is cooler, and cracks on the night side still show its heat.
+// `crack_detail` fades cracks that are thinner than a pixel near the limb.
+fn rk_magma(p: vec3<f32>, seed: u32, insolation: f32, cosine: f32, crack_detail: f32) -> RockyMagma {
+    var magma = RockyMagma(1.0, vec3<f32>(0.0));
+    let hottest = rk_dayside_temperature(insolation, 1.0);
+    if (hottest < 1350.0) { return magma; }
+    let off = noise_seed_offset(seed, 251u);
+    let warp = vec3<f32>(snoise(p * 2.5 + off), snoise(p * 2.5 + off * 1.6), snoise(p * 2.5 + off * 0.7));
+    let broad = snoise(p * 3.5 + warp * 0.5 + off);
+    let swirl = snoise(p * 9.0 + warp * 1.6 + off * 1.3);
+    let fine = snoise(p * 31.0 + warp * 3.0 + off);
+    let kelvin = rk_dayside_temperature(insolation, cosine);
+    let melt = rk_ramp(1350.0, 1750.0, kelvin + 420.0 * broad + 420.0 * swirl + 140.0 * fine);
+    // Cracks between rafts, where a noise field changes sign. They cluster over
+    // hot regions and are wide enough to survive a view of the whole globe.
+    let hot_region = rk_ramp(0.0, 0.5, snoise(p * 1.9 + off * 2.3));
+    let crack_field = snoise(p * 5.0 + warp * 0.9 + off * 1.9) + 0.18 * fine;
+    let cracks = rk_ramp(0.09, 0.0, abs(crack_field)) * (0.12 + 0.88 * hot_region) * crack_detail;
+    let buried = 0.55 * hottest;
+    magma.crust = (1.0 - melt) * (1.0 - 0.9 * cracks);
+    let surface = max(kelvin, 1350.0) * (1.0 + 0.09 * swirl + 0.05 * fine);
+    magma.glow = rk_glow(surface) * melt * (0.75 + 0.25 * swirl)
+        + rk_glow(max(buried, kelvin)) * (1.0 - melt) * cracks * 0.8;
+    return magma;
 }
 
 // ---- Icy crusts (Galilean and Saturnian satellites) ----

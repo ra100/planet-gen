@@ -7,6 +7,18 @@ behaviour).
 
 ## [Unreleased]
 
+### Added
+
+- New presets: EARLY MARS, EYEBALL, LAVA WORLD, SUB-NEPTUNE and IO.
+- Rock close to its star melts: a glowing magma ocean on the day side, rafts of
+  crust at its edge and cracks that glow at night (preview only).
+- Young volcanic crusts without air, far from the star, are covered in sulphur,
+  in the preview and in the exported albedo.
+
+### Changed
+
+- Shield volcanoes no longer rise from a crust with a crater age near zero.
+
 ## [0.6.0] - 2026-12-25
 
 ### Added

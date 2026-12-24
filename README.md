@@ -108,9 +108,14 @@ The app ships with curated presets (Planet tab → PRESETS). Each preset is a fu
 | **HOTHOUSE** — 0.72 AU, 1.6 M⊕, overcast | Terrestrial · thick, cloudy air | <img src="docs/images/hothouse.png" width="360"> |
 | **VOLCANIC** — 26 plates, lava emission | Terrestrial · volcanic glow at plate boundaries | <img src="docs/images/volcanic.png" width="360"> |
 | **RINGED** — 1.05 AU, 1.6 M⊕ with ring system | Terrestrial · Saturn-like rings | <img src="docs/images/ringed.png" width="360"> |
+| **EARLY MARS** — Mars with 0.5 bar of air and water | Terrestrial · northern ocean, crater lakes, rivers | <img src="docs/images/early-mars.png" width="360"> |
+| **EYEBALL** — one side always toward a red star | Terrestrial · open sea under the star, ice elsewhere | <img src="docs/images/eyeball.png" width="360"> |
+| **LAVA WORLD** — 0.017 AU, 3.3 M⊕, like Kepler-10 b | HotRocky · magma ocean on the day side, glowing cracks at night | <img src="docs/images/lava-world.png" width="360"> |
+| **SUB-NEPTUNE** — 0.3 AU, 8 M⊕ | IceGiant · hydrogen envelope under haze | <img src="docs/images/sub-neptune.png" width="360"> |
 | **JUPITER** — 5.2 AU, 318 M⊕ | GasGiant · belts, zones, great spot | <img src="docs/images/jupiter.png" width="360"> |
 | **SATURN** — 9.5 AU, 95 M⊕ | GasGiant · muted bands, main rings | <img src="docs/images/saturn.png" width="360"> |
 | **NEPTUNE** — 30 AU, 17 M⊕ | IceGiant · methane blue | <img src="docs/images/neptune.png" width="360"> |
+| **IO** — 5.2 AU, 0.015 M⊕ | IcyRocky · sulphur plains, lava lakes, red plume rings | <img src="docs/images/io.png" width="360"> |
 | **EUROPA** — 5.2 AU, 0.008 M⊕ | IcyRocky · young ice with lineae | <img src="docs/images/europa.png" width="360"> |
 | **HOT ROCKY** — Earth preset at 0.10 AU (Distance slider) | HotRocky · airless · 533 °C | <img src="docs/images/hotrocky.png" width="360"> |
 

@@ -482,6 +482,7 @@ const SUN_IRRADIANCE: f32 = 3.14159;
 // for its clouds, which then look yellow through it instead of blue.
 const CLOUD_IRRADIANCE: f32 = 2.31;
 const AIR_EXPOSURE: f32 = 1.5;
+const MAGMA_BRIGHTNESS: f32 = 0.9;
 
 fn sun_irradiance() -> f32 {
     return SUN_IRRADIANCE * mix(1.0, AIR_EXPOSURE, select(0.0, clamp(uniforms.atmosphere_density, 0.0, 1.0), has_visible_air()));
@@ -2395,6 +2396,16 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     // Thermal glow of a hot giant's deck, strongest on the night side.
     if (giant > 0.0) {
         lit_color += gg_emission(giant_params()) * giant;
+    }
+
+    // ---- Rock that starlight melts ----
+    // Worlds this close to their star keep one side toward it, so the magma
+    // ocean stays below the sun.
+    if (uniforms.rocky_regolith > 0.0 && giant < 1.0) {
+        let magma = rk_magma(rotated, uniforms.surface_seed, uniforms.rocky_insolation,
+            dot(normal, light), rk_ramp(0.1, 0.65, normal.z));
+        lit_color = lit_color * mix(0.12, 1.0, magma.crust)
+            + magma.glow * MAGMA_BRIGHTNESS * uniforms.rocky_regolith;
     }
 
     // ---- Lava glow at tectonic boundaries ----
