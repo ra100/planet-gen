@@ -1250,7 +1250,7 @@ fn preview_uniforms(params: &PlanetParams, derived: &DerivedProperties) -> Previ
         giant: Default::default(),
         haze: 0.0,
         haze_tint: 0.0,
-        _pad6: 0.0,
+        ozone: 0.0,
     }
 }
 

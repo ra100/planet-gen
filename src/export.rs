@@ -2012,7 +2012,7 @@ fn cloud_export_uniforms(snapshot: WeatherSnapshot, cloud_thin_lift: f32) -> Pre
         giant: Default::default(),
         haze: 0.0,
         haze_tint: 0.0,
-        _pad6: 0.0,
+        ozone: 0.0,
     }
 }
 
