@@ -96,7 +96,12 @@ The app ships with curated presets (Planet tab → PRESETS). Each preset is a fu
 | **EARTH** — 1.0 AU, 1.0 M⊕ | Terrestrial · PlateTectonics · 14.9 °C | <img src="docs/images/earth.png" width="360"> |
 | **MARS** — 1.52 AU, 0.11 M⊕, dry & cold | Terrestrial · StagnantLid · ThinCO₂ · 6 mbar | <img src="docs/images/mars.png" width="360"> |
 | **MOON** — 0.012 M⊕, airless | Terrestrial · StagnantLid · craters and maria | <img src="docs/images/moon.png" width="360"> |
+| **VENUS** — 0.72 AU, 92 bar | Terrestrial · cloud deck hides the ground | <img src="docs/images/venus.png" width="360"> |
+| **TITAN** — 9.5 AU, 0.02 M⊕, 1.5 bar | IcyRocky · −178 °C · organic smog | <img src="docs/images/titan.png" width="360"> |
 | **OCEAN** — no water loss, few landmasses | Terrestrial · mostly ocean | <img src="docs/images/ocean.png" width="360"> |
+| **ARCHEAN** — early Earth, 14 h day | Terrestrial · bare continents, methane haze | <img src="docs/images/archean.png" width="360"> |
+| **PANGEA** — one supercontinent | Terrestrial · dry interior, one ocean | <img src="docs/images/pangea.png" width="360"> |
+| **DESERT** — 0.88 AU, no water to spare | Terrestrial · sand seas · 31 °C | <img src="docs/images/desert.png" width="360"> |
 | **SNOWBALL** — 2.7 AU, frozen over with a blue ice belt | IcyRocky · PlateTectonics | <img src="docs/images/snowball.png" width="360"> |
 | **HOTHOUSE** — 0.72 AU, 1.6 M⊕, overcast | Terrestrial · thick, cloudy air | <img src="docs/images/hothouse.png" width="360"> |
 | **VOLCANIC** — 26 plates, lava emission | Terrestrial · volcanic glow at plate boundaries | <img src="docs/images/volcanic.png" width="360"> |

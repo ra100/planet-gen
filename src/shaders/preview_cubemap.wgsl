@@ -68,9 +68,9 @@ struct Uniforms {
     giant_haze: f32,
     giant_storms: f32,
     giant_equator: f32,
+    haze: f32,             // global haze opacity, 1 = hides the ground
+    haze_tint: f32,        // 0 = sulphuric acid, 1 = organic smog
     _pad6: f32,
-    _pad7: f32,
-    _pad8: f32,
 }
 
 const CLOUD_RAY_SAMPLES: u32 = 8u;
@@ -1004,6 +1004,85 @@ fn composite_volumes(background: vec3<f32>, ndc: vec2<f32>, surface_z: f32,
     return color;
 }
 
+// ---- Global haze (Venus's cloud deck, Titan's smog) ----
+// One layer over the ground, clouds and air. Opacity 1 is vertical optical
+// depth 6, thin values are a veil that thickens toward the limb.
+
+fn haze_optical_depth() -> f32 {
+    return -log(1.0 - 0.9975 * clamp(uniforms.haze, 0.0, 1.0));
+}
+
+// E-folding height in planet radii. Smog grains form high up and mix deeper
+// than the condensed droplets of a cloud deck.
+fn haze_scale_height() -> f32 {
+    return atmosphere_scale_height() * mix(0.35, 2.4, uniforms.haze_tint);
+}
+
+// Radius where a ray past the limb still crosses optical depth one.
+fn haze_top_radius() -> f32 {
+    let h = haze_scale_height();
+    let tangent = haze_optical_depth() * sqrt(6.2831853 / h);
+    return 1.0 + h * log(max(tangent, 1.0));
+}
+
+fn haze_albedo(p: vec3<f32>) -> vec3<f32> {
+    // Disk-averaged colours: Venus after MESSENGER, Titan after Cassini.
+    let color = mix(vec3<f32>(0.88, 0.77, 0.53), vec3<f32>(0.50, 0.25, 0.055), uniforms.haze_tint);
+    let pole = vec3<f32>(0.0, cos(uniforms.axial_tilt_rad), sin(uniforms.axial_tilt_rad));
+    let sine = dot(p, pole);
+    // Superrotating winds comb the deck into streaks that trail poleward,
+    // the arms of Venus's Y.
+    let turn = 2.2 * sine * sine;
+    let sheared = p * cos(turn) + cross(pole, p) * sin(turn) + pole * sine * (1.0 - cos(turn));
+    let q = sheared + pole * sine * 2.5 + noise_seed_offset(uniforms.surface_seed, 91u);
+    let warp = snoise(q * 1.1);
+    let streaks = 0.6 * snoise(q * 1.7 + vec3<f32>(0.6 * warp))
+        + 0.3 * snoise(q * 4.1 + vec3<f32>(0.9 * warp)) + 0.15 * snoise(q * 9.0);
+    let collar = smooth_step(0.72, 0.92, abs(sine));
+    // The unknown absorber shows in blue; smog is almost featureless apart
+    // from a paler summer hemisphere.
+    let absorber = streaks * mix(0.22, 0.03, uniforms.haze_tint) + 0.10 * collar * (1.0 - uniforms.haze_tint);
+    let season = 0.10 * uniforms.haze_tint * clamp((uniforms.season - 0.5) * 2.0 + 0.4, -1.0, 1.0)
+        * smooth_step(-0.5, 0.5, sine);
+    return color * (1.0 + absorber * vec3<f32>(0.35, 0.65, 1.25) + season);
+}
+
+fn composite_haze(background: vec3<f32>, ndc: vec2<f32>, sun: vec3<f32>, s_color: vec3<f32>) -> vec3<f32> {
+    let depth = haze_optical_depth();
+    if (depth <= 0.0) { return background; }
+    let r = length(ndc);
+    let h = haze_scale_height();
+    // The visible globe is the sphere where the haze turns opaque.
+    let globe = ndc / haze_top_radius();
+    let normal = normalize(vec3<f32>(globe, sqrt(max(1.0 - dot(globe, globe), 0.0))));
+    // Slant path: 1/mu on the disk, joined to the full chord past the limb.
+    let chord = sqrt(6.2831853 / h);
+    let mu = max(sqrt(max(1.0 - r * r, 0.0)), 2.0 / chord);
+    let slant = select(depth * chord * exp(-(r - 1.0) / h), depth / mu, r < 1.0);
+    let alpha = 1.0 - exp(-slant);
+    // Haze high above the ground stays sunlit past the terminator.
+    let twilight = sqrt(2.0 * max(haze_top_radius() - 1.0, 0.0)) * 0.6;
+    let mu0 = dot(normal, sun);
+    let lit = 0.5 * (mu0 + sqrt(mu0 * mu0 + twilight * twilight * 0.25))
+        * smooth_step(-twilight, twilight * 0.5, mu0);
+    let p = (uniforms.rotation * vec4<f32>(normal, 0.0)).xyz;
+    // Minnaert's law for a thick scattering deck, with forward scattering
+    // that brightens the crescent.
+    let k = mix(0.92, 0.80, uniforms.haze_tint);
+    let forward = 1.0 + 0.8 * pow(max(-sun.z, 0.0), 2.0);
+    let deck = haze_albedo(p) * pow(lit, k) * pow(max(normal.z, 0.12), k - 1.0) * forward * s_color;
+    // Droplets scatter mostly forward, so the ground below keeps part of the
+    // light, coloured by what the haze absorbs.
+    let albedo = mix(vec3<f32>(0.99, 0.97, 0.90), vec3<f32>(0.95, 0.85, 0.55), uniforms.haze_tint);
+    let sunlight = exp(-0.8 * depth / max(mu0, 0.15) * (vec3<f32>(1.0) - 0.75 * albedo));
+    var color = background * mix(vec3<f32>(1.0), sunlight, step(r, 1.0)) * (1.0 - alpha) + deck * alpha;
+    // Titan's detached layer: a thin blue-violet shell above the main haze.
+    let shell = (r - haze_top_radius() - 1.6 * h) / (0.35 * h);
+    color += uniforms.haze_tint * uniforms.haze * 0.10 * exp(-shell * shell) * lit
+        * vec3<f32>(0.45, 0.5, 1.0) * s_color * step(1.0, r);
+    return color;
+}
+
 // ---- Temperature ----
 fn compute_temperature(sphere_pos: vec3<f32>, height: f32, season: f32) -> f32 {
     let effective_lat = climate_latitude(sphere_pos, uniforms.axial_tilt_rad);
@@ -1740,7 +1819,10 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
     let limb_geometry = sample_weather_cube(weather_geometry_tex, limb_direction);
     let cloud_top_radius = 1.0 + limb_geometry.a / max(uniforms.planet_radius_km, 1.0);
     let visible_cloud_top = select(1.0, cloud_top_radius, cloud_display_scale() > 0.0);
-    let outer_r = max(select(1.005, atm_radius + 0.015, has_atm), visible_cloud_top);
+    var outer_r = max(select(1.005, atm_radius + 0.015, has_atm), visible_cloud_top);
+    if (VIEW == 0u && uniforms.haze > 0.0) {
+        outer_r = max(outer_r, haze_top_radius() + 4.0 * haze_scale_height());
+    }
 
     // Miss everything — outside both planet and atmosphere → show starfield
     if (r2 > outer_r * outer_r) {
@@ -1769,6 +1851,7 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
     }
     if (VIEW == 0u) {
         color = composite_volumes(color, ndc, surface_z, cloud_radius, sun_dir, angular_pixel_footprint);
+        color = composite_haze(color, ndc, sun_dir, s_color);
     }
 
     // Tonemap (Reinhard)
@@ -1836,6 +1919,8 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
                 surface_color = surface_land_albedo(rotated, uniforms.surface_seed, mean_temp,
                     mean_moisture_local, seasonal_temp_local, terrain_land_height,
                     relief.x, relief.y, uniforms.ocean_fraction);
+                surface_color = surface_sand_seas(surface_color, rotated, uniforms.surface_seed,
+                    terrain_land_height, relief.x, uniforms.ocean_fraction, uniforms.rocky_dust);
             }
             // Without liquid water there is no soil or life: bare regolith.
             if (uniforms.rocky_regolith > 0.0) {

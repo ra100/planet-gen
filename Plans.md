@@ -514,8 +514,8 @@ Small, independent improvements before the next long feature, in order of effort
 | 22.5 | README screenshots retaken, giants and moons added | Screenshots match the UI | 22.4 | cc:完了 |
 | 22.6 | Small: copy a link that opens the planet in the browser version | `every_preset_survives_a_link`; opened in Chromium | 21.4 | cc:完了 |
 | 22.7 | Small: start with the sun in front of the planet (now a thin crescent) | `PlanetFile` and app defaults: azimuth 50°, elevation 20° | - | cc:完了 |
-| 22.8 | Small: Linux ARM and Intel macOS builds in `release.yml` | Bundles pass `--version` | - | cc:WIP |
-| 22.9 | Medium: VENUS and TITAN presets (hot and hazy thick atmospheres) | Colours match spacecraft images | - | cc:TODO |
+| 22.8 | Small: Linux ARM and Intel macOS builds in `release.yml` | Bundles pass `--version` | - | cc:完了 |
+| 22.9 | Medium: planet styles: haze layer (`haze`, `haze_tint`) with VENUS and TITAN; ARCHEAN, PANGEA and DESERT presets; sand seas | `haze_hides_the_ground_and_reaches_past_the_limb`, `venus_is_hot_and_titan_keeps_a_cold_nitrogen_sky`; EARTH identical to the byte | - | cc:完了 |
 | 22.13 | Medium: SNOWBALL renders brown rock with thin cloud instead of an ice-covered planet | `ice_envelope_buries_relief_and_obeys_mass_balance`; EARTH and MARS identical to the byte | - | cc:完了 |
 | 22.10 | Medium: turntable image sequence from the current view | Frames loop without a jump | 22.2 | cc:TODO |
 | 22.11 | Large: physically based atmosphere (scattering tables, Hillaire 2020) | Limb and twilight match references | - | cc:TODO |

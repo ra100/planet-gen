@@ -186,7 +186,9 @@ fn main() {
                 cloud_thin_lift: 0.0,
                 rocky: Default::default(),
                 giant: Default::default(),
-                _pad6: [0.0; 3],
+                haze: 0.0,
+                haze_tint: 0.0,
+                _pad6: 0.0,
             };
 
             let pixels = renderer.render(&gpu, &uniforms, &cubemap_view, None, None, render_size);

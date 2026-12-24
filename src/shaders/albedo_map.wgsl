@@ -190,6 +190,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let relief = albedo_relief(id.x, id.y, height, uv);
         surface_color = surface_land_albedo(sphere_pos, params.seed, mean_temp,
             moisture, temp, land_height, relief.x, relief.y, params.ocean_fraction);
+        surface_color = surface_sand_seas(surface_color, sphere_pos, params.seed, land_height,
+            relief.x, params.ocean_fraction, params.rocky_dust);
         let snow = material_ramp(0.34, 0.82, land_height) * material_ramp(2.0, -14.0, temp)
             * material_ramp(5.5, 1.5, relief.x) * mix(0.12, 1.0, material_ramp(15.0, 75.0, moisture));
         let snow_color = mix(vec3<f32>(0.90, 0.93, 0.96), vec3<f32>(0.78, 0.86, 0.93), land_height * snow);

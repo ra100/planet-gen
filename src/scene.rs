@@ -169,6 +169,14 @@ pub fn cloud_coverage(file: &PlanetFile, derived: &DerivedProperties) -> f32 {
     }
 }
 
+/// Air density of the visible sky. An opaque haze hides the lower air: the top
+/// of Venus's cloud deck lies near 0.1 bar, and only the gas above scatters
+/// blue.
+fn hazy_sky_density(density: f32, haze: f32) -> f32 {
+    const HAZE_TOP_BAR: f32 = 0.1;
+    density + (density.min(HAZE_TOP_BAR) - density) * haze.clamp(0.0, 1.0)
+}
+
 /// Weather inputs for the current settings; `ocean_level` is the sea level
 /// the weather's terrain was generated against.
 pub fn weather_snapshot(
@@ -235,7 +243,7 @@ pub fn preview_uniforms(
         view_mode: file.view_mode,
         season: file.season,
         atmosphere_density: if file.show_atmosphere {
-            derived.rayleigh_density()
+            hazy_sky_density(derived.rayleigh_density(), file.haze)
         } else {
             0.0
         },
@@ -268,7 +276,9 @@ pub fn preview_uniforms(
         cloud_thin_lift: file.cloud_thin_lift,
         rocky: RockyUniforms::from_derived(derived, file.star_distance_au),
         giant: GiantUniforms::from_derived(derived, file.rotation_period_h, file.storm_intensity),
-        _pad6: [0.0; 3],
+        haze: if file.show_atmosphere { file.haze } else { 0.0 },
+        haze_tint: file.haze_tint,
+        _pad6: 0.0,
         lava_glow: file.lava_glow,
         ring_inner: file.ring_inner,
         ring_outer: file.ring_outer,
