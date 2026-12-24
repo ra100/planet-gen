@@ -131,6 +131,8 @@ pub struct PlanetGenApp {
     storm_intensity: f32,
     night_lights: f32,
     star_color_temp: f32,
+    haze: f32,
+    haze_tint: f32,
     city_light_hue: f32,
     view_mode: u32,
     // UI shell state
@@ -338,6 +340,8 @@ impl PlanetGenApp {
             storm_intensity: DEFAULT_STORM_INTENSITY,
             night_lights: 0.0,
             star_color_temp: 0.5,
+            haze: 0.0,
+            haze_tint: 0.0,
             city_light_hue: 0.0,
             view_mode: 0,
             active_tab: 0,
@@ -1532,6 +1536,8 @@ impl PlanetGenApp {
             storm_intensity: self.storm_intensity,
             night_lights: self.night_lights,
             star_color_temp: self.star_color_temp,
+            haze: self.haze,
+            haze_tint: self.haze_tint,
             city_light_hue: self.city_light_hue,
             view_mode: self.view_mode,
             rot: self.rot,
@@ -1602,6 +1608,8 @@ impl PlanetGenApp {
         self.storm_intensity = file.storm_intensity.clamp(0.0, 1.0);
         self.night_lights = file.night_lights;
         self.star_color_temp = file.star_color_temp;
+        self.haze = file.haze;
+        self.haze_tint = file.haze_tint;
         self.city_light_hue = file.city_light_hue;
         self.view_mode = file.view_mode;
         self.rot = file.rot;
@@ -2582,6 +2590,34 @@ impl PlanetGenApp {
             self.update_derived();
             self.needs_terrain = true;
             self.invalidate_weather();
+        }
+        if widgets::slider_row(
+            ui,
+            &mut self.haze,
+            0.0..=1.0,
+            Param::new(
+                "Haze",
+                "Global haze or cloud deck. 0 = clear, 0.3 = a veil over the ground, 1 = hides it (Venus, Titan). Exported textures show the ground without it",
+                0.0,
+            )
+            .with(2, ""),
+        ) {
+            self.needs_render = true;
+        }
+        if self.haze > 0.0
+            && widgets::slider_row(
+                ui,
+                &mut self.haze_tint,
+                0.0..=1.0,
+                Param::new(
+                    "Haze color",
+                    "0 = cream sulphuric acid clouds (Venus), 1 = orange organic smog (Titan, early Earth)",
+                    0.0,
+                )
+                .with(2, ""),
+            )
+        {
+            self.needs_render = true;
         }
         if widgets::slider_row(
             ui,

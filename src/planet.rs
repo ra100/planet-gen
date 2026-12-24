@@ -641,7 +641,10 @@ fn compute_base_temperature(
         1.0
     };
 
-    let greenhouse_k = base_greenhouse * feedback_factor;
+    // CO₂ and water freeze out of air this cold (beyond ~3 AU), which leaves
+    // the weak greenhouse of nitrogen and methane: 12 K on Titan.
+    let vapour = 0.07 + 0.93 * smoothstep(90.0, 150.0, t_eq_k);
+    let greenhouse_k = base_greenhouse * feedback_factor * vapour;
     t_eq_k + greenhouse_k * greenhouse_scale - 273.15
 }
 
@@ -1085,6 +1088,29 @@ mod tests {
             rotation_period_h: rotation_h,
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn venus_is_hot_and_titan_keeps_a_cold_nitrogen_sky() {
+        let with_pressure = |distance, mass, bar| {
+            DerivedProperties::from_params_with(
+                &PlanetParams {
+                    star_distance_au: distance,
+                    mass_earth: mass,
+                    ..Default::default()
+                },
+                &SurfaceOverrides {
+                    pressure_bar: Some(bar),
+                    ..Default::default()
+                },
+            )
+            .base_temperature_c
+        };
+        let venus = with_pressure(0.723, 0.815, 92.0);
+        assert!((300.0..500.0).contains(&venus), "{venus}");
+        // Surface -179 °C: the vapours of a strong greenhouse are frozen out.
+        let titan = with_pressure(9.54, 0.0225, 1.47);
+        assert!((-190.0..-165.0).contains(&titan), "{titan}");
     }
 
     #[test]

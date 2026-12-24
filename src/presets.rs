@@ -5,12 +5,17 @@ use crate::cloud_synthesis::DEFAULT_STORM_INTENSITY;
 use crate::planet::PlanetParams;
 use crate::planet_file::PlanetFile;
 
-pub const PRESETS: [&str; 18] = [
+pub const PRESETS: [&str; 23] = [
     "EARTH",
     "MARS",
     "MOON",
     "MERCURY",
+    "VENUS",
+    "TITAN",
     "OCEAN",
+    "ARCHEAN",
+    "PANGEA",
+    "DESERT",
     "SNOWBALL",
     "HOTHOUSE",
     "VOLCANIC",
@@ -60,6 +65,8 @@ fn preset_base(file: &mut PlanetFile) {
     file.dust_override = None;
     file.envelope_override = None;
     file.ice_override = None;
+    file.haze = 0.0;
+    file.haze_tint = 0.0;
     file.cloud_coverage = 0.5;
     file.cloud_opacity = 1.0;
     file.cloud_detail = 1.0;
@@ -121,6 +128,67 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.cloud_coverage = 0.0;
             file.erosion_iterations = 0;
             file.height_scale = 4.0;
+        }
+        "VENUS" => {
+            // Venus: 92 bar under a deck of sulphuric acid clouds that hides
+            // the ground, 243 d retrograde rotation.
+            file.star_distance_au = 0.723;
+            file.mass_earth = 0.815;
+            file.axial_tilt_deg = 177.4;
+            file.rotation_period_h = 5832.5;
+            file.water_loss = 1.0;
+            file.climate_moisture = 0.0;
+            file.cloud_coverage = 0.0;
+            file.erosion_iterations = 0;
+            file.pressure_override = Some(92.0);
+            file.tectonics_override = Some(0.1);
+            file.volcanism_override = Some(0.8);
+            file.haze = 1.0;
+        }
+        "TITAN" => {
+            // Titan: 1.5 bar of nitrogen on a small ice moon, so the organic
+            // smog stands a tenth of the radius above the ground.
+            file.star_distance_au = 9.54;
+            file.mass_earth = 0.0225;
+            file.axial_tilt_deg = 26.7;
+            file.rotation_period_h = 382.7;
+            file.water_loss = 1.0;
+            file.climate_moisture = 0.0;
+            file.cloud_coverage = 0.0;
+            file.erosion_iterations = 0;
+            file.pressure_override = Some(1.47);
+            file.haze = 1.0;
+            file.haze_tint = 1.0;
+        }
+        "ARCHEAN" => {
+            // Early Earth ~3 Gyr ago: short days, small continents in a wide
+            // ocean, and a methane smog that tints the air orange.
+            file.rotation_period_h = 14.0;
+            file.water_loss = 0.45;
+            file.num_continents = 7;
+            // No plants yet: bare rock and soil.
+            file.climate_moisture = 0.35;
+            file.cloud_coverage = 0.45;
+            file.haze = 0.13;
+            file.haze_tint = 1.0;
+        }
+        "DESERT" => {
+            // Desert world: Earth's air and plates, seas shrunk to the deepest
+            // basins under a dusty sky.
+            file.star_distance_au = 0.88;
+            file.water_loss = 1.0;
+            file.climate_moisture = 0.05;
+            file.cloud_coverage = 0.12;
+            file.erosion_iterations = 15;
+            file.mountain_scale = 1.3;
+            file.dust_override = Some(0.7);
+        }
+        "PANGEA" => {
+            // One supercontinent with a dry interior in a single ocean.
+            file.num_continents = 1;
+            file.continental_scale = 0.6;
+            file.water_loss = 0.8;
+            file.cloud_coverage = 0.45;
         }
         "OCEAN" => {
             // Ocean world: no water loss, heavy cloud, few landmasses.

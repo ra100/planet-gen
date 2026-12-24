@@ -57,7 +57,11 @@ pub struct PreviewUniforms {
     pub cloud_thin_lift: f32, // raises thin cloud optical depth (0 = solver field)
     pub rocky: RockyUniforms,
     pub giant: GiantUniforms,
-    pub _pad6: [f32; 3],
+    /// Global haze opacity [0, 1]: 1 hides the ground (Venus, Titan).
+    pub haze: f32,
+    /// Haze colour: 0 sulphuric acid (cream), 1 organic smog (orange).
+    pub haze_tint: f32,
+    pub _pad6: f32,
 }
 
 /// Giant-planet cloud deck (giant.wgsl) for the preview and texture
@@ -1108,7 +1112,9 @@ mod tests {
             cloud_thin_lift: 0.0,
             rocky: RockyUniforms::default(),
             giant: GiantUniforms::default(),
-            _pad6: [0.0; 3],
+            haze: 0.0,
+            haze_tint: 0.0,
+            _pad6: 0.0,
         }
     }
 
@@ -4386,6 +4392,45 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
             render_mask(0.8),
             "highland cap mask must be deterministic"
         );
+    }
+
+    #[test]
+    fn haze_hides_the_ground_and_reaches_past_the_limb() {
+        let gpu = GpuContext::new().expect("GPU init failed");
+        let renderer = PreviewRenderer::new(&gpu);
+        let render = |height: f32, haze: f32| {
+            let terrain = TectonicTerrain {
+                faces: std::array::from_fn(|_| vec![height; 256]),
+                resolution: 16,
+            };
+            let terrain_view = renderer.upload_terrain(&gpu, &terrain);
+            let settings = PreviewUniforms {
+                show_clouds: 0.0,
+                atmosphere_density: 0.1,
+                atmosphere_height: 0.1,
+                light_dir: [0.0, 0.0, 1.0],
+                haze,
+                haze_tint: 1.0,
+                ..uniforms()
+            };
+            renderer.render(&gpu, &settings, &terrain_view, None, None, 128)
+        };
+        let largest_step = |a: &[u8], b: &[u8]| {
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .expect("pixels")
+        };
+        let (land, sea) = (render(0.5, 0.0), render(-0.9, 0.0));
+        assert!(largest_step(&land, &sea) > 20, "clear air shows the ground");
+        let (hazy_land, hazy_sea) = (render(0.5, 1.0), render(-0.9, 1.0));
+        assert!(
+            largest_step(&hazy_land, &hazy_sea) <= 3,
+            "opaque haze hides what lies below"
+        );
+        let lit = |image: &[u8]| image.chunks_exact(4).filter(|p| p[0] > 60).count();
+        assert!(lit(&hazy_land) > lit(&land), "smog stands above the limb");
     }
 
     #[test]

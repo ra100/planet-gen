@@ -88,6 +88,11 @@ pub struct PlanetFile {
     pub envelope_override: Option<f32>,
     /// Water-ice crust of a dry world (0-1); None follows the frost line.
     pub ice_override: Option<f32>,
+    /// Global haze or cloud deck (0 = clear, 1 = hides the ground); files
+    /// without it load as 0.
+    pub haze: f32,
+    /// Haze colour: 0 = sulphuric acid (Venus), 1 = organic smog (Titan).
+    pub haze_tint: f32,
     // Clouds / weather
     pub cloud_coverage: f32,
     pub cloud_seed: u32,
@@ -175,6 +180,8 @@ impl Default for PlanetFile {
             dust_override: None,
             envelope_override: None,
             ice_override: None,
+            haze: 0.0,
+            haze_tint: 0.0,
             cloud_coverage: 0.5,
             cloud_seed: params.seed.wrapping_add(1000),
             cloud_opacity: 1.0,
@@ -273,6 +280,8 @@ pub fn checked_load(json: &str) -> Result<PlanetFile, String> {
         }
     }
     finite("dichotomy", file.dichotomy)?;
+    finite("haze", file.haze)?;
+    finite("haze_tint", file.haze_tint)?;
     finite("cloud_coverage", file.cloud_coverage)?;
     finite("cloud_opacity", file.cloud_opacity)?;
     finite("cloud_detail", file.cloud_detail)?;

@@ -46,6 +46,8 @@ pub fn rebuild_between(before: &PlanetFile, after: &PlanetFile) -> Rebuild {
         ring_opacity: after.ring_opacity,
         night_lights: after.night_lights,
         star_color_temp: after.star_color_temp,
+        haze: after.haze,
+        haze_tint: after.haze_tint,
         city_light_hue: after.city_light_hue,
         planet_name: after.planet_name.clone(),
         ..before.clone()

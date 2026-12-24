@@ -13,11 +13,16 @@ behaviour).
 - SAVE IMAGE (P) writes the current view as a PNG of at least 2048 px.
 - COPY LINK (C) copies a link that opens the planet in the browser version.
 - Release bundles for Intel Macs and Linux on Arm.
+- New presets: VENUS, TITAN, ARCHEAN (hazy early Earth), PANGEA and DESERT.
+- Haze and Haze color: a global veil, or an opaque deck that hides the ground.
+- Dust on a dry world with air piles up as sand seas in the lowlands.
 - Planet files open by dropping them onto the window or with
   `planet-gen FILE.json`.
 
 ### Changed
 
+- Rocky worlds beyond about 3 AU are colder: the vapours of a strong
+  greenhouse freeze out there.
 - A new planet starts with most of its visible side in sunlight. Saved planets
   keep their own light.
 

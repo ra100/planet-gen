@@ -103,6 +103,26 @@ fn surface_land_albedo(
     return clamp(color * (1.0 + province.grain * 0.035), vec3<f32>(0.005), vec3<f32>(0.85));
 }
 
+// Sand seas of a dry world with air: wind piles oxidized dust and sand in the
+// lowlands and strips it from high, steep ground. `dust` 0 leaves the land as is.
+fn surface_sand_seas(
+    color: vec3<f32>, p: vec3<f32>, seed: u32, land_height: f32, slope: f32,
+    ocean_fraction: f32, dust: f32,
+) -> vec3<f32> {
+    let dry = material_ramp(0.30, 0.05, ocean_fraction);
+    if (dust * dry <= 0.0) { return color; }
+    let offset = noise_seed_offset(seed, 92u);
+    let broad = snoise(p * 1.6 + offset);
+    let fine = snoise(p * 6.0 + offset + vec3<f32>(0.5 * broad));
+    let ripple = snoise(vec3<f32>(p.x * 22.0, p.y * 70.0, p.z * 22.0) + offset + vec3<f32>(1.5 * fine));
+    let lowland = material_ramp(0.55, 0.12, land_height + 0.10 * fine);
+    let settled = lowland * material_ramp(4.0, 0.8, slope) * mix(0.72, 1.0, material_ramp(-0.5, 0.2, broad));
+    let dunes = mix(vec3<f32>(0.56, 0.31, 0.13), vec3<f32>(0.66, 0.44, 0.23), material_ramp(-0.4, 0.6, fine))
+        * (1.0 + 0.07 * ripple);
+    let rock = color * mix(vec3<f32>(1.0), vec3<f32>(1.15, 0.86, 0.62), dry * dust);
+    return mix(rock, dunes, clamp(dust * 1.3, 0.0, 1.0) * dry * settled);
+}
+
 fn surface_ocean_albedo(p: vec3<f32>, seed: u32, depth: f32, temp: f32) -> vec3<f32> {
     let province = surface_province(p, seed);
     let warm = material_ramp(8.0, 25.0, temp);
