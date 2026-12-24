@@ -49,11 +49,14 @@ fn surface_drainage(land_height: f32, temp: f32, moisture: f32, valley: f32) -> 
 fn surface_land_albedo(
     p: vec3<f32>, seed: u32, mean_temp: f32, moisture: f32,
     seasonal_temp: f32, land_height: f32, slope: f32, valley: f32,
-    ocean_fraction: f32,
+    ocean_fraction: f32, river: vec2<f32>,
 ) -> vec3<f32> {
     let province = surface_province(p, seed);
     let water_supply = material_ramp(0.02, 0.30, ocean_fraction);
-    let wetness = max(moisture * (1.0 + province.variation * 0.12), 0.0);
+    // `river` holds banks and open water of the river map. Groundwater keeps
+    // the banks green where rain alone would not.
+    let rainfed = max(moisture * (1.0 + province.variation * 0.12), 0.0);
+    let wetness = max(rainfed, mix(rainfed, 105.0, river.x));
     let warmth = material_ramp(-12.0, 7.0, mean_temp);
     let tropical = material_ramp(16.0, 28.0, mean_temp);
     let growth = material_ramp(18.0, 85.0, wetness) * warmth * water_supply;
@@ -95,6 +98,9 @@ fn surface_land_albedo(
     // Incision is a local relief proxy; keep it a tint rather than painting
     // isolated depressions as opaque water without a connected river network.
     color = mix(color, sediment, channel * 0.25);
+
+    let muddy = mix(vec3<f32>(0.022, 0.050, 0.052), province.soil * 0.45, 0.35);
+    color = mix(color, muddy, river.y * water_supply * material_ramp(-6.0, 3.0, seasonal_temp));
 
     let beach = (1.0 - material_ramp(0.0, 0.004, land_height))
         * (1.0 - material_ramp(0.35, 1.6, slope)) * material_ramp(-3.0, 10.0, seasonal_temp);

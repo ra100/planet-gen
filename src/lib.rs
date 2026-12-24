@@ -17,6 +17,7 @@ pub mod plates;
 pub mod png_writer;
 pub mod presets;
 pub mod preview;
+pub mod rivers;
 pub mod scene;
 pub mod share;
 pub mod storage;

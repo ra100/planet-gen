@@ -1,7 +1,7 @@
 //! Links that open a planet in the browser version.
 //!
 //! The planet travels in the address itself, after `#planet=`: the settings
-//! that differ from the factory planet, as base64url JSON. Browsers do not
+//! that an empty planet file does not already give, as base64url JSON. Browsers do not
 //! send that part to the server, so nothing is uploaded.
 
 use crate::planet_file::{self, PlanetFile};
@@ -23,7 +23,7 @@ fn fields(file: &PlanetFile) -> Result<Map<String, Value>, String> {
 
 /// The address that opens `file`, as seen now, on the page at `base`.
 pub fn link(base: &str, file: &PlanetFile) -> Result<String, String> {
-    let factory = fields(&PlanetFile::default())?;
+    let factory = fields(&planet_file::empty()?)?;
     let mut changed = fields(file)?;
     changed.retain(|name, value| factory.get(name) != Some(value));
     let json = Value::Object(changed).to_string();

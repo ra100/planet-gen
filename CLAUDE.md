@@ -21,6 +21,7 @@ src/
   app.rs          — Main application, UI, parameter sliders
   preview.rs      — Preview renderer, uniforms, persistent-GPU field bindings
   atmosphere.rs   — Sky tables: sunlight, multiple scattering and skylight for the preview shader
+  rivers.rs       — Drainage network of the whole planet: carves valleys, draws the river map
   weather.rs      — Revisioned front/back cloud mass and geometry cubemaps
   cloud_synthesis.rs — Weather-system catalogue (cyclones, ridges, tropical cyclones) for cloud synthesis
   export.rs       — Tiled EXR export, including six-channel cloud reconstruction output
@@ -77,7 +78,7 @@ Cloud synthesis (`cloud_synthesis` strength, Clouds > Structure) rebuilds each c
 ### User Parameters
 
 **Physics:** star distance (AU), mass (M_Earth), metallicity, axial tilt, rotation period, seed
-**Visual overrides:** continental scale, water loss
+**Visual overrides:** continental scale, water loss, river valleys
 **Surface history (AUTO = physics):** pressure, plate activity, crater age, maria, volcanoes, dust; dichotomy slider
 
 ## Workflow

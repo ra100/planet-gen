@@ -62,6 +62,7 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 - **Plate motion history** — the Geologic time slider runs plates about Euler poles for up to billions of years: continents drift, collide into supercontinents and rift apart again, leaving sutures, volcanic arcs, and eroded mountain belts
 - **Plates view** — plate tint, boundary types, and per-plate velocity arrows, mirroring the terrain shader's plate assignment
 - **Continent controls** — number of continents (1-10), size variety (equal sizes to supercontinent plus islands), and continental scale
+- **Rivers** — a drainage network across the whole planet cuts branching valleys (stream power law with isostatic rebound); large rivers show with green banks in the preview and the exported albedo
 - **Progressive erosion** — GPU hydraulic erosion with moisture-weighted intensity
 
 **Climate and surface**
@@ -115,6 +116,15 @@ The app ships with curated presets (Planet tab → PRESETS). Each preset is a fu
 
 MERCURY, URANUS, WARM JUPITER, HOT JUPITER, GANYMEDE, and CALLISTO come as presets too.
 
+### Rivers
+
+On worlds with liquid water and rain, every river finds its way to the sea and cuts a valley. The Terrain tab's River valleys slider sets how deep. Part of the exported EARTH albedo:
+
+<p align="center">
+  <img src="docs/images/rivers.png" width="640" alt="Part of the exported EARTH albedo: branching rivers with green banks cross dry land on their way to the sea">
+  <img src="docs/images/rivers-panel.png" width="250" alt="Terrain tab with the River valleys slider">
+</p>
+
 ### Plate history
 
 The Terrain tab's Geologic time slider replays plate motion before the present day. The PLATES view shows plate tint, plate boundaries, and each plate's velocity. Earth preset after 1,500 Myr of plate motion:
@@ -131,7 +141,7 @@ The app opens with a tabbed control rail on the left, the 3D preview in the midd
 
 **Terrain:**
 - **Continents** — Continent scale, number of continents (1-10), size variety (0 = equal sizes, 1 = supercontinent + islands)
-- **Water & erosion** — Water loss (0 = ocean world, 1 = no surface water), erosion iterations, hydraulic erosion toggle
+- **Water & erosion** — Water loss (0 = ocean world, 1 = no surface water), river valleys (depth, 0 = none), erosion iterations, hydraulic erosion toggle
 - **Tectonic detail** — plate count (0 = auto from mass), Geologic time (Myr of plate motion), mountain height, range width, shape warp, detail, optional surface age override
 
 **Climate:**
@@ -244,6 +254,7 @@ src/
   share.rs              -- Links that open a planet in the browser version
   plates.rs             -- CPU plate generation (Fibonacci sphere, Voronoi, clustering)
   tectonic_history.rs   -- Plate motion history (Euler poles, collisions, rifting)
+  rivers.rs             -- Planet-wide drainage, valley carving, and river map
   terrain_compute.rs    -- GPU terrain, wind field, and erosion pipelines
   terrain_ao.rs         -- Smooth hill-scale ambient occlusion
   weather.rs            -- Revisioned cloud mass and geometry cubemaps

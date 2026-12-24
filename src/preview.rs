@@ -2,6 +2,7 @@ use crate::atmosphere::{Atmosphere, Table, Tables};
 use crate::cloud_synthesis::CloudSynthesisGpu;
 use crate::gpu::GpuContext;
 use crate::plates::PlateGpu;
+use crate::rivers::RiverMap;
 use crate::terrain_compute::TectonicTerrain;
 use bytemuck::{Pod, Zeroable};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
@@ -277,6 +278,34 @@ fn upload_air_table(gpu: &GpuContext, table: &Table) -> wgpu::TextureView {
         .create_view(&Default::default())
 }
 
+/// Cube map with two bytes per texel, face after face.
+fn river_cubemap(gpu: &GpuContext, resolution: u32, texels: &[u8]) -> wgpu::TextureView {
+    gpu.device
+        .create_texture_with_data(
+            &gpu.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("river map"),
+                size: wgpu::Extent3d {
+                    width: resolution,
+                    height: resolution,
+                    depth_or_array_layers: 6,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rg8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            texels,
+        )
+        .create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::Cube),
+            ..Default::default()
+        })
+}
+
 pub struct PreviewRenderer {
     shader_source: String,
     pipeline_layout: wgpu::PipelineLayout,
@@ -288,6 +317,7 @@ pub struct PreviewRenderer {
     plate_buffer: wgpu::Buffer,
     synthesis_buffer: wgpu::Buffer,
     air_tables: RefCell<Option<AirTables>>,
+    river_view: wgpu::TextureView,
     target: wgpu::Texture,
     target_view: wgpu::TextureView,
     pub size: u32,
@@ -437,6 +467,17 @@ impl PreviewRenderer {
                         air_table_entry(8),
                         air_table_entry(9),
                         air_table_entry(10),
+                        // River map
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 11,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::Cube,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
                     ],
                 });
 
@@ -479,6 +520,7 @@ impl PreviewRenderer {
             plate_buffer,
             synthesis_buffer,
             air_tables: Default::default(),
+            river_view: river_cubemap(gpu, 1, &[0; 12]),
             target,
             target_view,
             size: DEFAULT_PREVIEW_SIZE,
@@ -602,6 +644,18 @@ impl PreviewRenderer {
         warp_strength: f32,
     ) {
         self.plate_buffer = Self::create_plate_buffer(gpu, plates, seed, warp_strength);
+    }
+
+    /// Rivers that colour the land; `None` for a planet without any.
+    pub fn upload_rivers(&mut self, gpu: &GpuContext, rivers: Option<&RiverMap>) {
+        self.river_view = match rivers {
+            Some(map) => {
+                let texels = map.faces.concat();
+                let resolution = RiverMap::RESOLUTION as u32;
+                river_cubemap(gpu, resolution, bytemuck::cast_slice(&texels))
+            }
+            None => river_cubemap(gpu, 1, &[0; 12]),
+        };
     }
 
     /// Weather systems and strength for cloud synthesis; see `cloud_synthesis`.
@@ -797,6 +851,10 @@ impl PreviewRenderer {
                 wgpu::BindGroupEntry {
                     binding: 10,
                     resource: wgpu::BindingResource::TextureView(&air_tables.skylight),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(&self.river_view),
                 },
             ],
         });

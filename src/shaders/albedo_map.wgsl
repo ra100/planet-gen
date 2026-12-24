@@ -45,6 +45,27 @@ struct AlbedoParams {
 @group(0) @binding(0) var<storage, read> heightmap: array<f32>;
 @group(0) @binding(1) var<storage, read_write> albedo: array<vec4<f32>>;
 @group(0) @binding(2) var<uniform> params: AlbedoParams;
+// The river map's six faces, one after the other, packed as 2x8unorm in the
+// low half of each word; a single word on planets without rivers.
+@group(0) @binding(3) var<storage, read> river_map: array<u32>;
+
+fn river_texel(cell: vec2<i32>, size: i32) -> vec2<f32> {
+    let at = clamp(cell, vec2<i32>(0), vec2<i32>(size - 1));
+    return unpack4x8unorm(river_map[(i32(params.face) * size + at.y) * size + at.x]).xy;
+}
+
+// Banks and open water, filtered like the preview's cube map.
+fn sample_river(uv: vec2<f32>) -> vec2<f32> {
+    let size = i32(round(sqrt(f32(arrayLength(&river_map) / 6u))));
+    if (size == 0) { return vec2<f32>(0.0); }
+    let place = uv * f32(size) - 0.5;
+    let base = vec2<i32>(floor(place));
+    let f = fract(place);
+    return mix(
+        mix(river_texel(base, size), river_texel(base + vec2<i32>(1, 0), size), f.x),
+        mix(river_texel(base + vec2<i32>(0, 1), size), river_texel(base + vec2<i32>(1, 1), size), f.x),
+        f.y);
+}
 
 // ---- Temperature (matches preview shader) ----
 fn compute_temperature(sphere_pos: vec3<f32>, height: f32) -> f32 {
@@ -189,7 +210,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let land_height = clamp((height - params.ocean_level) / max(1.0 - params.ocean_level, 0.01), 0.0, 1.0);
         let relief = albedo_relief(id.x, id.y, height, uv);
         surface_color = surface_land_albedo(sphere_pos, params.seed, mean_temp,
-            moisture, temp, land_height, relief.x, relief.y, params.ocean_fraction);
+            moisture, temp, land_height, relief.x, relief.y, params.ocean_fraction, sample_river(uv));
         surface_color = surface_sand_seas(surface_color, sphere_pos, params.seed, land_height,
             relief.x, params.ocean_fraction, params.rocky_dust);
         let snow = material_ramp(0.34, 0.82, land_height) * material_ramp(2.0, -14.0, temp)

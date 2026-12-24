@@ -68,6 +68,10 @@ pub struct PlanetFile {
     pub continent_size_variety: f32,
     /// Simulated plate history in Myr; files without it load as 0.
     pub geologic_time_myr: f32,
+    /// Depth of the valleys that rivers carve (0 = none). Planets saved before
+    /// rivers existed load without them, so they keep their terrain.
+    #[serde(default)]
+    pub river_valleys: f32,
     // Atmosphere and surface history overrides (None = physics model);
     // files without them load as the physics model.
     /// Surface pressure in bar.
@@ -171,6 +175,7 @@ impl Default for PlanetFile {
             num_continents: 4,
             continent_size_variety: 0.35,
             geologic_time_myr: 0.0,
+            river_valleys: 1.0,
             pressure_override: None,
             tectonics_override: None,
             crater_age_override: None,
@@ -207,6 +212,12 @@ impl Default for PlanetFile {
             planet_name: format!("planet_{}", params.seed),
         }
     }
+}
+
+/// What a planet file with no settings loads as. Not quite the factory planet:
+/// settings added later stay off in files that predate them.
+pub fn empty() -> Result<PlanetFile, String> {
+    serde_json::from_str("{}").map_err(|e| e.to_string())
 }
 
 fn finite(name: &str, value: f32) -> Result<(), String> {
@@ -265,6 +276,7 @@ pub fn checked_load(json: &str) -> Result<PlanetFile, String> {
     }
     finite("continent_size_variety", file.continent_size_variety)?;
     finite("geologic_time_myr", file.geologic_time_myr)?;
+    finite("river_valleys", file.river_valleys)?;
     for (name, value) in [
         ("pressure_override", file.pressure_override),
         ("tectonics_override", file.tectonics_override),
@@ -512,6 +524,7 @@ mod tests {
         assert_eq!(file.zoom, 1.0);
         assert_eq!(file.pan, [0.0, 0.0]);
         assert_eq!(file.geologic_time_myr, 0.0);
+        assert_eq!(file.river_valleys, 0.0, "saved planets keep their terrain");
         // Files from before the rocky-surface model keep the physics model.
         assert_eq!(file.pressure_override, None);
         assert_eq!(file.crater_age_override, None);

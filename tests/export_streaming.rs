@@ -171,6 +171,7 @@ fn eight_k_all_layers_with_erosion() {
         output_dir: "target/8k-erosion-validation".into(),
         planet_name: format!("seed42-{}", std::process::id()),
         erosion_iterations: 25,
+        river_valleys: 0.0,
         layers: ExportLayers::default(),
         weather: WeatherSnapshot::default(),
         night_lights: 1.0,
@@ -300,6 +301,7 @@ fn streamed_layers_release_previous_face_buffers() {
         output_dir: root.clone(),
         planet_name: "streaming".into(),
         erosion_iterations: 0,
+        river_valleys: 0.0,
         layers: ExportLayers {
             cloud_reconstruction: true,
             cloud_drivers: true,
@@ -397,6 +399,7 @@ fn invalid_tile_sizes_are_export_errors() {
             output_dir: std::env::temp_dir(),
             planet_name: "invalid-tile".into(),
             erosion_iterations: 0,
+            river_valleys: 0.0,
             layers: ExportLayers::default(),
             weather: WeatherSnapshot {
                 seed: params.seed,
