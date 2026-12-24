@@ -97,7 +97,7 @@ The app ships with curated presets (Planet tab → PRESETS). Each preset is a fu
 | **MARS** — 1.52 AU, 0.11 M⊕, dry & cold | Terrestrial · StagnantLid · ThinCO₂ · 6 mbar | <img src="docs/images/mars.png" width="360"> |
 | **MOON** — 0.012 M⊕, airless | Terrestrial · StagnantLid · craters and maria | <img src="docs/images/moon.png" width="360"> |
 | **OCEAN** — no water loss, few landmasses | Terrestrial · mostly ocean | <img src="docs/images/ocean.png" width="360"> |
-| **SNOWBALL** — 2.7 AU, tilted-cold axis | IcyRocky · StagnantLid | <img src="docs/images/snowball.png" width="360"> |
+| **SNOWBALL** — 2.7 AU, frozen over with a blue ice belt | IcyRocky · PlateTectonics | <img src="docs/images/snowball.png" width="360"> |
 | **HOTHOUSE** — 0.72 AU, 1.6 M⊕, overcast | Terrestrial · thick, cloudy air | <img src="docs/images/hothouse.png" width="360"> |
 | **VOLCANIC** — 26 plates, lava emission | Terrestrial · volcanic glow at plate boundaries | <img src="docs/images/volcanic.png" width="360"> |
 | **RINGED** — 1.05 AU, 1.6 M⊕ with ring system | Terrestrial · Saturn-like rings | <img src="docs/images/ringed.png" width="360"> |

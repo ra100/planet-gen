@@ -65,6 +65,14 @@ fn ice_ramp(a: f32, b: f32, x: f32) -> f32 {
     return t * t * (3.0 - 2.0 * t);
 }
 
+// Global glaciation [0, 1]: with the equator far below freezing (its annual
+// mean is base_temp + 15) nothing melts, so even sparse snowfall builds up
+// and buries the highlands too. Zero for every climate with an open ocean,
+// and for nearly dry worlds, whose water ends up in polar caps like Mars's.
+fn climate_glaciation(base_temp_c: f32, ocean_fraction: f32) -> f32 {
+    return ice_ramp(-17.0, -21.0, base_temp_c) * ice_ramp(0.10, 0.20, ocean_fraction);
+}
+
 struct IceSurface {
     coverage: f32,
     height: f32,
@@ -101,13 +109,21 @@ fn climate_ice_surface(
     let moisture = climate_regional_moisture(p, latitude, 30.0, 60.0, seed,
         clamp(ocean_fraction, 0.0, 1.0));
     let water = ice_ramp(0.01, 0.18, ocean_fraction);
+    let glaciation = climate_glaciation(base_temp, ocean_fraction);
+    // The tropics of a frozen planet lose more to sublimation than they get as
+    // snow, which bares blue ice there.
+    var bare = 0.0;
+    if (glaciation > 0.0) {
+        let edge = snoise(p * 2.5) + 0.5 * snoise(p * 7.0) + 0.25 * snoise(p * 19.0);
+        bare = glaciation * ice_ramp(0.50, 0.12, abs(latitude) + 0.22 * edge);
+    }
     var ice: IceSurface;
     if (bed < sea) {
         ice.coverage = ice_ramp(-1.8, -5.0, current) * water;
         let thickness_m = clamp(0.3 + 0.12 * max(-1.8 - current, 0.0), 0.0, 4.0);
         // Hydrostatic freeboard is about a tenth of total sea-ice thickness.
         ice.height = sea + ice.coverage * thickness_m * 0.1 / 5000.0;
-        ice.snow = ice_ramp(-3.0, -14.0, current);
+        ice.snow = ice_ramp(-3.0, -14.0, current) * (1.0 - 0.75 * bare);
         ice.roughness = mix(0.28, 0.68, ice.snow);
         return ice;
     }
@@ -120,11 +136,15 @@ fn climate_ice_surface(
         * ice_ramp(2.0, -18.0, annual) * stable;
     let envelope = sea + depth_km / 5.0;
     let burial = ice_ramp(-0.015, 0.035, envelope - bed);
-    ice.coverage = stable * burial;
+    // Peaks far above the ice stay partly bare: wind strips their snow.
+    let peaks = ice_ramp(0.3, 0.8, bed - envelope);
+    ice.coverage = max(stable * burial,
+        glaciation * ice_ramp(2.0, -8.0, annual) * (1.0 - 0.6 * peaks));
     // Never lower bedrock; high peaks emerge as nunataks. The envelope fills
     // valleys instead of adding the same thickness to every rocky ridge.
     ice.height = max(bed, envelope);
-    ice.snow = ice_ramp(1.0, -8.0, current - 6.5 * max(ice.height - sea, 0.0) * 5.0);
+    ice.snow = ice_ramp(1.0, -8.0, current - 6.5 * max(ice.height - sea, 0.0) * 5.0)
+        * (1.0 - 0.45 * bare);
     ice.roughness = mix(0.32, 0.78, ice.snow);
     return ice;
 }
