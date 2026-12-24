@@ -56,6 +56,7 @@ fn preset_base(file: &mut PlanetFile) {
     file.num_continents = 4;
     file.continent_size_variety = 0.35;
     file.geologic_time_myr = 0.0;
+    file.river_valleys = 1.0;
     file.pressure_override = None;
     file.tectonics_override = None;
     file.crater_age_override = None;
@@ -334,6 +335,14 @@ mod tests {
     #[test]
     fn earth_preset_is_the_factory_planet() {
         assert_eq!(preset_file("EARTH"), PlanetFile::default());
+    }
+
+    #[test]
+    fn a_preset_replaces_the_terrain_of_an_older_planet() {
+        let mut file = crate::planet_file::empty().expect("an empty file loads");
+        file.num_continents = 9;
+        apply(&mut file, "EARTH");
+        assert_eq!(file, PlanetFile::default());
     }
 
     #[test]
