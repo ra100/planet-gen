@@ -4573,6 +4573,60 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     #[test]
+    fn a_close_star_melts_the_day_side_and_the_night_side_keeps_glowing_cracks() {
+        let gpu = GpuContext::new().expect("GPU init failed");
+        let renderer = PreviewRenderer::new(&gpu);
+        let terrain = TectonicTerrain {
+            faces: std::array::from_fn(|_| vec![0.1; 256]),
+            resolution: 16,
+        };
+        let terrain_view = renderer.upload_terrain(&gpu, &terrain);
+        // Mean colour of the left (night) and right (day) half of the disk.
+        let halves = |insolation: f32| {
+            let settings = PreviewUniforms {
+                show_clouds: 0.0,
+                ocean_level: -1.0,
+                atmosphere_density: 0.0,
+                light_dir: [1.0, 0.0, 0.0],
+                rocky: RockyUniforms {
+                    regolith: 1.0,
+                    airless: 1.0,
+                    insolation,
+                    ..Default::default()
+                },
+                ..uniforms()
+            };
+            let image = renderer.render(&gpu, &settings, &terrain_view, None, None, 128);
+            [40..60, 72..100].map(|columns: std::ops::Range<usize>| {
+                let mut sum = [0.0f32; 3];
+                for y in 50..78 {
+                    for x in columns.clone() {
+                        for (channel, total) in sum.iter_mut().enumerate() {
+                            *total += f32::from(image[(y * 128 + x) * 4 + channel]);
+                        }
+                    }
+                }
+                sum.map(|total| total / (28 * columns.len()) as f32)
+            })
+        };
+        let [cold_night, cold_day] = halves(7.0);
+        let [hot_night, hot_day] = halves(3500.0);
+        assert!(
+            hot_day[0] > 1.8 * hot_day[2],
+            "magma glows orange: {hot_day:?}"
+        );
+        assert!(
+            cold_day[0] < 1.4 * cold_day[2],
+            "Mercury stays grey: {cold_day:?}"
+        );
+        assert!(
+            hot_night[0] > cold_night[0] + 1.0,
+            "{hot_night:?} {cold_night:?}"
+        );
+        assert!(hot_night[0] < 0.5 * hot_day[0], "{hot_night:?} {hot_day:?}");
+    }
+
+    #[test]
     fn haze_hides_the_ground_and_reaches_past_the_limb() {
         let gpu = GpuContext::new().expect("GPU init failed");
         let renderer = PreviewRenderer::new(&gpu);
