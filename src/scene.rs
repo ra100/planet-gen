@@ -2,7 +2,7 @@
 //! both go through these functions, so a capture renders a planet file the
 //! way the app does.
 
-use crate::planet::{DerivedProperties, PlanetParams, SurfaceOverrides};
+use crate::planet::{AtmosphereType, DerivedProperties, PlanetParams, SurfaceOverrides};
 use crate::planet_file::PlanetFile;
 use crate::plates::PlateGenParams;
 use crate::preview::{GiantUniforms, PreviewUniforms, RockyUniforms};
@@ -177,6 +177,16 @@ fn hazy_sky_density(density: f32, haze: f32) -> f32 {
     density + (density.min(HAZE_TOP_BAR) - density) * haze.clamp(0.0, 1.0)
 }
 
+/// Ozone needs the oxygen of photosynthesis: a nitrogen sky over liquid water,
+/// without the organic haze that forms only where oxygen is absent.
+fn ozone_column(file: &PlanetFile, derived: &DerivedProperties) -> f32 {
+    if derived.atmosphere_type != AtmosphereType::Nitrogen {
+        return 0.0;
+    }
+    let oxygen = (derived.surface_pressure_bar / 0.2).min(1.0) * derived.liquid_water;
+    oxygen * (1.0 - derived.envelope) * (1.0 - 4.0 * file.haze).max(0.0)
+}
+
 /// Weather inputs for the current settings; `ocean_level` is the sea level
 /// the weather's terrain was generated against.
 pub fn weather_snapshot(
@@ -278,7 +288,7 @@ pub fn preview_uniforms(
         giant: GiantUniforms::from_derived(derived, file.rotation_period_h, file.storm_intensity),
         haze: if file.show_atmosphere { file.haze } else { 0.0 },
         haze_tint: file.haze_tint,
-        _pad6: 0.0,
+        ozone: ozone_column(file, derived),
         lava_glow: file.lava_glow,
         ring_inner: file.ring_inner,
         ring_outer: file.ring_outer,

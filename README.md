@@ -67,7 +67,7 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 **Climate and surface**
 - **Hadley cell climate** — latitude-driven temperature, pressure-gradient wind with Coriolis and terrain deflection, rain shadows, continentality
 - **Whittaker biome system** — temperature × moisture lookup with altitude zonation (forest, alpine, rock, snow) and polar ice
-- **Atmosphere** — Mie scattering haze and star color temperature tinting from blue O-stars to red M-dwarfs
+- **Atmosphere** — physically based sky with multiple scattering, skylight on ground and clouds, ozone-blue twilight on living worlds, and star colors from blue O-stars to red M-dwarfs
 - **Night lights** — procedural city lights with cloud occlusion and scattered glow
 - **Lava glow, ocean sun glint, rings** — volcanic emission along plate boundaries, PBR specular on water, Saturn-like rings in the equatorial plane with gaps and shadows
 - **Rocky and icy worlds** — craters, basins, maria, volcanoes, dust, and frost on airless and thin-air planets; lineae, grooves, and dark lag on ice crusts

@@ -1,3 +1,4 @@
+use crate::atmosphere::{Atmosphere, Table, Tables};
 use crate::cloud_synthesis::CloudSynthesisGpu;
 use crate::gpu::GpuContext;
 use crate::plates::PlateGpu;
@@ -61,7 +62,8 @@ pub struct PreviewUniforms {
     pub haze: f32,
     /// Haze colour: 0 sulphuric acid (cream), 1 organic smog (orange).
     pub haze_tint: f32,
-    pub _pad6: f32,
+    /// Ozone column relative to Earth's: only air with free oxygen has one.
+    pub ozone: f32,
 }
 
 /// Giant-planet cloud deck (giant.wgsl) for the preview and texture
@@ -212,6 +214,69 @@ fn plate_motion_bytes(plates: &[PlateGpu], seed: u32, warp_strength: f32) -> Vec
     bytes
 }
 
+/// The scattering tables on the GPU and the air they describe.
+struct AirTables {
+    atmosphere: Atmosphere,
+    transmittance: wgpu::TextureView,
+    multiple_scattering: wgpu::TextureView,
+    skylight: wgpu::TextureView,
+}
+
+impl AirTables {
+    fn new(gpu: &GpuContext, atmosphere: Atmosphere) -> Self {
+        let tables = Tables::new(&atmosphere);
+        Self {
+            atmosphere,
+            transmittance: upload_air_table(gpu, &tables.transmittance),
+            multiple_scattering: upload_air_table(gpu, &tables.multiple_scattering),
+            skylight: upload_air_table(gpu, &tables.skylight),
+        }
+    }
+}
+
+fn air_table_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn upload_air_table(gpu: &GpuContext, table: &Table) -> wgpu::TextureView {
+    let texels: Vec<[u16; 4]> = table
+        .texels
+        .iter()
+        .map(|texel| texel.map(|v| half::f16::from_f32(v).to_bits()))
+        .collect();
+    let [width, height] = table.size;
+    gpu.device
+        .create_texture_with_data(
+            &gpu.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("air table"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytemuck::cast_slice(&texels),
+        )
+        .create_view(&Default::default())
+}
+
 pub struct PreviewRenderer {
     shader_source: String,
     pipeline_layout: wgpu::PipelineLayout,
@@ -222,6 +287,7 @@ pub struct PreviewRenderer {
     sampler: wgpu::Sampler,
     plate_buffer: wgpu::Buffer,
     synthesis_buffer: wgpu::Buffer,
+    air_tables: RefCell<Option<AirTables>>,
     target: wgpu::Texture,
     target_view: wgpu::TextureView,
     pub size: u32,
@@ -368,6 +434,9 @@ impl PreviewRenderer {
                             },
                             count: None,
                         },
+                        air_table_entry(8),
+                        air_table_entry(9),
+                        air_table_entry(10),
                     ],
                 });
 
@@ -409,6 +478,7 @@ impl PreviewRenderer {
             sampler,
             plate_buffer,
             synthesis_buffer,
+            air_tables: Default::default(),
             target,
             target_view,
             size: DEFAULT_PREVIEW_SIZE,
@@ -674,6 +744,12 @@ impl PreviewRenderer {
                 });
             (&dummy_weather_mass_view, &dummy_weather_geometry_view)
         };
+        let atmosphere = Atmosphere::from_uniforms(uniforms);
+        let mut air_tables = self.air_tables.borrow_mut();
+        let air_tables = match &mut *air_tables {
+            Some(tables) if tables.atmosphere == atmosphere => tables,
+            outdated => outdated.insert(AirTables::new(gpu, atmosphere)),
+        };
         let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("preview bind group"),
             layout: &self.bind_group_layout,
@@ -709,6 +785,18 @@ impl PreviewRenderer {
                 wgpu::BindGroupEntry {
                     binding: 7,
                     resource: self.synthesis_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(&air_tables.transmittance),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(&air_tables.multiple_scattering),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(&air_tables.skylight),
                 },
             ],
         });
@@ -1114,7 +1202,7 @@ mod tests {
             giant: GiantUniforms::default(),
             haze: 0.0,
             haze_tint: 0.0,
-            _pad6: 0.0,
+            ozone: 0.0,
         }
     }
 
@@ -4392,6 +4480,38 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
             render_mask(0.8),
             "highland cap mask must be deterministic"
         );
+    }
+
+    /// Past the terminator only the sky lights the ground, and ozone leaves
+    /// that light blue.
+    #[test]
+    fn twilight_reaches_past_the_terminator() {
+        let gpu = GpuContext::new().unwrap();
+        let renderer = PreviewRenderer::new(&gpu);
+        let terrain = TectonicTerrain {
+            faces: std::array::from_fn(|_| vec![0.1; 32 * 32]),
+            resolution: 32,
+        };
+        let terrain_view = renderer.upload_terrain(&gpu, &terrain);
+        let size = 200usize;
+        let pixel = |density: f32| {
+            let settings = PreviewUniforms {
+                light_dir: [1.0, 0.0, 0.0],
+                atmosphere_density: density,
+                atmosphere_height: 0.015,
+                show_atmosphere_layer: 1.0,
+                ozone: 1.0,
+                ..uniforms()
+            };
+            let pixels = renderer.render(&gpu, &settings, &terrain_view, None, None, size as u32);
+            // Four degrees into the night: sin 4 degrees left of the centre.
+            let x = (size as f32 * (0.5 - 0.5 * 0.85 * 0.07)) as usize;
+            let index = (size / 2 * size + x) * 4;
+            [pixels[index], pixels[index + 1], pixels[index + 2]]
+        };
+        let (bare, aired) = (pixel(0.0), pixel(1.0));
+        assert!(aired[2] > bare[2] + 3, "{bare:?} {aired:?}");
+        assert!(aired[2] > aired[0], "{aired:?}");
     }
 
     #[test]

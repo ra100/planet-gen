@@ -188,7 +188,7 @@ fn main() {
                 giant: Default::default(),
                 haze: 0.0,
                 haze_tint: 0.0,
-                _pad6: 0.0,
+                ozone: 0.0,
             };
 
             let pixels = renderer.render(&gpu, &uniforms, &cubemap_view, None, None, render_size);

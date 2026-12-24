@@ -70,7 +70,7 @@ struct Uniforms {
     giant_equator: f32,
     haze: f32,             // global haze opacity, 1 = hides the ground
     haze_tint: f32,        // 0 = sulphuric acid, 1 = organic smog
-    _pad6: f32,
+    ozone: f32,            // ozone column relative to Earth's
 }
 
 const CLOUD_RAY_SAMPLES: u32 = 8u;
@@ -88,6 +88,12 @@ const VIEW: u32 = 0u;
 @group(0) @binding(5) var weather_geometry_tex: texture_cube<f32>;
 // Synoptic systems and strength for cloud_synthesis.wgsl (zeroed: solver field).
 @group(0) @binding(7) var<uniform> cloud_synthesis: CloudSynthesisData;
+
+// Light-scattering tables for the current air (atmosphere.rs), texel centres
+// from 0 to 1: sunlight, multiply scattered light, skylight on the ground.
+@group(0) @binding(8) var air_transmittance_tex: texture_2d<f32>;
+@group(0) @binding(9) var air_multiple_scattering_tex: texture_2d<f32>;
+@group(0) @binding(10) var air_skylight_tex: texture_2d<f32>;
 
 // Plate motion for the Plates debug view (view 6). Mirrors plates.wgsl, the
 // terrain shader, so the overlay lines up with the generated terrain: same
@@ -468,6 +474,16 @@ struct ScatterResult {
 
 // Shared incident illumination/exposure for surface and participating media.
 const SUN_IRRADIANCE: f32 = 3.14159;
+// Dense clouds are drawn about 2.7 times as bright as a white surface under
+// SUN_IRRADIANCE, so the tonemapped view keeps them white. Ground and air
+// follow part of the way on worlds with air; otherwise the air is too faint
+// for its clouds, which then look yellow through it instead of blue.
+const CLOUD_IRRADIANCE: f32 = 2.31;
+const AIR_EXPOSURE: f32 = 1.5;
+
+fn sun_irradiance() -> f32 {
+    return SUN_IRRADIANCE * mix(1.0, AIR_EXPOSURE, select(0.0, clamp(uniforms.atmosphere_density, 0.0, 1.0), has_visible_air()));
+}
 
 // Henyey-Greenstein phase function for Mie scattering.
 // g > 0: strong forward scattering (bright glow around sun).
@@ -489,19 +505,22 @@ fn atmosphere_extinction(pos: vec3<f32>) -> vec3<f32> {
     var extinction = (vec3<f32>(0.005802, 0.013558, 0.033100) * molecular
         + vec3<f32>(0.004440) * aerosol)
         * max(uniforms.atmosphere_density, 0.0) * max(uniforms.planet_radius_km, 1.0);
+    // Ozone absorbs orange light 25 km up and keeps twilight blue.
+    let ozone_layer = max(1.0 - abs(altitude / scale_h - 3.125) / 1.875, 0.0);
+    extinction += vec3<f32>(0.002620, 0.001881, 0.000230) * uniforms.ozone * ozone_layer * 8.0 / scale_h;
     if (uniforms.rocky_dust > 0.0) {
         extinction += dust_extinction(altitude) * (vec3<f32>(1.0) - DUST_ALBEDO * DUST_FORWARD);
     }
     return extinction;
 }
 
-// Suspended dust (Mars): vertical optical depth ~0.4 in a typical season,
+// Suspended dust (Mars): vertical optical depth 0.25 in a clear season,
 // mixed through the gas scale height; grains scatter red and absorb blue
 // (single-scattering albedo after Wolff et al. 2009) with a forward-peaked
 // phase function, g ~0.65. Delta-M scaling (f = g²) folds the forward peak
 // into the direct beam, so the ground stays lit through the haze as on
 // Mars. Per planet-radius path length.
-const DUST_OPTICAL_DEPTH: f32 = 0.4;
+const DUST_OPTICAL_DEPTH: f32 = 0.25;
 const DUST_ALBEDO: vec3<f32> = vec3<f32>(0.97, 0.90, 0.68);
 const DUST_FORWARD: f32 = 0.4225;
 const DUST_ASYMMETRY: f32 = 0.395;
@@ -511,33 +530,48 @@ fn dust_extinction(altitude: f32) -> f32 {
     return uniforms.rocky_dust * DUST_OPTICAL_DEPTH / scale_h * exp(-altitude / scale_h);
 }
 
+fn has_visible_air() -> bool {
+    return uniforms.atmosphere_density > 0.001 && uniforms.show_atmosphere_layer >= 0.5
+        && uniforms.atmosphere_height > 0.0;
+}
+
+fn sample_air_table(table: texture_2d<f32>, place: vec2<f32>) -> vec3<f32> {
+    let size = vec2<f32>(textureDimensions(table));
+    let uv = (clamp(place, vec2<f32>(0.0), vec2<f32>(1.0)) * (size - 1.0) + 0.5) / size;
+    return textureSampleLevel(table, height_sampler, uv, 0.0).rgb;
+}
+
+// Half the sun's apparent size, in radians.
+const SUN_RADIUS: f32 = 0.0047;
+
 fn atmosphere_sun_transmittance(pos: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
-    if (ray_sphere_positive_intersection(pos, sun, 1.0) >= 0.0) {
-        return vec3<f32>(0.0);
+    if (!has_visible_air()) {
+        return vec3<f32>(select(1.0, 0.0, ray_sphere_positive_intersection(pos, sun, 1.0) >= 0.0));
     }
-    if (uniforms.atmosphere_density <= 0.0 || uniforms.show_atmosphere_layer < 0.5) {
-        return vec3<f32>(1.0);
-    }
-    let radius = 1.0 + uniforms.atmosphere_height;
-    let b = dot(pos, sun);
-    let exit_distance = max(-b + sqrt(max(b * b + radius * radius - dot(pos, pos), 0.0)), 0.0);
-    var optical_depth = vec3<f32>(0.0);
-    // Quadratic spacing resolves dense air near the sample, including curved
-    // twilight paths. No secant clamp or horizon brightness floor.
-    for (var i = 0u; i < 6u; i++) {
-        let a = f32(i) / 6.0;
-        let bstep = f32(i + 1u) / 6.0;
-        let start = exit_distance * a * a;
-        let end = exit_distance * bstep * bstep;
-        optical_depth += atmosphere_extinction(pos + sun * ((start + end) * 0.5)) * (end - start);
-    }
-    return exp(-optical_depth);
+    let radius = max(length(pos), 1.0);
+    let top = 1.0 + uniforms.atmosphere_height;
+    let altitude = min(radius - 1.0, uniforms.atmosphere_height);
+    let mu = dot(pos, sun) / radius;
+    let horizon = sqrt(altitude * (2.0 + altitude));
+    let tangent = sqrt(uniforms.atmosphere_height * (2.0 + uniforms.atmosphere_height));
+    // Part of the sun's disk above the horizon.
+    let disk = clamp((mu + horizon / radius) / (2.0 * SUN_RADIUS) + 0.5, 0.0, 1.0);
+    let shell = max(top * top - radius * radius * (1.0 - mu * mu), 0.0);
+    let nearest = uniforms.atmosphere_height - altitude;
+    let distance = max(sqrt(shell) - radius * mu, 0.0);
+    let across = (distance - nearest) / max(horizon + tangent - nearest, 1.0e-6);
+    return disk * sample_air_table(air_transmittance_tex, vec2<f32>(across, horizon / tangent));
+}
+
+// Irradiance of the whole sky on level ground, relative to the sunlight above
+// the air.
+fn atmosphere_skylight(sun_elevation_sine: f32) -> vec3<f32> {
+    return sample_air_table(air_skylight_tex, vec2<f32>((sun_elevation_sine + 0.25) / 1.25, 0.0));
 }
 
 fn atmosphere_segment(pos: vec3<f32>, distance: f32, sun: vec3<f32>) -> ScatterResult {
     var result = ScatterResult(vec3<f32>(0.0), vec3<f32>(1.0));
-    if (uniforms.atmosphere_density <= 0.0 || uniforms.show_atmosphere_layer < 0.5
-        || uniforms.atmosphere_height <= 0.0 || length(pos) < 1.0
+    if (!has_visible_air() || length(pos) < 1.0
         || length(pos) > 1.0 + uniforms.atmosphere_height) { return result; }
     let altitude = max(length(pos) - 1.0, 0.0);
     let scale_h = atmosphere_scale_height();
@@ -548,27 +582,37 @@ fn atmosphere_segment(pos: vec3<f32>, distance: f32, sun: vec3<f32>) -> ScatterR
     let cos_theta = -sun.z;
     var scattering = beta_r * (0.0596831 * (1.0 + cos_theta * cos_theta))
         + beta_m * henyey_greenstein(cos_theta, 0.76);
+    var total_scattering = beta_r + beta_m;
     if (uniforms.rocky_dust > 0.0) {
-        scattering += DUST_ALBEDO * (1.0 - DUST_FORWARD) * dust_extinction(altitude)
-            * henyey_greenstein(cos_theta, DUST_ASYMMETRY);
+        let dust = DUST_ALBEDO * (1.0 - DUST_FORWARD) * dust_extinction(altitude);
+        scattering += dust * henyey_greenstein(cos_theta, DUST_ASYMMETRY);
+        total_scattering += dust;
     }
-    let source = scattering
-        * atmosphere_sun_transmittance(pos, sun) * star_color(uniforms.star_color_temp) * SUN_IRRADIANCE;
+    // Light that was scattered or reflected before arrives from everywhere.
+    let ambient = sample_air_table(air_multiple_scattering_tex, vec2<f32>(
+        0.5 * dot(normalize(pos), sun) + 0.5, sqrt(altitude / uniforms.atmosphere_height)));
+    let source = (scattering * atmosphere_sun_transmittance(pos, sun) + total_scattering * ambient) * star_color(uniforms.star_color_temp) * sun_irradiance();
     result.transmittance = exp(-extinction * abs(distance));
     result.in_scatter = source / max(extinction, vec3<f32>(1.0e-8)) * (vec3<f32>(1.0) - result.transmittance);
     return result;
 }
 
+// Where step edge `t` of a ray lies between its ends, crowded toward the
+// densest air: the far end on the disk, the near end behind the limb's clouds,
+// the middle of a ray that passes the limb.
+fn air_step_edge(t: f32, z_start: f32, z_end: f32) -> f32 {
+    if (z_end >= 0.0) { return 1.0 - (1.0 - t) * (1.0 - t); }
+    if (z_start <= 0.0) { return t * t; }
+    let from_middle = 2.0 * t - 1.0;
+    return 0.5 + 0.5 * from_middle * (0.3 + 0.7 * from_middle * from_middle);
+}
+
 fn ray_march_atmosphere(ndc: vec2<f32>, z_start: f32, z_end: f32, sun_dir: vec3<f32>) -> ScatterResult {
     var result = ScatterResult(vec3<f32>(0.0), vec3<f32>(1.0));
     let span = max(z_start - z_end, 0.0);
-    for (var i = 0u; i < 12u; i++) {
-        let a = f32(i) / 12.0;
-        let b = f32(i + 1u) / 12.0;
-        // Concentrate near the surface for front hemisphere rays. Limb paths
-        // remain symmetric to resolve their densest air near the tangent.
-        let start_t = select(a, 1.0 - (1.0 - a) * (1.0 - a), z_end >= 0.0);
-        let end_t = select(b, 1.0 - (1.0 - b) * (1.0 - b), z_end >= 0.0);
+    for (var i = 0u; i < 16u; i++) {
+        let start_t = air_step_edge(f32(i) / 16.0, z_start, z_end);
+        let end_t = air_step_edge(f32(i + 1u) / 16.0, z_start, z_end);
         let segment = atmosphere_segment(vec3<f32>(ndc, z_start - (start_t + end_t) * span * 0.5), (end_t - start_t) * span, sun_dir);
         result.in_scatter += result.transmittance * segment.in_scatter;
         result.transmittance *= segment.transmittance;
@@ -822,6 +866,12 @@ fn cloud_detail_surface_shadow(
     return mix(solver_shadow, exp(-depth * shadow_scale * slant), shadow_mix);
 }
 
+// Skylight relative to a sky with the sun overhead.
+fn twilight_sky(sun_elevation_sine: f32) -> vec3<f32> {
+    if (!has_visible_air()) { return vec3<f32>(smooth_step(-0.025, 0.16, sun_elevation_sine)); }
+    return atmosphere_skylight(sun_elevation_sine) / max(atmosphere_skylight(1.0), vec3<f32>(1.0e-6));
+}
+
 fn ray_march_clouds(
     ndc: vec2<f32>,
     z_start: f32,
@@ -936,7 +986,7 @@ fn ray_march_clouds(
         let multiple_scatter = 0.38 * sqrt(light_transmittance)
             + 0.30 * (1.0 - light_transmittance);
         var direct_energy = sun_facing * (light_transmittance * (0.8 + 0.2 * min(phase, 2.5))
-            + multiple_scatter) * (SUN_IRRADIANCE / 1.36);
+            + multiple_scatter) * CLOUD_IRRADIANCE;
         if (detail_amount > 0.0) {
             // Puff domes facing the sun catch more light, lee sides less. The
             // unnormalized sun tangent fades the effect out under a high sun.
@@ -946,8 +996,9 @@ fn ray_march_clouds(
         }
         // Skylight: cloud tops also see the blue sky dome, which lifts shaded
         // sides and offsets the reddened direct beam (detail only).
-        let sky_light = vec3<f32>(0.42, 0.58, 1.0) * star * sun_facing * CLOUD_SKYLIGHT
-            * clamp(uniforms.atmosphere_density, 0.0, 1.5) * cloud_detail_amount() * (SUN_IRRADIANCE / 1.36);
+        // It fades and changes colour with the sky through twilight.
+        let sky_light = vec3<f32>(0.42, 0.58, 1.0) * star * twilight_sky(dot(direction, sun_dir)) * CLOUD_SKYLIGHT
+            * clamp(uniforms.atmosphere_density, 0.0, 1.5) * cloud_detail_amount() * CLOUD_IRRADIANCE;
         let night_ambient = vec3<f32>(0.0015, 0.0020, 0.0035);
         let low_color = night_ambient + sky_light + vec3<f32>(1.0, 1.0, 0.99) * star * sun_transmit * direct_energy * 1.08;
         let deep_color = night_ambient * 0.55 + sky_light + vec3<f32>(0.97, 0.98, 1.0) * star * sun_transmit * direct_energy * 1.0;
@@ -1754,7 +1805,7 @@ fn ring_sample(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>) -> RingSa
     let along = dot(hit, sun_dir);
     let across = length(hit - sun_dir * along);
     let shadow = select(1.0, smoothstep(0.985, 1.015, across), along < 0.0);
-    out.color = reflectance * shadow * s_color * SUN_IRRADIANCE / 3.14159;
+    out.color = reflectance * shadow * s_color * sun_irradiance() / 3.14159;
     out.alpha = 1.0 - exp(-tau / mu);
     out.depth = z;
     out.hit = true;
@@ -2322,16 +2373,14 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
 
     // Combine — tint direct light by star color
     let sun_transmittance = atmosphere_sun_transmittance(normal * 1.000001, light);
-    var lit_color = ambient + direct * s_color * SUN_IRRADIANCE * sun_transmittance;
-    // Over a wholly white planet, light the air scatters out of the beam still
-    // reaches the ground after bouncing between snow and sky.
-    let glaciation = climate_glaciation(uniforms.base_temp_c, uniforms.ocean_fraction)
-        * (1.0 - giant);
-    if (glaciation > 0.0 && !pure_elevation) {
-        lit_color += glaciation * diffuse * max(dot(normal, light), 0.0) * s_color
-            * SUN_IRRADIANCE * (vec3<f32>(1.0) - sun_transmittance);
+    if (has_visible_air()) {
+        // Skylight replaces the fixed ambient term. Water mirrors it, strongest
+        // at grazing angles.
+        let sky = atmosphere_skylight(dot(normal, light)) * s_color * sun_irradiance();
+        let mirrored = select(0.0, fresnel_schlick(n_dot_v, f0) / 3.14159, is_ocean);
+        ambient = surface_color * 0.002 * ao + (diffuse * ao + mirrored) * sky;
     }
-
+    var lit_color = ambient + direct * s_color * sun_irradiance() * sun_transmittance;
     // Cloud shadow on surface (independent from visible cloud self-shading)
     if (uniforms.show_cloud_shadows > 0.5) {
         let sun_world = normalize((uniforms.rotation * vec4<f32>(sun_dir, 0.0)).xyz);

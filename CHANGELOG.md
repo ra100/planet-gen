@@ -22,6 +22,10 @@ behaviour).
 
 ### Changed
 
+- Atmospheres are physically based: light scatters more than once, the sky
+  lights the ground and clouds, and ozone colours twilight on living worlds.
+  Earth gets a blue-white limb instead of a yellow one, and a blue dusk.
+- Mars has a clearer sky, so its dark regions stay visible under the dust.
 - Rocky worlds beyond about 3 AU are colder: the vapours of a strong
   greenhouse freeze out there.
 - A new planet starts with most of its visible side in sunlight. Saved planets
