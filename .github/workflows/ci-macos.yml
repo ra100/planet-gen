@@ -1,0 +1,45 @@
+name: CI (macOS, optional)
+
+# The only check on Metal, so a failing test here is worth a look. It is not
+# needed to merge: GitHub often cancels it because no macOS machine is free.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-test:
+    name: build-and-test (macos-latest, optional)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      # OpenEXR for the native EXR writer (pkg-config metadata from Homebrew)
+      - name: Install OpenEXR
+        run: |
+          brew install openexr
+          echo "PKG_CONFIG_PATH=$(brew --prefix)/lib" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: cargo build --all-targets
+
+      - name: Run lib tests (no GPU tests in CI)
+        run: cargo test --lib -- --skip gpu --skip preview --skip export
