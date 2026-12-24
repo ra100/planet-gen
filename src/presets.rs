@@ -131,13 +131,14 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.erosion_iterations = 30;
         }
         "SNOWBALL" => {
-            // Snowball: far, tilted-cold axis, thin moisture.
+            // Snowball: far and frozen over, with enough water to stay buried.
             file.star_distance_au = 2.7;
             file.mass_earth = 0.9;
             file.axial_tilt_deg = 8.0;
-            file.water_loss = 0.25;
-            file.climate_moisture = 0.35;
-            file.cloud_coverage = 0.45;
+            file.water_loss = 0.0;
+            file.climate_moisture = 0.9;
+            file.cloud_coverage = 0.2;
+            file.tectonics_override = Some(0.9);
             file.erosion_iterations = 10;
             file.season = 0.15;
         }

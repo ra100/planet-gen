@@ -2547,6 +2547,10 @@ fn layer_profile_oracle() {
     output[62] = climate_frozen_height(pole, -0.2, 0.0, 15.0, 0.1, 0.5, 42u, 0.7);
     output[63] = mountain_snow_coverage(0.8, -20.0, 100.0, 0.0);
     output[64] = mountain_snow_coverage(0.8, -20.0, 100.0, 6.0);
+    let equator = vec3<f32>(1.0, 0.0, 0.0);
+    output[65] = climate_ice_surface(equator, 0.25, 0.0, -22.0, 0.1, 0.5, 42u, 0.2).coverage;
+    output[66] = climate_ice_surface(equator, 0.25, 0.0, -22.0, 0.1, 0.5, 42u, 0.0).coverage;
+    output[67] = climate_ice_surface(equator, 0.9, 0.0, -10.0, 0.1, 0.5, 42u, 0.2).coverage;
 }
 "#,
         );
@@ -4328,7 +4332,8 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
         let renderer = PreviewRenderer::new(&gpu);
         let resolution = 16;
         let settings = PreviewUniforms {
-            base_temp_c: -20.0,
+            // Cold, but short of a snowball, which buries its highlands.
+            base_temp_c: -12.0,
             axial_tilt_rad: 0.0,
             view_mode: 12,
             show_clouds: 0.0,
@@ -5245,6 +5250,15 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(
             o[63] > 0.9 && o[64] == 0.0,
             "steep slopes cannot retain mountain snow"
+        );
+        assert!(
+            o[65] > 0.95,
+            "a snowball freezes its equatorial land: {o:?}"
+        );
+        assert_eq!(o[66], 0.0, "a dry frozen world stays bare");
+        assert_eq!(
+            o[67], 0.0,
+            "only global glaciation buries tropical highlands"
         );
     }
 

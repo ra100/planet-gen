@@ -2236,8 +2236,16 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     }
 
     // Combine — tint direct light by star color
-    var lit_color = ambient + direct * s_color * SUN_IRRADIANCE
-        * atmosphere_sun_transmittance(normal * 1.000001, light);
+    let sun_transmittance = atmosphere_sun_transmittance(normal * 1.000001, light);
+    var lit_color = ambient + direct * s_color * SUN_IRRADIANCE * sun_transmittance;
+    // Over a wholly white planet, light the air scatters out of the beam still
+    // reaches the ground after bouncing between snow and sky.
+    let glaciation = climate_glaciation(uniforms.base_temp_c, uniforms.ocean_fraction)
+        * (1.0 - giant);
+    if (glaciation > 0.0 && !pure_elevation) {
+        lit_color += glaciation * diffuse * max(dot(normal, light), 0.0) * s_color
+            * SUN_IRRADIANCE * (vec3<f32>(1.0) - sun_transmittance);
+    }
 
     // Cloud shadow on surface (independent from visible cloud self-shading)
     if (uniforms.show_cloud_shadows > 0.5) {

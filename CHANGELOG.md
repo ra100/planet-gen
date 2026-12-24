@@ -23,6 +23,8 @@ behaviour).
 
 ### Fixed
 
+- SNOWBALL shows an ice-covered planet with a blue ice belt around the equator
+  instead of brown rock. Other frozen planets with water ice over as well.
 - Showing a slider no longer changes a planet whose value lies outside the
   slider's range: URANUS keeps its 97.8° tilt and MERCURY its 1408 h day.
 - The view bar takes two rows instead of six, which leaves more room for the
