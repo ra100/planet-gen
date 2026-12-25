@@ -142,6 +142,12 @@ fn surface_ocean_albedo(p: vec3<f32>, seed: u32, depth: f32, temp: f32) -> vec3<
     return mix(coastal, vec3<f32>(0.006, 0.020, 0.052), material_ramp(0.035, 0.15, depth));
 }
 
+// A lake: shallow water, under ice through the cold season.
+fn surface_lake_albedo(p: vec3<f32>, seed: u32, temp: f32) -> vec3<f32> {
+    return mix(vec3<f32>(0.56, 0.72, 0.82), surface_ocean_albedo(p, seed, 0.06, temp),
+        material_ramp(-8.0, -1.0, temp));
+}
+
 // Ice of a valley glacier: bare and blue-grey low down, snowy higher up, with
 // dark bands of rubble (`grain`) where tributaries have merged.
 fn surface_glacier_albedo(temp: f32, grain: f32) -> vec3<f32> {

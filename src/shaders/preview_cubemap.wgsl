@@ -104,7 +104,7 @@ const WITH_RINGS: bool = true;
 @group(0) @binding(8) var air_transmittance_tex: texture_2d<f32>;
 @group(0) @binding(9) var air_multiple_scattering_tex: texture_2d<f32>;
 @group(0) @binding(10) var air_skylight_tex: texture_2d<f32>;
-// Banks, open water and glacier ice (rivers.rs).
+// Banks, open water, glacier ice and lakes (rivers.rs).
 @group(0) @binding(11) var river_tex: texture_cube<f32>;
 
 // Plates of the terrain (plate_motion.wgsl).
@@ -1997,6 +1997,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     var terrain_land_height = 0.0;
     var terrain_slope_value = 0.0;
     var mountain_snow = 0.0;
+    var lake = 0.0;
 
     // Base layer: when biomes OFF, always show clean grayscale elevation for everything
     if (pure_elevation) {
@@ -2015,7 +2016,8 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
         let mean_moisture_local = compute_moisture(rotated, height, 0.5);
         terrain_land_height = clamp(
             (height - uniforms.ocean_level) / max(1.0 - uniforms.ocean_level, 0.01), 0.0, 1.0);
-        let river = textureSampleLevel(river_tex, height_sampler, rotated, 0.0).rgb;
+        let river = textureSampleLevel(river_tex, height_sampler, rotated, 0.0);
+        lake = select(0.0, river.a, uniforms.show_water > 0.5);
         let relief = surface_relief(rotated, height);
         terrain_slope_value = relief.x;
         if (uniforms.show_biomes > 0.5) {
@@ -2035,6 +2037,8 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
         } else {
             surface_color = height_color(height, uniforms.ocean_level);
         }
+        surface_color = mix(surface_color,
+            surface_lake_albedo(rotated, uniforms.surface_seed, seasonal_temp_local), lake);
 
         mountain_snow = select(
             0.0,
@@ -2349,6 +2353,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     }
 
     // ---- PBR Lighting ----
+    let is_water = is_ocean || lake > 0.5;
     let light = normalize(uniforms.light_dir);
     let view_dir = vec3<f32>(0.0, 0.0, 1.0); // Camera looks along -Z, view = +Z
     let half_sum = light + view_dir;
@@ -2356,7 +2361,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
 
     // Compute terrain-perturbed normal (flat for ocean — water surface is smooth)
     var shading_normal: vec3<f32>;
-    if (is_ocean) {
+    if (is_water) {
         shading_normal = normal; // Geometric sphere normal — flat water
     } else {
         shading_normal = compute_terrain_normal(rotated, normal, terrain_pixel_footprint / max(normal.z, 0.15));
@@ -2379,7 +2384,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
         compute_roughness(
             temp_for_rough,
             moist_for_rough,
-            is_ocean,
+            is_water,
             terrain_land_height,
             terrain_slope_value,
             mountain_snow,
@@ -2393,7 +2398,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
         roughness = mix(roughness, 0.95, rocky_regolith() * (1.0 - polar_ice));
     }
     // Air/water normal-incidence reflectance for n=1.333 is 0.0204.
-    let f0 = mix(select(0.04, 0.0204, is_ocean), 0.018, select(polar_ice, 0.0, pure_elevation));
+    let f0 = mix(select(0.04, 0.0204, is_water), 0.018, select(polar_ice, 0.0, pure_elevation));
 
     // GGX specular
     let d = ggx_distribution(n_dot_h, roughness);
@@ -2405,7 +2410,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     let diffuse = surface_color * (1.0 - f) / 3.14159;
 
     // Ambient (subtle, directional — slightly brighter on the lit hemisphere)
-    let ao = select(1.0, compute_ao(rotated), !is_ocean && uniforms.show_ao > 0.5 && giant < 1.0);
+    let ao = select(1.0, compute_ao(rotated), !is_water && uniforms.show_ao > 0.5 && giant < 1.0);
     var ambient = surface_color * (0.002 + 0.04 * max(dot(normal, light), 0.0)) * ao;
 
     var direct = (diffuse + specular) * n_dot_l;
@@ -2452,7 +2457,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
         // Skylight replaces the fixed ambient term. Water mirrors it, strongest
         // at grazing angles.
         let sky = atmosphere_skylight(dot(normal, light)) * s_color * sun_irradiance();
-        let mirrored = select(0.0, fresnel_schlick(n_dot_v, f0) / 3.14159, is_ocean);
+        let mirrored = select(0.0, fresnel_schlick(n_dot_v, f0) / 3.14159, is_water);
         ambient = surface_color * 0.002 * ao + (diffuse * ao + mirrored) * sky;
     }
     var lit_color = ambient + direct * s_color * sun_irradiance() * sun_transmittance;
