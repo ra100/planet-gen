@@ -139,6 +139,17 @@ Where an ice age is cold enough, ice follows the valleys to the sea. It leaves l
   <img src="docs/images/glaciers.png" width="900" alt="Left: a smooth cold coast. Right: the same coast with fjords, branching inlets, and white valley glaciers between the mountains">
 </p>
 
+### Choosing the air
+
+The Climate tab picks the gases and how much of each. Carbon dioxide and methane warm the planet, light gases make the air reach higher, and the mix colours the sky. AUTO shows the air that fits the planet. EARTH with six different airs:
+
+<p align="center">
+  <img src="docs/images/gases.png" width="640" alt="Six Earths. Top: Earth's air, five bar of carbon dioxide with a pale sky, hydrogen with a tall blue rim. Bottom: orange methane smog, eight bar with much methane in deep blue, a cream veil of sulphuric acid">
+  <img src="docs/images/gases-panel.png" width="250" alt="Climate tab with chips for eight gases and a slider for each one in the air">
+</p>
+
+Top: Earth's own, carbon dioxide at 5 bar, hydrogen. Bottom: methane smog, methane with oxygen at 8 bar, a trace of sulphur dioxide.
+
 ### Plate history
 
 The Terrain tab's Geologic time slider replays plate motion before the present day. The PLATES view shows plate tint, plate boundaries, and each plate's velocity. Earth preset after 1,500 Myr of plate motion:

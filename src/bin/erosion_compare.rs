@@ -189,6 +189,9 @@ fn main() {
                 haze: 0.0,
                 haze_tint: 0.0,
                 ozone: 0.0,
+                rayleigh: 1.0,
+                methane: 0.0,
+                padding: [0.0; 2],
             };
 
             let pixels = renderer.render(&gpu, &uniforms, &cubemap_view, None, None, render_size);

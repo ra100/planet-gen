@@ -205,21 +205,18 @@ pub fn chips<T: Copy + PartialEq>(
     let mut picked = None;
     ui.spacing_mut().item_spacing.x = 4.0;
     for (id, label) in options {
-        if ui
-            .add(egui::Button::selectable(
-                *id == selected,
-                RichText::new(*label).small().color(if *id == selected {
-                    theme::TEXT
-                } else {
-                    theme::TEXT_DIM
-                }),
-            ))
-            .clicked()
-        {
+        if toggle_chip(ui, label, *id == selected).clicked() {
             picked = Some(*id);
         }
     }
     picked
+}
+
+/// One small chip, lit while `on`.
+pub fn toggle_chip(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
+    let color = if on { theme::TEXT } else { theme::TEXT_DIM };
+    let text = RichText::new(label).small().color(color);
+    ui.add(egui::Button::selectable(on, text))
 }
 
 /// Uppercase micro-caps section header (the only grouping device — no rules).

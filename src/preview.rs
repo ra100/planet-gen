@@ -65,6 +65,12 @@ pub struct PreviewUniforms {
     pub haze_tint: f32,
     /// Ozone column relative to Earth's: only air with free oxygen has one.
     pub ozone: f32,
+    /// Light that the gas mix scatters per bar, relative to Earth's air.
+    pub rayleigh: f32,
+    /// Volume share of methane, which absorbs red light.
+    pub methane: f32,
+    /// Fills up the shader's struct to a multiple of 16 bytes.
+    pub padding: [f32; 2],
 }
 
 /// Giant-planet cloud deck (giant.wgsl) for the preview and texture
@@ -1263,6 +1269,9 @@ mod tests {
             haze: 0.0,
             haze_tint: 0.0,
             ozone: 0.0,
+            rayleigh: 1.0,
+            methane: 0.0,
+            padding: [0.0; 2],
         }
     }
 
@@ -4174,6 +4183,7 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
     #[test]
     fn plate_motion_bytes_match_shader_layout() {
         assert_eq!(std::mem::size_of::<PlateMotionHeader>(), 16);
+        assert_eq!(std::mem::size_of::<PreviewUniforms>() % 16, 0);
         let empty = plate_motion_bytes(&[], 7, 0.5);
         assert_eq!(empty.len(), 16 + 32, "empty upload keeps one array element");
         assert_eq!(&empty[0..4], &0u32.to_ne_bytes());

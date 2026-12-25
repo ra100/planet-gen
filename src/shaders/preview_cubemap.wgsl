@@ -71,6 +71,8 @@ struct Uniforms {
     haze: f32,             // global haze opacity, 1 = hides the ground
     haze_tint: f32,        // 0 = sulphuric acid, 1 = organic smog
     ozone: f32,            // ozone column relative to Earth's
+    rayleigh: f32,         // molecular scattering per bar relative to Earth's air
+    methane: f32,          // volume share of methane
 }
 
 const CLOUD_RAY_SAMPLES: u32 = 8u;
@@ -408,12 +410,16 @@ fn atmosphere_scale_height() -> f32 {
     return max(uniforms.atmosphere_height / 12.0, 1.0e-6);
 }
 
+// Red light lost in methane, per km at 1 bar (`METHANE` in atmosphere.rs).
+const METHANE_ABSORPTION: vec3<f32> = vec3<f32>(0.061, 0.019, 0.0028);
+
 fn atmosphere_extinction(pos: vec3<f32>) -> vec3<f32> {
     let altitude = max(length(pos) - 1.0, 0.0);
     let scale_h = atmosphere_scale_height();
     let molecular = exp(-altitude / scale_h);
     let aerosol = exp(-altitude / (scale_h * 0.15));
-    var extinction = (vec3<f32>(0.005802, 0.013558, 0.033100) * molecular
+    var extinction = ((vec3<f32>(0.005802, 0.013558, 0.033100) * uniforms.rayleigh
+        + METHANE_ABSORPTION * uniforms.methane) * molecular
         + vec3<f32>(0.004440) * aerosol)
         * max(uniforms.atmosphere_density, 0.0) * max(uniforms.planet_radius_km, 1.0);
     // Ozone absorbs orange light 25 km up and keeps twilight blue.
@@ -487,7 +493,7 @@ fn atmosphere_segment(pos: vec3<f32>, distance: f32, sun: vec3<f32>) -> ScatterR
     let altitude = max(length(pos) - 1.0, 0.0);
     let scale_h = atmosphere_scale_height();
     let factor = uniforms.atmosphere_density * max(uniforms.planet_radius_km, 1.0);
-    let beta_r = vec3<f32>(0.005802, 0.013558, 0.033100) * factor * exp(-altitude / scale_h);
+    let beta_r = vec3<f32>(0.005802, 0.013558, 0.033100) * uniforms.rayleigh * factor * exp(-altitude / scale_h);
     let beta_m = vec3<f32>(0.003996) * factor * exp(-altitude / (scale_h * 0.15));
     let extinction = atmosphere_extinction(pos);
     let cos_theta = -sun.z;

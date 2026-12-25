@@ -23,6 +23,7 @@ src/
   atmosphere.rs   — Sky tables: sunlight, multiple scattering and skylight for the preview shader
   rivers.rs       — Drainage network of the whole planet: carves valleys, draws the river map
   rivers/glaciers.rs — Ice-age glaciers on that network: troughs, fjords, lakes, today's valley glaciers
+  gases.rs        — Gas mix of the air: greenhouse, scale height, scattering, ozone, smog
   mantle.rs       — Convection pattern below the plates: cuts plates from its flow, places plumes
   weather.rs      — Revisioned front/back cloud mass and geometry cubemaps
   cloud_synthesis.rs — Weather-system catalogue (cyclones, ridges, tropical cyclones) for cloud synthesis

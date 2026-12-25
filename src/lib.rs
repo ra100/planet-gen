@@ -6,6 +6,7 @@ pub mod export;
 pub mod export_staging;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod exr_memory;
+pub mod gases;
 pub mod gpu;
 pub mod history;
 pub mod mantle;

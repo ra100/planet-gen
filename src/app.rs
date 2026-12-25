@@ -6,6 +6,7 @@ use crate::cloud_synthesis::{
     CloudSynthesisGpu, DEFAULT_STORM_INTENSITY, MAX_TROPICAL_CYCLONES, weather_systems_with_storms,
 };
 use crate::export::{self, ExportConfig, ExportHandle, ExportLayers, ExportProgress};
+use crate::gases::{self, Composition, Gas};
 use crate::gpu::GpuContext;
 use crate::history::{History, Rebuild, rebuild_between, same_planet};
 use crate::planet::{DerivedProperties, PlanetParams, SurfaceOverrides};
@@ -51,6 +52,11 @@ struct ErosionJob {
 
 /// Side of a saved viewport picture, unless the viewport itself is larger.
 const SAVED_IMAGE_SIZE: u32 = 2048;
+
+/// Range of a gas slider. Below the top so that the other gases keep their
+/// proportions while one is dragged.
+const SMALLEST_SHARE: f32 = 1.0e-6;
+const LARGEST_SHARE: f32 = 0.9999;
 
 /// What the preview shader reads besides the renderer's own buffers.
 struct PreviewInputs<'a> {
@@ -1723,6 +1729,7 @@ impl PlanetGenApp {
             dust_override: self.surface.dust,
             envelope_override: self.surface.envelope,
             ice_override: self.surface.ice_crust,
+            gases: self.surface.gases,
             cloud_coverage: self.cloud_coverage,
             cloud_seed: self.cloud_seed,
             cloud_opacity: self.cloud_opacity,
@@ -2808,6 +2815,78 @@ impl PlanetGenApp {
         );
     }
 
+    /// Which gases the air holds and how much of each. Returns changed.
+    fn gas_controls(&mut self, ui: &mut egui::Ui) -> bool {
+        let before = self.surface.gases;
+        let mut mix = self.derived.gases;
+        ui.horizontal(|ui| {
+            let mut is_auto = before.is_none();
+            if ui
+                .checkbox(
+                    &mut is_auto,
+                    egui::RichText::new("AUTO").small().color(theme::TEXT_DIM),
+                )
+                .on_hover_text("Use the air that fits this planet's distance, pressure and climate")
+                .changed()
+            {
+                self.surface.gases = (!is_auto).then_some(mix);
+            }
+            ui.label(format!("Gases  {}", mix.summary())).on_hover_text(
+                "What the air consists of. It sets the greenhouse and with it the climate, the height and colour of the sky, ozone and smog",
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for gas in Gas::ALL {
+                let used = mix.share(gas) > 0.0;
+                let chip = widgets::toggle_chip(ui, gas.formula(), used).on_hover_text(format!(
+                    "{}. {}",
+                    gas.name(),
+                    gas.description()
+                ));
+                if chip.clicked() {
+                    mix.set_share(gas, if used { 0.0 } else { gas.first_share() });
+                    self.surface.gases = Some(mix);
+                }
+            }
+        });
+        if self.surface.gases.is_some() {
+            for gas in Gas::ALL {
+                let mut share = mix.share(gas);
+                if share <= 0.0 {
+                    continue;
+                }
+                let slider = egui::Slider::new(&mut share, SMALLEST_SHARE..=LARGEST_SHARE)
+                    .clamping(egui::SliderClamping::Edits)
+                    .logarithmic(true)
+                    .text(gas.name())
+                    .custom_formatter(|share, _| gases::format_share(share))
+                    .custom_parser(gases::parse_share);
+                if ui.add(slider).on_hover_text(gas.description()).changed() {
+                    mix.set_share(gas, share);
+                    self.surface.gases = Some(mix);
+                }
+            }
+            if let Some(warning) = mix.instability(
+                self.derived.escape_velocity_kms,
+                255.0 / self.params.star_distance_au.sqrt(),
+            ) {
+                ui.label(egui::RichText::new(warning).small().color(theme::TEXT_DIM));
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("Mix").small().color(theme::TEXT_DIM));
+            if let Some(air) = widgets::chips(
+                ui,
+                &Composition::EXAMPLES.map(|(name, air)| (Some(air), name)),
+                before,
+            ) {
+                self.surface.gases = air;
+            }
+        });
+        self.surface.gases != before
+    }
+
     fn tab_climate(&mut self, ui: &mut egui::Ui) {
         widgets::section_header(ui, "atmosphere");
         let auto = DerivedProperties::from_params(&self.params);
@@ -2825,6 +2904,10 @@ impl PlanetGenApp {
             .with(4, " bar")
             .log_scale(),
         );
+        // A giant is hydrogen and helium whatever the setting.
+        if self.derived.envelope < 0.5 {
+            air |= self.gas_controls(ui);
+        }
         air |= widgets::override_row(
             ui,
             &mut self.surface.dust,
