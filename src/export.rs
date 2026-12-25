@@ -18,12 +18,13 @@ use crate::export_staging::{
     StagedSamplerDiagnostics,
 };
 use crate::gpu::{GpuContext, GpuWaitError, wait_for_callback, wait_for_callback_counted};
+use crate::gullies::add_gullies;
 use crate::openexr_writer::AtomicScanlineExrWriter;
 use crate::planet::{DerivedProperties, PlanetParams};
 use crate::plates::{PlateGenParams, PlateGpu};
 use crate::png_writer::{AtomicScanlinePngWriter, PngRowFormat};
 use crate::preview::{GiantUniforms, PreviewUniforms, RockyUniforms, plate_motion_bytes};
-use crate::rivers::RiverMap;
+use crate::rivers::{RiverMap, RiverNetwork};
 use crate::storage;
 use crate::task::Pacer;
 use crate::tectonic_history::{planet_records, plate_count};
@@ -4391,7 +4392,23 @@ async fn export_planet(
     )
     .await?;
     let rivers = crate::scene::rivers(params, derived, config.river_valleys, config.glaciers);
-    let river_map = crate::rivers::carve_valleys(&mut terrain, ocean_level, &rivers).await;
+    let network = if rivers.flow() {
+        let relief = terrain_pipeline
+            .generate_params_async(
+                gpu,
+                &plates,
+                RiverNetwork::RELIEF_RESOLUTION,
+                &terrain_params,
+            )
+            .await?;
+        RiverNetwork::trace(&relief, ocean_level, &rivers).await
+    } else {
+        None
+    };
+    let river_map = network.as_ref().map(|network| {
+        network.carve(&mut terrain);
+        network.map()
+    });
     timings.terrain_tiles_wall_ms = generation_started.elapsed().as_secs_f64() * 1000.0;
     timings.generation_inclusive_ms = generation_started.elapsed().as_secs_f64() * 1000.0;
     timings.generation_completed = true;
@@ -4422,7 +4439,9 @@ async fn export_planet(
             cancel,
         )
         .await?;
-        crate::rivers::carve_valleys(&mut meso_terrain, ocean_level, &rivers).await;
+        if let Some(network) = &network {
+            network.carve(&mut meso_terrain);
+        }
         let meso_uneroded = meso_terrain.clone();
         progress.begin("erosion");
         erosion_pipeline
@@ -4456,6 +4475,7 @@ async fn export_planet(
             )
             .map_err(|error| format!("erosion preflight failed: {error}"))?;
     }
+    add_gullies(gpu, &mut terrain, &terrain_params, ocean_level, cancel).await?;
     timings.erosion_inclusive_ms = erosion_started.elapsed().as_secs_f64() * 1000.0;
     timings.erosion_completed = true;
 
@@ -6735,6 +6755,7 @@ mod tests {
             continent_size_variety: 0.0,
             geologic_time_myr: 0.0,
             mantle_flow: false,
+            gullies: 0.0,
             rocky: Default::default(),
         }
     }

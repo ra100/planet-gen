@@ -8,8 +8,9 @@
 //! a handful of rounds shapes a continent.
 //!
 //! The network has a fixed number of points, scattered evenly so that rivers
-//! run along no grid. Preview and export carve the same
-//! valleys and only sample them more or less finely.
+//! run along no grid. Small streams go another way over the slightest bump, so
+//! preview and export trace the same relief, whatever the resolution of the
+//! terrain that they carve.
 
 mod glaciers;
 mod mesh;
@@ -525,92 +526,87 @@ impl Crust {
     }
 }
 
-/// Carves river valleys into `terrain`. Worlds without liquid water keep
-/// their relief.
-pub async fn carve_valleys(
-    terrain: &mut TectonicTerrain,
+/// The rivers and glaciers of a planet, ready to be carved into its terrain.
+pub struct RiverNetwork {
+    places: Places,
+    carved: Carved,
+    glaciers: Option<Glaciers>,
+    land: Vec<bool>,
     sea_level: f32,
-    rivers: &Rivers,
-) -> Option<RiverMap> {
-    carve_on_grid(RESOLUTION, terrain, sea_level, rivers).await
 }
 
-async fn carve_on_grid(
-    size: usize,
-    terrain: &mut TectonicTerrain,
-    sea_level: f32,
-    rivers: &Rivers,
-) -> Option<RiverMap> {
-    if !rivers.flow() {
-        return None;
+impl RiverNetwork {
+    /// Points along a face edge of the relief that rivers are traced on.
+    pub const RELIEF_RESOLUTION: u32 = 768;
+
+    /// Lets water and ice run over `relief`, the planet's untouched terrain at
+    /// [`Self::RELIEF_RESOLUTION`]. `None` on worlds without liquid water.
+    pub async fn trace(relief: &TectonicTerrain, sea_level: f32, rivers: &Rivers) -> Option<Self> {
+        Self::trace_on_grid(RESOLUTION, relief, sea_level, rivers).await
     }
-    let grid = Grid::new(size);
-    let mut pacer = Pacer::default();
-    pacer.pause_if_due().await;
-    let mesh = Mesh::scatter(&grid, rivers.seed, &mut pacer).await;
-    let heights: Vec<f32> = mesh
-        .points
-        .iter()
-        .map(|&point| mean_height(terrain, point, size))
-        .collect();
-    pacer.pause_if_due().await;
-    let carved = carve(&mesh, &heights, sea_level, rivers, &mut pacer).await;
-    pacer.pause_if_due().await;
-    let valleys: Vec<f32> = heights
-        .iter()
-        .zip(&carved.change)
-        .map(|(height, change)| height + change)
-        .collect();
-    let glaciers = Glaciers::new(&mesh, &valleys, sea_level, rivers);
-    pacer.pause_if_due().await;
-    let places = Places {
-        grid: &grid,
-        points: smooth_courses(&mesh, &carved),
-    };
-    pacer.pause_if_due().await;
-    apply(
-        &places,
-        &carved.change,
-        glaciers.as_ref(),
-        terrain,
-        sea_level,
-    );
-    pacer.pause_if_due().await;
-    let land: Vec<bool> = match &glaciers {
-        Some(glaciers) => glaciers.sea.iter().map(|sea| !sea).collect(),
-        None => heights.iter().map(|&height| height > sea_level).collect(),
-    };
-    Some(RiverMap::draw(&places, &carved, glaciers.as_ref(), &land))
-}
 
-/// Terrain height averaged over the area of a cell of a grid with `size`
-/// cells along a face.
-fn mean_height(terrain: &TectonicTerrain, direction: [f32; 3], size: usize) -> f32 {
-    let resolution = terrain.resolution as usize;
-    let (face, u, v) = direction_to_face_uv(direction[0], direction[1], direction[2]);
-    let place = |along: f32| along * (resolution - 1) as f32;
-    let reach = (resolution / size / 2) as i32;
-    let read = |x: f32, y: f32| {
-        let limit = (resolution - 1) as f32;
-        let (x, y) = (x.clamp(0.0, limit), y.clamp(0.0, limit));
-        let (left, top) = (x as usize, y as usize);
-        let (right, bottom) = (
-            (left + 1).min(resolution - 1),
-            (top + 1).min(resolution - 1),
-        );
-        let row = |row: usize| {
-            let row = &terrain.faces[face][row * resolution..];
-            row[left] + (row[right] - row[left]) * (x - left as f32)
-        };
-        row(top) + (row(bottom) - row(top)) * (y - top as f32)
-    };
-    let mut sum = 0.0;
-    for dy in -reach..=reach {
-        for dx in -reach..=reach {
-            sum += read(place(u) + dx as f32, place(v) + dy as f32);
+    async fn trace_on_grid(
+        size: usize,
+        relief: &TectonicTerrain,
+        sea_level: f32,
+        rivers: &Rivers,
+    ) -> Option<Self> {
+        if !rivers.flow() {
+            return None;
         }
+        let grid = Grid::new(size);
+        let mut pacer = Pacer::default();
+        pacer.pause_if_due().await;
+        let mesh = Mesh::scatter(&grid, rivers.seed, &mut pacer).await;
+        let heights: Vec<f32> = mesh
+            .points
+            .iter()
+            .map(|&point| relief.height_at(point))
+            .collect();
+        pacer.pause_if_due().await;
+        let carved = carve(&mesh, &heights, sea_level, rivers, &mut pacer).await;
+        pacer.pause_if_due().await;
+        let valleys: Vec<f32> = heights
+            .iter()
+            .zip(&carved.change)
+            .map(|(height, change)| height + change)
+            .collect();
+        let glaciers = Glaciers::new(&mesh, &valleys, sea_level, rivers);
+        pacer.pause_if_due().await;
+        let land = match &glaciers {
+            Some(glaciers) => glaciers.sea.iter().map(|sea| !sea).collect(),
+            None => heights.iter().map(|&height| height > sea_level).collect(),
+        };
+        let points = smooth_courses(&mesh, &carved);
+        pacer.pause_if_due().await;
+        Some(Self {
+            places: Places { grid, points },
+            carved,
+            glaciers,
+            land,
+            sea_level,
+        })
     }
-    sum / ((2 * reach + 1) * (2 * reach + 1)) as f32
+
+    /// Carves the valleys into the planet's terrain at any resolution.
+    pub fn carve(&self, terrain: &mut TectonicTerrain) {
+        apply(
+            &self.places,
+            &self.carved.change,
+            self.glaciers.as_ref(),
+            terrain,
+            self.sea_level,
+        );
+    }
+
+    pub fn map(&self) -> RiverMap {
+        RiverMap::draw(
+            &self.places,
+            &self.carved,
+            self.glaciers.as_ref(),
+            &self.land,
+        )
+    }
 }
 
 /// Places of the points once those along rivers have moved onto smooth lines,
@@ -667,13 +663,13 @@ fn smooth_courses(mesh: &Mesh, carved: &Carved) -> Vec<[f32; 3]> {
 }
 
 /// Finds the points near a place on the sphere.
-struct Places<'a> {
+struct Places {
     /// Its cell `i` lies near point `i`.
-    grid: &'a Grid,
+    grid: Grid,
     points: Vec<[f32; 3]>,
 }
 
-impl Places<'_> {
+impl Places {
     /// Points within `reach` have a say, in spacings of the network.
     fn finder(&self, reach: f32) -> Finder<'_> {
         Finder {
@@ -688,7 +684,7 @@ impl Places<'_> {
 
 /// Looks up one place after another, fastest when they are close together.
 struct Finder<'a> {
-    places: &'a Places<'a>,
+    places: &'a Places,
     /// One over the square of the reach.
     scale: f32,
     cell: usize,
@@ -787,7 +783,7 @@ impl RiverMap {
     /// flow, and the lakes that glaciers left.
     fn draw(places: &Places, carved: &Carved, glaciers: Option<&Glaciers>, land: &[bool]) -> Self {
         let size = Self::RESOLUTION;
-        let grid = places.grid;
+        let grid = &places.grid;
         let rivers = Reaches::new(
             places,
             &carved.receiver,
@@ -866,7 +862,7 @@ impl Reaches {
         visible: std::ops::Range<f32>,
     ) -> Self {
         const PIECES: usize = 6;
-        let (grid, points) = (places.grid, &places.points);
+        let (grid, points) = (&places.grid, &places.points);
         let shown = |point: usize| land[point] && flow[point] >= visible.start;
         let middle = |a: usize, b: usize| mix(points[a], points[b], 0.5);
 
@@ -1079,6 +1075,13 @@ mod tests {
         TectonicTerrain { faces, resolution }
     }
 
+    pub(super) fn carve_on_grid(terrain: &mut TectonicTerrain, rivers: &Rivers) {
+        let network = RiverNetwork::trace_on_grid(65, terrain, 0.0, rivers);
+        if let Some(network) = pollster::block_on(network) {
+            network.carve(terrain);
+        }
+    }
+
     pub(super) fn mesh(size: usize) -> (Grid, Mesh) {
         let grid = Grid::new(size);
         let mesh = pollster::block_on(Mesh::scatter(&grid, 1, &mut Pacer::default()));
@@ -1188,7 +1191,7 @@ mod tests {
     fn rivers_cut_valleys_while_land_keeps_its_shape() {
         let before = terrain(96);
         let mut after = before.clone();
-        pollster::block_on(carve_on_grid(65, &mut after, 0.0, &EARTH));
+        carve_on_grid(&mut after, &EARTH);
 
         let (mut deepest, mut sum, mut land) = (0.0_f32, 0.0, 0);
         for (old, new) in before
@@ -1218,7 +1221,7 @@ mod tests {
     fn height_changes_spread_smoothly_across_cube_edges() {
         let (grid, mesh) = mesh(33);
         let places = Places {
-            grid: &grid,
+            grid,
             points: mesh.points,
         };
         let mut finder = places.finder(REACH);
@@ -1250,8 +1253,10 @@ mod tests {
     fn valleys_do_not_depend_on_the_resolution() {
         let (mut coarse, mut fine) = (terrain(129), terrain(257));
         let (coarse_before, fine_before) = (coarse.clone(), fine.clone());
-        pollster::block_on(carve_on_grid(65, &mut coarse, 0.0, &EARTH));
-        pollster::block_on(carve_on_grid(65, &mut fine, 0.0, &EARTH));
+        let network = RiverNetwork::trace_on_grid(65, &coarse, 0.0, &EARTH);
+        let network = pollster::block_on(network).expect("a world with rivers");
+        network.carve(&mut coarse);
+        network.carve(&mut fine);
         let (mut difference, mut change) = (0.0, 0.0);
         for face in 0..6 {
             for index in 0..129 * 129 {
@@ -1262,7 +1267,7 @@ mod tests {
                 change += cut.abs();
             }
         }
-        assert!(difference < 0.25 * change, "{difference} of {change}");
+        assert!(difference < 0.01 * change, "{difference} of {change}");
     }
 
     #[test]
@@ -1283,7 +1288,7 @@ mod tests {
             },
         ] {
             let mut after = before.clone();
-            pollster::block_on(carve_on_grid(65, &mut after, 0.0, &rivers));
+            carve_on_grid(&mut after, &rivers);
             for (old, new) in before
                 .faces
                 .iter()
@@ -1309,7 +1314,7 @@ mod tests {
             flow,
         };
         let places = Places {
-            grid: &grid,
+            grid,
             points: smooth_courses(&mesh, &carved),
         };
         let map = RiverMap::draw(&places, &carved, None, &land);
@@ -1325,7 +1330,7 @@ mod tests {
             let receiver = carved.receiver[cell] as usize;
             if land[cell] && land[receiver] && carved.flow[cell] >= VISIBLE_FLOW {
                 let [banks, water, ..] =
-                    texel(wind(mix(centre, centres[receiver], 0.5), grid.spacing()));
+                    texel(wind(mix(centre, centres[receiver], 0.5), mesh.spacing));
                 rivers += 1;
                 assert!(banks > 100 && water > 10, "cell {cell}: {banks}, {water}");
             } else if mesh

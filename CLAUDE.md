@@ -26,6 +26,7 @@ src/
   rivers.rs       — Drainage network of the whole planet: carves valleys, draws the river map
   rivers/mesh.rs  — Evenly scattered points that rivers run between, so that they follow no grid
   rivers/glaciers.rs — Ice-age glaciers on that network: troughs, fjords, lakes, today's valley glaciers
+  gullies.rs      — Fine ridges and gullies on an export's terrain, the same as on the preview's close-up tiles
   gases.rs        — Gas mix of the air: greenhouse, scale height, scattering, ozone, smog
   mantle.rs       — Convection pattern below the plates: cuts plates from its flow, places plumes
   weather.rs      — Revisioned front/back cloud mass and geometry cubemaps
@@ -44,7 +45,8 @@ src/
     cloud_density.wgsl   — Shared preview/export density definitions
     cloud_synthesis.wgsl — Shared weather systems, cloud regimes and resolution-free cloud detail
     cloud_export.wgsl    — Direct optical-depth and reconstruction-channel export
-    terrain_detail.wgsl  — Finishes a fine terrain tile: adds valleys and erosion, packs the heights
+    terrain_detail.wgsl  — Finishes a fine terrain tile: adds valleys, erosion and gullies, packs the heights
+    gullies.wgsl         — Ridges and gullies that run downhill, shared by the fine tiles and the export
     plate_motion.wgsl    — Plate lookup shared by preview and emission export; lava along boundaries
     rocky.wgsl           — Stagnant-lid crust (craters, basins, maria, volcanoes, dichotomy), regolith albedo, sulphur, magma, frost, photometry
 web/index.html, Trunk.toml — Browser page built by trunk (see docs/WEB.md)

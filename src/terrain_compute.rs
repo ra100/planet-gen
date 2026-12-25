@@ -41,7 +41,8 @@ pub struct TerrainGenParams {
     pub stagnant_lid: f32,
     pub radius_km: f32,
     pub airless: f32,
-    pub _pad: [f32; 4],
+    pub gullies: f32,
+    pub _pad: [f32; 3],
 }
 
 /// Surface history of a stagnant-lid world: impact craters and basins,
@@ -97,6 +98,8 @@ pub struct TerrainGenerationParams {
     pub geologic_time_myr: f32,
     /// Plates and hotspots follow a convecting mantle (`mantle.rs`).
     pub mantle_flow: bool,
+    /// Depth of the gullies on terrain finer than the preview's, 1 = Earth-like.
+    pub gullies: f32,
     pub rocky: RockyTerrainParams,
 }
 
@@ -139,7 +142,8 @@ impl TerrainGenParams {
             stagnant_lid: terrain.rocky.stagnant_lid,
             radius_km: terrain.rocky.radius_km,
             airless: terrain.rocky.airless,
-            _pad: [0.0; 4],
+            gullies: terrain.gullies,
+            _pad: [0.0; 3],
         }
     }
 }
@@ -152,6 +156,26 @@ pub struct TectonicTerrain {
 }
 
 impl TectonicTerrain {
+    /// Height in a direction from the centre, between the four points around it.
+    pub fn height_at(&self, direction: [f32; 3]) -> f32 {
+        let resolution = self.resolution as usize;
+        let (face, u, v) =
+            crate::export::direction_to_face_uv(direction[0], direction[1], direction[2]);
+        let last = (resolution - 1) as f32;
+        let (x, y) = (u * last, v * last);
+        let (left, top) = (
+            (x as usize).min(resolution - 2),
+            (y as usize).min(resolution - 2),
+        );
+        let row = |row: usize| {
+            let start = row * resolution + left;
+            let ends = &self.faces[face][start..start + 2];
+            ends[0] + (ends[1] - ends[0]) * (x - left as f32)
+        };
+        let (above, below) = (row(top), row(top + 1));
+        above + (below - above) * (y - top as f32)
+    }
+
     /// Fraction of the sphere below `ocean_level`, weighted by cubemap texel
     /// solid angle rather than treating all face pixels as equal-area samples.
     pub fn solid_angle_ocean_coverage(&self, ocean_level: f32) -> f32 {
@@ -429,6 +453,7 @@ impl TerrainComputePipeline {
                 continent_size_variety: 0.0,
                 geologic_time_myr: 0.0,
                 mantle_flow: false,
+                gullies: 0.0,
                 rocky: RockyTerrainParams::default(),
             },
         )
@@ -977,7 +1002,8 @@ impl MultiPassTerrainPipeline {
                 stagnant_lid: 0.0,
                 radius_km: 0.0,
                 airless: 0.0,
-                _pad: [0.0; 4],
+                gullies: 0.0,
+                _pad: [0.0; 3],
             };
             let terrain_params_buf =
                 gpu.device
@@ -3020,6 +3046,7 @@ mod tests {
             &plates,
             48,
             &TerrainGenerationParams {
+                gullies: 0.0,
                 rocky: RockyTerrainParams::default(),
                 ..earth
             },

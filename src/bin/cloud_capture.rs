@@ -5,6 +5,7 @@ use planet_gen::{
     planet::{DerivedProperties, PlanetParams},
     planet_file,
     plates::{PlateGenParams, generate_plates},
+    rivers::RiverNetwork,
     scene,
     terrain_compute::{
         DynamicsTextures, ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline,
@@ -270,11 +271,11 @@ fn file_planet(gpu: &GpuContext, path: &str) -> Planet {
         file.river_valleys,
         file.glaciers,
     );
-    pollster::block_on(planet_gen::rivers::carve_valleys(
-        &mut terrain,
-        terrain_ocean_level,
-        &rivers,
-    ));
+    // The preview has the resolution that rivers are traced on.
+    let network = RiverNetwork::trace(&terrain, terrain_ocean_level, &rivers);
+    if let Some(network) = pollster::block_on(network) {
+        network.carve(&mut terrain);
+    }
     if file.show_erosion {
         ErosionPipeline::new(gpu)
             .erode(

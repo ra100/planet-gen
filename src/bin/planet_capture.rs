@@ -23,6 +23,7 @@ use planet_gen::{
     planet_file::{self, PlanetFile},
     presets,
     preview::{PreviewRenderer, PreviewUniforms},
+    rivers::RiverNetwork,
     scene,
     terrain_compute::{
         ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline,
@@ -173,11 +174,14 @@ fn capture(
         file.river_valleys,
         file.glaciers,
     );
-    let river_map = pollster::block_on(planet_gen::rivers::carve_valleys(
-        &mut terrain,
-        terrain_ocean_level,
-        &rivers,
-    ));
+    let relief = (rivers.flow() && res != RiverNetwork::RELIEF_RESOLUTION)
+        .then(|| compute.generate_params(gpu, &plates, RiverNetwork::RELIEF_RESOLUTION, &tp));
+    let relief = relief.as_ref().unwrap_or(&terrain);
+    let network = RiverNetwork::trace(relief, terrain_ocean_level, &rivers);
+    let river_map = pollster::block_on(network).map(|network| {
+        network.carve(&mut terrain);
+        network.map()
+    });
     if file.show_erosion {
         let iterations = scene::preview_erosion_iterations(res, file.erosion_iterations);
         ErosionPipeline::new(gpu)

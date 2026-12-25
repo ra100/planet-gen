@@ -154,6 +154,10 @@ struct TileParams {
     offset_x: u32,
     offset_y: u32,
     last_point: u32,
+    seed: u32,
+    gullies: f32,
+    sea_level: f32,
+    _pad: u32,
 }
 
 /// Which tile each atlas slot holds.
@@ -217,6 +221,7 @@ struct Source {
     plates: wgpu::Buffer,
     num_plates: u32,
     coarse_resolution: u32,
+    sea_level: f32,
     /// What rivers and erosion changed, once they are done.
     carving: Option<wgpu::TextureView>,
 }
@@ -303,7 +308,13 @@ impl TerrainDetail {
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("terrain detail shader"),
                 source: wgpu::ShaderSource::Wgsl(
-                    include_str!("shaders/terrain_detail.wgsl").into(),
+                    concat!(
+                        include_str!("shaders/cube_sphere.wgsl"),
+                        include_str!("shaders/noise.wgsl"),
+                        include_str!("shaders/gullies.wgsl"),
+                        include_str!("shaders/terrain_detail.wgsl"),
+                    )
+                    .into(),
                 ),
             });
         let finish = gpu
@@ -339,6 +350,7 @@ impl TerrainDetail {
         plates: &[PlateGpu],
         params: TerrainGenerationParams,
         coarse_resolution: u32,
+        sea_level: f32,
     ) {
         self.forget_tiles(gpu);
         self.source = Some(Source {
@@ -346,6 +358,7 @@ impl TerrainDetail {
             plates: self.terrain.create_plates_buffer(gpu, plates),
             num_plates: plate_count(plates) as u32,
             coarse_resolution,
+            sea_level,
             carving: None,
         });
     }
@@ -363,13 +376,7 @@ impl TerrainDetail {
         };
         source.carving = Some(match raw {
             Some(raw) => carving_texture(gpu, raw, shaped),
-            None => {
-                let flat = TectonicTerrain {
-                    faces: std::array::from_fn(|_| vec![0.0; 4]),
-                    resolution: 2,
-                };
-                carving_texture(gpu, &flat, &flat)
-            }
+            None => carving_texture(gpu, shaped, shaped),
         });
     }
 
@@ -488,6 +495,10 @@ impl TerrainDetail {
                 offset_x: tile.x * TILE_STEPS,
                 offset_y: tile.y * TILE_STEPS,
                 last_point,
+                seed: source.params.seed,
+                gullies: source.params.gullies,
+                sea_level: source.sea_level,
+                _pad: 0,
             };
             self.terrain.encode_tile(
                 gpu,
@@ -600,18 +611,20 @@ fn encode_finish(
     pass.dispatch_workgroups(TILE_POINTS / 2 / 8, TILE_POINTS / 16, 1);
 }
 
-/// `shaped` minus `raw`, one layer per face.
-fn carving_texture(
+/// `shaped` minus `raw` and `shaped` itself, one layer per face.
+pub(crate) fn carving_texture(
     gpu: &GpuContext,
     raw: &TectonicTerrain,
     shaped: &TectonicTerrain,
 ) -> wgpu::TextureView {
-    let texels: Vec<u16> = shaped
+    let texels: Vec<[u16; 2]> = shaped
         .faces
         .iter()
         .flatten()
         .zip(raw.faces.iter().flatten())
-        .map(|(shaped, raw)| half::f16::from_f32(shaped - raw).to_bits())
+        .map(|(shaped, raw)| {
+            [shaped - raw, *shaped].map(|height| half::f16::from_f32(height).to_bits())
+        })
         .collect();
     gpu.device
         .create_texture_with_data(
@@ -626,7 +639,7 @@ fn carving_texture(
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R16Float,
+                format: wgpu::TextureFormat::Rg16Float,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             },
@@ -777,7 +790,7 @@ mod tests {
         let coarse = draw(&renderer);
 
         let mut detail = TerrainDetail::new(&gpu, compute);
-        detail.set_terrain(&gpu, &plates, params, 128);
+        detail.set_terrain(&gpu, &plates, params, 128, 0.0);
         let view = DetailView::new(&uniforms, SIZE);
         assert!(!detail.update(&gpu, view), "the terrain is not final yet");
         detail.set_carving(&gpu, Some(&raw), &shaped);

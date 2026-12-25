@@ -14,7 +14,7 @@ use crate::planet::{DerivedProperties, PlanetParams, SurfaceOverrides};
 use crate::planet_file::{self, PlanetFile};
 use crate::presets;
 use crate::preview::{PreviewRenderer, PreviewUniforms};
-use crate::rivers::RiverMap;
+use crate::rivers::{RiverMap, RiverNetwork, Rivers};
 use crate::scene;
 use crate::task::Pending;
 use crate::terrain_compute::{
@@ -31,6 +31,8 @@ use crate::weather::{
 /// A terrain readback and the inputs needed to finish it.
 struct TerrainJob {
     terrain: Result<TectonicTerrain, String>,
+    /// What rivers are traced on, unless `terrain` has that resolution.
+    relief: Option<TectonicTerrain>,
     plates: Vec<crate::plates::PlateGpu>,
     terrain_params: TerrainGenerationParams,
     started: web_time::Instant,
@@ -172,7 +174,8 @@ pub struct PlanetGenApp {
     /// Browser file picker result: file name and contents, `None` if cancelled.
     planet_file_pick: Option<Pending<Option<PickedFile>>>,
     erosion_job: Option<Pending<ErosionJob>>,
-    rivers_due: bool, // valleys still have to be carved into erosion_terrain
+    river_relief: Option<TectonicTerrain>, // see `TerrainJob::relief`
+    rivers_due: bool,                      // valleys still have to be carved into erosion_terrain
     rivers_job: Option<Pending<(TectonicTerrain, Option<RiverMap>)>>,
     image_job: Option<ImageJob>,
     turntable: Option<Turntable>,
@@ -391,6 +394,7 @@ impl PlanetGenApp {
             terrain_job: None,
             planet_file_pick: None,
             erosion_job: None,
+            river_relief: None,
             rivers_due: false,
             rivers_job: None,
             image_job: None,
@@ -481,12 +485,20 @@ impl PlanetGenApp {
         let resolution = self.preview_resolution;
         self.rivers_due = false;
         self.rivers_job = None;
+        let needs_relief = self.rivers().flow() && resolution != RiverNetwork::RELIEF_RESOLUTION;
         self.terrain_job = Some(Pending::spawn(&self.egui_ctx, async move {
-            let terrain = pipeline
-                .generate_params_async(&gpu, &plates, resolution, &terrain_params)
-                .await;
+            let generate = |resolution| {
+                pipeline.generate_params_async(&gpu, &plates, resolution, &terrain_params)
+            };
+            let terrain = generate(resolution).await;
+            let relief = if needs_relief {
+                generate(RiverNetwork::RELIEF_RESOLUTION).await.ok()
+            } else {
+                None
+            };
             TerrainJob {
                 terrain,
+                relief,
                 plates,
                 terrain_params,
                 started: t0,
@@ -504,6 +516,7 @@ impl PlanetGenApp {
         self.terrain_job = None;
         let TerrainJob {
             terrain,
+            relief,
             plates,
             terrain_params,
             started: t0,
@@ -519,8 +532,13 @@ impl PlanetGenApp {
 
         let ocean_level = scene::terrain_sea_level(&self.derived, self.water_loss);
 
-        self.terrain_detail
-            .set_terrain(&self.gpu, &plates, terrain_params, terrain.resolution);
+        self.terrain_detail.set_terrain(
+            &self.gpu,
+            &plates,
+            terrain_params,
+            terrain.resolution,
+            ocean_level,
+        );
         self.preview_renderer.upload_plates(
             &self.gpu,
             &plates,
@@ -550,13 +568,8 @@ impl PlanetGenApp {
 
         // Rivers and then progressive erosion follow on later frames.
         self.erosion_ocean_level = ocean_level;
-        self.rivers_due = scene::rivers(
-            &self.params,
-            &self.derived,
-            self.river_valleys,
-            self.glaciers,
-        )
-        .flow();
+        self.river_relief = relief;
+        self.rivers_due = self.rivers().flow();
         self.erosion_remaining = if self.show_erosion {
             scene::preview_erosion_iterations(self.preview_resolution, self.erosion_iterations)
         } else {
@@ -584,6 +597,15 @@ impl PlanetGenApp {
         self.needs_render = true;
     }
 
+    fn rivers(&self) -> Rivers {
+        scene::rivers(
+            &self.params,
+            &self.derived,
+            self.river_valleys,
+            self.glaciers,
+        )
+    }
+
     /// Starts carving river valleys into the fresh terrain, off the UI thread.
     fn start_rivers(&mut self) {
         self.rivers_due = false;
@@ -591,14 +613,15 @@ impl PlanetGenApp {
             return;
         };
         let sea_level = self.erosion_ocean_level;
-        let rivers = scene::rivers(
-            &self.params,
-            &self.derived,
-            self.river_valleys,
-            self.glaciers,
-        );
+        let rivers = self.rivers();
+        let relief = self.river_relief.take();
         self.rivers_job = Some(Pending::compute(&self.egui_ctx, async move {
-            let map = crate::rivers::carve_valleys(&mut terrain, sea_level, &rivers).await;
+            let relief = relief.as_ref().unwrap_or(&terrain);
+            let network = RiverNetwork::trace(relief, sea_level, &rivers).await;
+            let map = network.map(|network| {
+                network.carve(&mut terrain);
+                network.map()
+            });
             (terrain, map)
         }));
     }
@@ -2637,7 +2660,7 @@ impl PlanetGenApp {
             0.0..=2.0,
             Param::new(
                 "River valleys",
-                "How deep rivers cut on their way to the sea. 0 = none, 1 = Earth-like. Needs liquid water and rain",
+                "How deep rivers and the gullies between them cut. 0 = none, 1 = Earth-like. Needs liquid water and rain",
                 1.0,
             )
             .with(2, ""),

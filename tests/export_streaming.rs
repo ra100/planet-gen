@@ -61,6 +61,7 @@ fn terrain_params(seed: u32) -> TerrainGenerationParams {
         continent_size_variety: 0.0,
         geologic_time_myr: 0.0,
         mantle_flow: false,
+        gullies: 0.0,
         rocky: Default::default(),
     }
 }
