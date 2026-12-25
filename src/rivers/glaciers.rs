@@ -5,7 +5,7 @@
 //! Unlike a river, ice also cuts below the level of the ground ahead: once it
 //! is gone, the hollows hold lakes, and those that open to the sea are fjords.
 
-use super::{Drainage, Grid, Rivers, climate, route, smoothstep, thermal_drop};
+use super::{Drainage, Mesh, Rivers, climate, route, smoothstep, thermal_drop};
 
 /// How much colder an ice age is, in °C.
 const ICE_AGE_COOLING: f32 = 10.0;
@@ -37,18 +37,18 @@ pub(super) struct Glaciers {
 
 impl Glaciers {
     /// `None` on worlds that are too warm even for ice-age glaciers.
-    pub fn new(grid: &Grid, heights: &[f32], sea_level: f32, rivers: &Rivers) -> Option<Self> {
+    pub fn new(mesh: &Mesh, heights: &[f32], sea_level: f32, rivers: &Rivers) -> Option<Self> {
         if rivers.glaciers <= 0.0 {
             return None;
         }
-        let drainage = route(grid, heights, sea_level);
-        let walls = walls(grid, heights);
+        let drainage = route(mesh, heights, sea_level);
+        let walls = walls(mesh, heights);
         // Ice from many cells leaves through one valley, so its tongue melts
         // over far less ground than it gathered on.
         let flux_after = |cooling: f32, tongue_melt: f32, valley: &dyn Fn(usize) -> f32| {
             let balance: Vec<f32> = (0..heights.len())
                 .map(|cell| {
-                    let (height, direction) = (heights[cell], grid.directions[cell]);
+                    let (height, direction) = (heights[cell], mesh.points[cell]);
                     if height <= sea_level {
                         return 0.0;
                     }
@@ -72,7 +72,7 @@ impl Glaciers {
                 if above_sea <= 0.0 || flux[cell] <= 0.0 {
                     return 0.0;
                 }
-                let annual = climate(grid.directions[cell], heights[cell], sea_level, rivers)
+                let annual = climate(mesh.points[cell], heights[cell], sea_level, rivers)
                     .temperature
                     - ICE_AGE_COOLING;
                 // Ice frozen to its bed does not slide, and cuts nothing. On
@@ -100,7 +100,7 @@ impl Glaciers {
         }
 
         let bed: Vec<f32> = heights.iter().zip(&cut).map(|(h, cut)| h - cut).collect();
-        let sea = flood(grid, heights, &bed, sea_level);
+        let sea = flood(mesh, heights, &bed, sea_level);
         // Hollows below sea level that the sea does not reach are lakes too.
         let dammed: Vec<f32> = bed
             .iter()
@@ -113,7 +113,7 @@ impl Glaciers {
                 }
             })
             .collect();
-        let surface = route(grid, &dammed, sea_level).surface;
+        let surface = route(mesh, &dammed, sea_level).surface;
         let lakes = (0..heights.len())
             .map(|cell| {
                 let scoured = !sea[cell] && cut[cell] > LAKE_DEPTH && flux[cell] > LAKE_FLUX;
@@ -138,9 +138,9 @@ impl Glaciers {
 
     /// Water surface of the lake among these cells, and how much of the place
     /// it covers.
-    pub fn lake(&self, corners: [(usize, f32); 4]) -> Option<(f32, f32)> {
+    pub fn lake(&self, shares: &[(usize, f32)]) -> Option<(f32, f32)> {
         let (mut surface, mut share) = (0.0, 0.0);
-        for (cell, weight) in corners {
+        for &(cell, weight) in shares {
             if self.lakes[cell].is_finite() {
                 surface += self.lakes[cell] * weight;
                 share += weight;
@@ -194,11 +194,11 @@ fn cells_to_sea(drainage: &Drainage) -> Vec<f32> {
 }
 
 /// How far the highest ground within two cells stands above each cell.
-fn walls(grid: &Grid, heights: &[f32]) -> Vec<f32> {
+fn walls(mesh: &Mesh, heights: &[f32]) -> Vec<f32> {
     let highest_around = |heights: &[f32]| -> Vec<f32> {
         (0..heights.len())
             .map(|cell| {
-                grid.around(cell)
+                mesh.around(cell)
                     .fold(heights[cell], |highest, n| highest.max(heights[n]))
             })
             .collect()
@@ -211,11 +211,11 @@ fn walls(grid: &Grid, heights: &[f32]) -> Vec<f32> {
 }
 
 /// The sea, spread into every hollow below its level that it can reach.
-fn flood(grid: &Grid, heights: &[f32], bed: &[f32], sea_level: f32) -> Vec<bool> {
+fn flood(mesh: &Mesh, heights: &[f32], bed: &[f32], sea_level: f32) -> Vec<bool> {
     let mut sea: Vec<bool> = heights.iter().map(|&height| height <= sea_level).collect();
     let mut shore: Vec<usize> = (0..sea.len()).filter(|&cell| sea[cell]).collect();
     while let Some(cell) = shore.pop() {
-        for neighbor in grid.around(cell) {
+        for neighbor in mesh.around(cell) {
             if !sea[neighbor] && bed[neighbor] <= sea_level {
                 sea[neighbor] = true;
                 shore.push(neighbor);
@@ -227,7 +227,7 @@ fn flood(grid: &Grid, heights: &[f32], bed: &[f32], sea_level: f32) -> Vec<bool>
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{EARTH, continent, terrain};
+    use super::super::tests::{EARTH, heights, mesh, terrain};
     use super::super::{carve_on_grid, carve_valleys};
     use super::*;
     use crate::terrain_compute::TectonicTerrain;
@@ -282,9 +282,9 @@ mod tests {
 
     #[test]
     fn ice_opens_fjords_and_leaves_lakes_above_the_sea() {
-        let grid = Grid::new(65);
-        let heights: Vec<f32> = grid.directions.iter().map(|&d| continent(d)).collect();
-        let glaciers = Glaciers::new(&grid, &heights, 0.0, &COOL).expect("an ice age");
+        let (_, mesh) = mesh(65);
+        let heights = heights(&mesh);
+        let glaciers = Glaciers::new(&mesh, &heights, 0.0, &COOL).expect("an ice age");
         let land = |cell: &usize| heights[*cell] > 0.0;
         let fjords = (0..heights.len())
             .filter(land)
