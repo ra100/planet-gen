@@ -76,7 +76,7 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 
 **Clouds**
 - **Weather solver** — persistent GPU weather fields drive bounded ray-marched stratus, convection, and cirrus with lighting and surface shadows
-- **Cloud synthesis** — Clouds > Structure rebuilds each column with weather systems on top of the solver: storm-track cyclones with comma heads, fronts, and dry slots, ridges, tropical cyclones, ITCZ convective clusters, west-coast stratocumulus decks, open cells, cumulus fields, and jet cirrus; detail is resolution-independent, so 2K and 16K agree
+- **Cloud synthesis** — Clouds > Structure rebuilds each column with weather systems on top of the solver: storm-track cyclones with comma heads, fronts, and dry slots, ridges, tropical cyclones, ITCZ convective clusters, west-coast stratocumulus decks, open cells, cumulus fields, and jet cirrus; dense air calms the storms and closes the cloud into streaked decks; detail is resolution-independent, so 2K and 16K agree
 - **Cloud detail** — physical optical depth with two-stream shading and billow erosion turns thin veils into bright decks and broken cumulus in the preview; Clouds > Advanced > Thin lift raises faint cloud in both preview and export
 
 **Workflow**
@@ -105,7 +105,7 @@ The app ships with curated presets (Planet tab → PRESETS). Each preset is a fu
 | **PANGEA** — one supercontinent | Terrestrial · dry interior, one ocean | <img src="docs/images/pangea.png" width="360"> |
 | **DESERT** — 0.88 AU, no water to spare | Terrestrial · sand seas · 31 °C | <img src="docs/images/desert.png" width="360"> |
 | **SNOWBALL** — 2.7 AU, frozen over with a blue ice belt | IcyRocky · PlateTectonics | <img src="docs/images/snowball.png" width="360"> |
-| **HOTHOUSE** — 0.72 AU, 1.6 M⊕, overcast | Terrestrial · thick, cloudy air | <img src="docs/images/hothouse.png" width="360"> |
+| **HOTHOUSE** — 0.72 AU, 1.6 M⊕, 8 bar | Terrestrial · thick air under streaked cloud decks | <img src="docs/images/hothouse.png" width="360"> |
 | **VOLCANIC** — 26 plates, lava emission | Terrestrial · lava at rifts and above sinking plates, seen on the night side | <img src="docs/images/volcanic.png" width="360"> |
 | **RINGED** — 1.05 AU, 1.6 M⊕ with ring system | Terrestrial · Saturn-like rings | <img src="docs/images/ringed.png" width="360"> |
 | **EARLY MARS** — Mars with 0.5 bar of air and water | Terrestrial · northern ocean, crater lakes, rivers | <img src="docs/images/early-mars.png" width="360"> |
