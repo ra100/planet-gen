@@ -6,6 +6,7 @@
 //! planet looks exactly as it was left. `DerivedProperties` are recomputed
 //! on load — they are deterministic from `PlanetParams`.
 
+use crate::gases::Composition;
 use crate::planet::PlanetParams;
 use serde::{Deserialize, Serialize};
 
@@ -99,6 +100,9 @@ pub struct PlanetFile {
     pub envelope_override: Option<f32>,
     /// Water-ice crust of a dry world (0-1); None follows the frost line.
     pub ice_override: Option<f32>,
+    /// Volume shares of the gases in the air; None follows distance and
+    /// pressure.
+    pub gases: Option<Composition>,
     /// Global haze or cloud deck (0 = clear, 1 = hides the ground); files
     /// without it load as 0.
     pub haze: f32,
@@ -194,6 +198,7 @@ impl Default for PlanetFile {
             dust_override: None,
             envelope_override: None,
             ice_override: None,
+            gases: None,
             haze: 0.0,
             haze_tint: 0.0,
             cloud_coverage: 0.5,
@@ -300,6 +305,9 @@ pub fn checked_load(json: &str) -> Result<PlanetFile, String> {
         if let Some(value) = value {
             finite(name, value)?;
         }
+    }
+    if file.gases.is_some_and(|gases| gases.normalized().is_none()) {
+        return Err("gases: shares must be positive numbers".to_owned());
     }
     finite("dichotomy", file.dichotomy)?;
     finite("haze", file.haze)?;
@@ -688,5 +696,23 @@ mod tests {
     #[test]
     fn incremental_name_reports_overflow() {
         assert_eq!(next_version_name("abc_v999999999.json", []), None);
+    }
+
+    #[test]
+    fn chosen_gases_roundtrip_and_bad_shares_are_refused() {
+        let file = PlanetFile {
+            gases: Some(Composition::TITAN),
+            ..PlanetFile::default()
+        };
+        let json = serde_json::to_string(&file).expect("serializes");
+        assert_eq!(checked_load(&json), Ok(file));
+        // Gases left out are not in the air.
+        let partial = checked_load(r#"{"format":"planet-gen","version":2,"gases":{"co2":1.0}}"#);
+        let gases = partial.expect("loads").gases.expect("chosen");
+        assert_eq!((gases.co2, gases.n2), (1.0, 0.0));
+        for shares in [r#"{}"#, r#"{"n2":-1.0,"o2":2.0}"#, r#"{"n2":1e999}"#] {
+            let json = format!(r#"{{"format":"planet-gen","version":2,"gases":{shares}}}"#);
+            assert!(checked_load(&json).is_err(), "{shares}");
+        }
     }
 }

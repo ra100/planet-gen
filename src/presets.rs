@@ -73,6 +73,7 @@ fn preset_base(file: &mut PlanetFile) {
     file.dust_override = None;
     file.envelope_override = None;
     file.ice_override = None;
+    file.gases = None;
     file.haze = 0.0;
     file.haze_tint = 0.0;
     file.cloud_coverage = 0.5;

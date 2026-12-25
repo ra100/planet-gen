@@ -32,6 +32,7 @@ pub fn surface_overrides(file: &PlanetFile) -> SurfaceOverrides {
         dust: file.dust_override,
         envelope: file.envelope_override,
         ice_crust: file.ice_override,
+        gases: file.gases,
     }
 }
 
@@ -201,12 +202,29 @@ fn hazy_sky_density(density: f32, haze: f32) -> f32 {
 
 /// Ozone needs the oxygen of photosynthesis: a nitrogen sky over liquid water,
 /// without the organic haze that forms only where oxygen is absent.
-fn ozone_column(file: &PlanetFile, derived: &DerivedProperties) -> f32 {
+fn ozone_column(haze: f32, derived: &DerivedProperties) -> f32 {
+    if derived.gases_chosen {
+        return derived.gases.ozone(derived.surface_pressure_bar)
+            * (1.0 - derived.envelope)
+            * (1.0 - 4.0 * haze).max(0.0);
+    }
     if derived.atmosphere_type != AtmosphereType::Nitrogen {
         return 0.0;
     }
     let oxygen = (derived.surface_pressure_bar / 0.2).min(1.0) * derived.liquid_water;
-    oxygen * (1.0 - derived.envelope) * (1.0 - 4.0 * file.haze).max(0.0)
+    oxygen * (1.0 - derived.envelope) * (1.0 - 4.0 * haze).max(0.0)
+}
+
+/// Opacity and tint of the global haze: the one set by hand, or the one that
+/// forms from the chosen gases where that is denser.
+fn global_haze(file: &PlanetFile, derived: &DerivedProperties) -> (f32, f32) {
+    if derived.gases_chosen && derived.envelope < 0.5 {
+        let formed = derived.gases.haze(derived.surface_pressure_bar);
+        if formed.0 > file.haze {
+            return formed;
+        }
+    }
+    (file.haze, file.haze_tint)
 }
 
 /// Weather inputs for the current settings; `ocean_level` is the sea level
@@ -276,6 +294,8 @@ pub fn preview_uniforms(
     weather: Option<WeatherSnapshot>,
 ) -> PreviewUniforms {
     let rot = file.rot;
+    let (haze, haze_tint) = global_haze(file, derived);
+    let chosen_gases = (derived.gases_chosen && derived.envelope < 0.5).then_some(derived.gases);
     PreviewUniforms {
         rotation: [
             [rot[0][0], rot[0][1], rot[0][2], 0.0],
@@ -293,7 +313,7 @@ pub fn preview_uniforms(
         view_mode: file.view_mode,
         season: file.season,
         atmosphere_density: if file.show_atmosphere {
-            hazy_sky_density(derived.rayleigh_density(), file.haze)
+            hazy_sky_density(derived.rayleigh_density(), haze)
         } else {
             0.0
         },
@@ -326,9 +346,12 @@ pub fn preview_uniforms(
         cloud_thin_lift: file.cloud_thin_lift,
         rocky: RockyUniforms::from_derived(derived, file.star_distance_au),
         giant: GiantUniforms::from_derived(derived, file.rotation_period_h, file.storm_intensity),
-        haze: if file.show_atmosphere { file.haze } else { 0.0 },
-        haze_tint: file.haze_tint,
-        ozone: ozone_column(file, derived),
+        haze: if file.show_atmosphere { haze } else { 0.0 },
+        haze_tint,
+        ozone: ozone_column(haze, derived),
+        rayleigh: chosen_gases.map_or(1.0, |gases| gases.relative_scattering()),
+        methane: chosen_gases.map_or(0.0, |gases| gases.ch4),
+        padding: [0.0; 2],
         lava_glow: file.lava_glow,
         ring_inner: file.ring_inner,
         ring_outer: file.ring_outer,

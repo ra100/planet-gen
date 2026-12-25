@@ -36,6 +36,10 @@ const OZONE: Rgb = [0.002_620, 0.001_881, 0.000_230];
 /// Centre and half width of the ozone layer in gas scale heights: 25 and
 /// 15 km over Earth's 8 km.
 const OZONE_LAYER: [f32; 2] = [3.125, 1.875];
+/// Methane absorption per km at 1 bar: the cross sections of Karkoschka (1994)
+/// over the display's colours, for light that crossed 5 km. Longer paths lose
+/// less per km, because the middle of each band is black by then.
+const METHANE: Rgb = [0.061, 0.019, 0.0028];
 const DUST_OPTICAL_DEPTH: f32 = 0.25;
 const DUST_ALBEDO: Rgb = [0.97, 0.90, 0.68];
 const DUST_FORWARD: f32 = 0.4225;
@@ -54,6 +58,10 @@ pub struct Atmosphere {
     pub dust: f32,
     /// Relative to Earth's ozone column.
     pub ozone: f32,
+    /// Molecular scattering per bar relative to Earth's air.
+    pub rayleigh: f32,
+    /// Volume share of methane.
+    pub methane: f32,
 }
 
 /// RGBA rows, alpha unused.
@@ -99,6 +107,8 @@ impl Atmosphere {
             radius_km: uniforms.planet_radius_km.max(1.0),
             dust: uniforms.rocky.dust.max(0.0),
             ozone: uniforms.ozone.max(0.0),
+            rayleigh: uniforms.rayleigh.max(0.0),
+            methane: uniforms.methane.max(0.0),
         }
     }
 
@@ -120,11 +130,12 @@ impl Atmosphere {
         let layer = (1.0 - (heights - OZONE_LAYER[0]).abs() / OZONE_LAYER[1]).max(0.0);
         let ozone = self.ozone * layer * 8.0 / self.scale_height();
         Medium {
-            rayleigh: RAYLEIGH.map(|beta| beta * gas),
+            rayleigh: RAYLEIGH.map(|beta| beta * self.rayleigh * gas),
             aerosol: AEROSOL_SCATTERING * aerosol,
             dust: DUST_ALBEDO.map(|albedo| albedo * (1.0 - DUST_FORWARD) * dust),
             extinction: std::array::from_fn(|i| {
-                RAYLEIGH[i] * gas
+                RAYLEIGH[i] * self.rayleigh * gas
+                    + METHANE[i] * self.methane * gas
                     + AEROSOL_EXTINCTION * aerosol
                     + OZONE[i] * ozone
                     + (1.0 - DUST_ALBEDO[i] * DUST_FORWARD) * dust
@@ -386,6 +397,8 @@ mod tests {
             radius_km: 6371.0,
             dust: 0.0,
             ozone: 1.0,
+            rayleigh: 1.0,
+            methane: 0.0,
         }
     }
 

@@ -1,3 +1,5 @@
+use crate::gases::Composition;
+
 /// User-facing planet parameters that drive the entire generation pipeline.
 #[derive(Debug, Clone)]
 pub struct PlanetParams {
@@ -111,6 +113,8 @@ pub struct SurfaceOverrides {
     pub envelope: Option<f32>,
     /// Water-ice crust [0, 1] over the rock of a dry world (icy moons).
     pub ice_crust: Option<f32>,
+    /// What the air consists of; `None` follows from distance and pressure.
+    pub gases: Option<Composition>,
 }
 
 /// Derived planet type from distance and mass.
@@ -208,16 +212,25 @@ pub struct DerivedProperties {
     /// Water-ice crust [0, 1]: a dry world formed beyond the frost line
     /// shows ice instead of silicate regolith (Europa, Ganymede, Callisto).
     pub ice_crust: f32,
+    /// What the air consists of. A world on AUTO shows the mix that fits its
+    /// climate; only a mix the user chose changes the planet.
+    pub gases: Composition,
+    pub gases_chosen: bool,
 }
 
 impl DerivedProperties {
     /// Isothermal molecular scale height, calibrated to terrestrial air.
-    /// Composition is not simulated; this is a bounded temperature/gravity model.
+    /// A chosen gas mix stretches or shrinks it by its molar mass.
     pub fn rayleigh_scale_height_km(&self) -> f32 {
         let rocky = (8.0
             * ((self.base_temperature_c + 273.15).max(80.0) / 288.15)
             * (9.81 / self.surface_gravity.max(0.1)))
         .clamp(1.0, 80.0);
+        let rocky = if self.gases_chosen {
+            (rocky * self.gases.relative_scale_height()).clamp(1.0, 400.0)
+        } else {
+            rocky
+        };
         if self.envelope <= 0.0 {
             return rocky;
         }
@@ -304,10 +317,46 @@ impl DerivedProperties {
         } else {
             classify_atmosphere(atmosphere_strength, planet_type)
         };
+        let chosen_gases = overrides.gases.and_then(|gases| gases.normalized());
+        let atmosphere_type = match chosen_gases {
+            Some(gases) if atmosphere_type != AtmosphereType::None => {
+                classify_gases(&gases, surface_pressure_bar)
+            }
+            _ => atmosphere_type,
+        };
         let ice_giant = 1.0 - smoothstep(ICE_GIANT_MASS, GAS_GIANT_MASS, mass);
         let giant_temperature_k = giant_effective_temperature(distance, mass);
         let mut base_temperature_c =
             compute_base_temperature(distance, atmosphere_strength, greenhouse_scale);
+        let liquid_water = smoothstep(
+            TRIPLE_POINT_PRESSURE_BAR,
+            5.0 * TRIPLE_POINT_PRESSURE_BAR,
+            surface_pressure_bar,
+        );
+        let gases_chosen = chosen_gases.is_some();
+        let auto_type = classify_pressure(surface_pressure_bar, planet_type);
+        let auto_gases = |temperature_c: f32| {
+            typical_gases(
+                auto_type,
+                distance,
+                surface_pressure_bar,
+                liquid_water,
+                temperature_c,
+            )
+        };
+        let gases = if let Some(gases) = chosen_gases {
+            // The change of the greenhouse from the air this world would have.
+            let equilibrium_k = equilibrium_temperature_k(distance);
+            let warmth = |air: &Composition| {
+                air.surface_temperature_k(equilibrium_k, surface_pressure_bar, liquid_water)
+            };
+            base_temperature_c += warmth(&gases) - warmth(&auto_gases(base_temperature_c));
+            gases
+        } else if envelope >= 0.5 {
+            Composition::GIANT
+        } else {
+            auto_gases(base_temperature_c)
+        };
         if envelope > 0.0 {
             // The 1 bar level sits ~1.3 T_eff below the radiating layer
             // (165 K on Jupiter, 134 K Saturn, 76 K Uranus).
@@ -316,11 +365,6 @@ impl DerivedProperties {
         }
         let water_inventory =
             compute_ocean_fraction(distance, mass, base_temperature_c, frost_line_au);
-        let liquid_water = smoothstep(
-            TRIPLE_POINT_PRESSURE_BAR,
-            5.0 * TRIPLE_POINT_PRESSURE_BAR,
-            surface_pressure_bar,
-        );
         let ocean_fraction = water_inventory * liquid_water;
         let water_ice = water_inventory * (1.0 - liquid_water);
         let surface_age = compute_surface_age(tectonics_factor, mass);
@@ -409,6 +453,8 @@ impl DerivedProperties {
             ice_giant,
             giant_temperature_k,
             ice_crust,
+            gases,
+            gases_chosen,
         };
         if envelope > 0.0 {
             derived.cover_with_envelope(overrides);
@@ -610,6 +656,45 @@ fn classify_pressure(pressure_bar: f32, planet_type: PlanetType) -> AtmosphereTy
     }
 }
 
+fn classify_gases(gases: &Composition, pressure_bar: f32) -> AtmosphereType {
+    if gases.co2 < 0.5 {
+        AtmosphereType::Nitrogen
+    } else if pressure_bar < 0.05 {
+        AtmosphereType::ThinCO2
+    } else {
+        AtmosphereType::ThickCO2
+    }
+}
+
+/// The air a world like this has in the solar system. Between Venus and Mars
+/// it is Earth's, with the carbon dioxide that explains the temperature.
+fn typical_gases(
+    atmosphere_type: AtmosphereType,
+    distance_au: f32,
+    pressure_bar: f32,
+    humidity: f32,
+    temperature_c: f32,
+) -> Composition {
+    let equilibrium_k = equilibrium_temperature_k(distance_au);
+    match atmosphere_type {
+        AtmosphereType::ThinCO2 | AtmosphereType::None => Composition::MARS,
+        AtmosphereType::ThickCO2 => Composition::VENUS,
+        // Carbon dioxide and water freeze out of air this cold.
+        AtmosphereType::Nitrogen if equilibrium_k < 120.0 => Composition::TITAN,
+        AtmosphereType::Nitrogen => Composition::EARTH.balanced_for(
+            temperature_c + 273.15,
+            equilibrium_k,
+            pressure_bar,
+            humidity,
+        ),
+    }
+}
+
+/// Of a planet that reflects as much light as Earth.
+fn equilibrium_temperature_k(distance_au: f32) -> f32 {
+    255.0 / distance_au.sqrt()
+}
+
 /// Surface gravity: g = GM/R², R ∝ M^0.27, so g ∝ M^0.46
 fn compute_surface_gravity(mass_earth: f32) -> f32 {
     9.81 * mass_earth.powf(0.46)
@@ -622,8 +707,7 @@ fn compute_base_temperature(
     atmosphere_strength: f32,
     greenhouse_scale: f32,
 ) -> f32 {
-    // Equilibrium temperature: T_eq = 255 / sqrt(distance) K
-    let t_eq_k = 255.0 / distance_au.sqrt();
+    let t_eq_k = equilibrium_temperature_k(distance_au);
 
     // Greenhouse warming: scales non-linearly with atmosphere strength
     // Calibrated so Earth (strength ~0.7) gets ~33K
@@ -700,6 +784,7 @@ fn compute_isolation_mass(distance_au: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gases::Gas;
 
     #[test]
     fn default_is_earth_like() {
@@ -1205,5 +1290,62 @@ mod tests {
         assert_eq!(europa.ice_crust, 1.0);
         assert_eq!(europa.airless, 1.0);
         assert_eq!(europa.envelope, 0.0);
+    }
+
+    #[test]
+    fn the_typical_air_changes_nothing_when_chosen() {
+        // Earth, Mars, Venus, Titan and a world further out than Earth.
+        for (star_distance_au, mass_earth, pressure_bar) in [
+            (1.0, 1.0, None),
+            (1.52, 0.107, None),
+            (0.723, 0.815, Some(92.0)),
+            (9.54, 0.0225, Some(1.47)),
+            (1.3, 1.0, None),
+        ] {
+            let params = PlanetParams {
+                star_distance_au,
+                mass_earth,
+                ..Default::default()
+            };
+            let mut overrides = SurfaceOverrides {
+                pressure_bar,
+                ..Default::default()
+            };
+            let auto = DerivedProperties::from_params_with(&params, &overrides);
+            overrides.gases = Some(auto.gases);
+            let chosen = DerivedProperties::from_params_with(&params, &overrides);
+            let change = chosen.base_temperature_c - auto.base_temperature_c;
+            assert!(change.abs() < 0.1, "{star_distance_au} AU: {change} K");
+            assert!((chosen.ocean_fraction - auto.ocean_fraction).abs() < 1.0e-3);
+        }
+    }
+
+    #[test]
+    fn gases_set_the_climate_and_the_height_of_the_air() {
+        let with = |gases| {
+            DerivedProperties::from_params_with(
+                &PlanetParams::default(),
+                &SurfaceOverrides {
+                    gases: Some(gases),
+                    ..Default::default()
+                },
+            )
+        };
+        let earth = with(Composition::EARTH);
+        assert!((earth.base_temperature_c - 15.0).abs() < 2.0);
+        assert!((earth.gases.co2 - 0.00042).abs() < 1.0e-6);
+        let mut without = Composition::EARTH;
+        without.set_share(Gas::CarbonDioxide, 0.0);
+        without.set_share(Gas::Methane, 0.0);
+        assert!(with(without).base_temperature_c < 5.0);
+        let mut greenhouse = Composition::EARTH;
+        greenhouse.set_share(Gas::CarbonDioxide, 0.05);
+        assert!(with(greenhouse).base_temperature_c > 30.0);
+        let hydrogen = with(Composition::GIANT);
+        assert!(hydrogen.rayleigh_scale_height_km() > 8.0 * earth.rayleigh_scale_height_km());
+        assert_eq!(
+            with(Composition::VENUS).atmosphere_type,
+            AtmosphereType::ThickCO2
+        );
     }
 }

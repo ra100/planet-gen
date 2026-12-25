@@ -544,5 +544,5 @@ R's order of 2026-12-25: glaciers and fjords, then the composition of the atmosp
 | Task | 内容 | DoD | Depends | Status |
 |------|------|-----|---------|--------|
 | 24.1 | Glaciers, fjords and lakes (`rivers/glaciers.rs`), [plan](docs/plans/2026-12-25-002-feat-glaciers-plan.md) | `ice_opens_fjords_and_leaves_lakes_above_the_sea`, `snow_outlasts_the_summer_near_the_poles_and_on_high_ground`, `hot_worlds_have_no_ice_age`; EARTH with Glaciers 0 identical to the byte | 22.12 | cc:完了 |
-| 24.2 | Atmosphere composition: choose gases and their concentrations | Gases set temperature, sky colour and pressure | 24.1 | cc:TODO |
+| 24.2 | Atmosphere composition: choose gases and their concentrations (`gases.rs`), [plan](docs/plans/2026-12-25-003-feat-gases-plan.md) | `greenhouse_tells_the_solar_system_apart`, `the_typical_air_changes_nothing_when_chosen`; AUTO identical to the byte | 24.1 | cc:完了 |
 | 24.3 | Rivers wind instead of following the grid's squares (R's feedback) | `a_bent_grid_finds_its_own_cells` | 22.12 | cc:完了 |
