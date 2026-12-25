@@ -301,6 +301,7 @@ src/
   plates.rs             -- CPU plate generation (Fibonacci sphere, Voronoi, clustering)
   tectonic_history.rs   -- Plate motion history (Euler poles, collisions, rifting)
   rivers.rs             -- Planet-wide drainage, valley carving, and river map
+  rivers/mesh.rs        -- Evenly scattered points that rivers run between
   rivers/glaciers.rs    -- Ice-age glaciers: troughs, fjords, lakes, and today's valley glaciers
   terrain_compute.rs    -- GPU terrain, wind field, and erosion pipelines
   terrain_ao.rs         -- Smooth hill-scale ambient occlusion

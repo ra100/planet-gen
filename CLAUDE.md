@@ -24,6 +24,7 @@ src/
   terrain_detail.rs — Fine terrain tiles for the part in view, added when zoomed in
   atmosphere.rs   — Sky tables: sunlight, multiple scattering and skylight for the preview shader
   rivers.rs       — Drainage network of the whole planet: carves valleys, draws the river map
+  rivers/mesh.rs  — Evenly scattered points that rivers run between, so that they follow no grid
   rivers/glaciers.rs — Ice-age glaciers on that network: troughs, fjords, lakes, today's valley glaciers
   gases.rs        — Gas mix of the air: greenhouse, scale height, scattering, ozone, smog
   mantle.rs       — Convection pattern below the plates: cuts plates from its flow, places plumes
