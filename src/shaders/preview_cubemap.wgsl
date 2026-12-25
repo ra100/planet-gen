@@ -218,6 +218,25 @@ fn plate_arrow_coverage(pos: vec3<f32>, cells_per_face: f32) -> f32 {
     return 1.0 - smooth_step(reach * 0.75, reach, across);
 }
 
+// Fine terrain where the camera looks (terrain_detail.rs): the level's tiles
+// per face side (0 = none), then per tile its atlas slot plus one, or 0.
+struct TerrainPages {
+    tiles: u32,
+    slots: array<u32>,
+}
+@group(0) @binding(12) var detail_tex: texture_2d<f32>;
+@group(0) @binding(13) var<storage, read> terrain_pages: TerrainPages;
+
+const DETAIL_TILE_POINTS: f32 = 256.0;
+
+// Height points along a cube face where the camera looks.
+fn surface_resolution() -> f32 {
+    if (terrain_pages.tiles > 0u) {
+        return f32(terrain_pages.tiles) * (DETAIL_TILE_POINTS - 1.0);
+    }
+    return f32(textureDimensions(height_tex).x);
+}
+
 // Positive cubic B-spline weights remove bilinear grid creases without
 // ringing at coasts. Four filtered taps reconstruct the 4x4 neighborhood;
 // directions outside the current face sample the adjoining cube face.
@@ -227,24 +246,44 @@ fn sample_surface_height(direction: vec3<f32>) -> f32 {
     var face_normal: vec3<f32>;
     var axis_u: vec3<f32>;
     var axis_v: vec3<f32>;
+    var face: u32;
     if (a.x >= a.y && a.x >= a.z) {
         let sign_x = select(-1.0, 1.0, p.x >= 0.0);
         face_normal = vec3<f32>(sign_x, 0.0, 0.0);
         axis_u = vec3<f32>(0.0, 0.0, -sign_x);
+        face = select(1u, 0u, p.x >= 0.0);
         axis_v = vec3<f32>(0.0, -1.0, 0.0);
     } else if (a.y >= a.z) {
         let sign_y = select(-1.0, 1.0, p.y >= 0.0);
         face_normal = vec3<f32>(0.0, sign_y, 0.0);
         axis_u = vec3<f32>(1.0, 0.0, 0.0);
         axis_v = vec3<f32>(0.0, 0.0, sign_y);
+        face = select(3u, 2u, p.y >= 0.0);
     } else {
         let sign_z = select(-1.0, 1.0, p.z >= 0.0);
         face_normal = vec3<f32>(0.0, 0.0, sign_z);
         axis_u = vec3<f32>(sign_z, 0.0, 0.0);
+        face = select(5u, 4u, p.z >= 0.0);
         axis_v = vec3<f32>(0.0, -1.0, 0.0);
     }
     let res = f32(textureDimensions(height_tex).x);
     let face_uv = vec2<f32>(dot(p, axis_u), dot(p, axis_v)) / dot(p, face_normal);
+    let tiles = terrain_pages.tiles;
+    if (tiles > 0u) {
+        // Tiles are as fine as the pixels, so linear filtering suffices.
+        // Neighbours share their edge points, so no tile needs a border.
+        let place = clamp(face_uv * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0)) * f32(tiles);
+        let tile = min(vec2<u32>(place), vec2<u32>(tiles - 1u));
+        let slot = terrain_pages.slots[(face * tiles + tile.y) * tiles + tile.x];
+        if (slot > 0u) {
+            let atlas = vec2<f32>(textureDimensions(detail_tex));
+            let columns = u32(atlas.x / DETAIL_TILE_POINTS);
+            let origin = vec2<f32>(vec2<u32>((slot - 1u) % columns, (slot - 1u) / columns));
+            let inside = (place - vec2<f32>(tile)) * (DETAIL_TILE_POINTS - 1.0) + 0.5;
+            return textureSampleLevel(detail_tex, height_sampler,
+                (origin * DETAIL_TILE_POINTS + inside) / atlas, 0.0).r;
+        }
+    }
     let texel = (face_uv * 0.5 + 0.5) * res - 0.5;
     let base = floor(texel);
     let f = fract(texel);
@@ -1262,7 +1301,7 @@ fn height_color(h: f32, ocean_level: f32) -> vec3<f32> {
 fn compute_terrain_normal(sphere_pos: vec3<f32>, geo_normal: vec3<f32>, footprint: f32) -> vec3<f32> {
     // A geodesic central difference is stable at cube seams and does not turn
     // an arbitrary texture-value delta into an unbounded limb normal.
-    let step = max(2.0 / f32(textureDimensions(height_tex).x), footprint);
+    let step = max(2.0 / surface_resolution(), footprint);
 
     // Build tangent frame in CUBEMAP space (consistent with height sampling)
     var up = vec3<f32>(0.0, 1.0, 0.0);
@@ -1532,7 +1571,7 @@ fn rocky_params() -> RockyParams {
     prm.volcanism = uniforms.rocky_volcanism;
     prm.dichotomy = uniforms.rocky_dichotomy;
     prm.lid = uniforms.rocky_lid;
-    prm.min_crater_km = 4.0 * 1.5707963 * prm.radius_km / f32(textureDimensions(height_tex).x);
+    prm.min_crater_km = 4.0 * 1.5707963 * prm.radius_km / surface_resolution();
     prm.airless = uniforms.rocky_airless;
     prm.dust = uniforms.rocky_dust;
     prm.ice = uniforms.rocky_ice;
@@ -1566,7 +1605,10 @@ fn rocky_horizon(p: vec3<f32>, direction: vec3<f32>, height: f32) -> f32 {
     let tangent = direction - p * sin_e;
     let toward = tangent / max(length(tangent), 1.0e-6);
     let tan_e = sin_e / max(sqrt(max(1.0 - sin_e * sin_e, 0.0)), 1.0e-4);
-    let texel = 2.0 / f32(textureDimensions(height_tex).x);
+    let texel = 2.0 / surface_resolution();
+    // Fine terrain starts closer; longer strides still reach as far.
+    let coarse_texel = 2.0 / f32(textureDimensions(height_tex).x);
+    let stride = 1.45 * select(1.0, pow(coarse_texel / texel, 1.0 / 13.0), coarse_texel > texel);
     let z0 = height * scale;
     let disk = 0.0093 * sqrt(max(uniforms.rocky_insolation, 0.0));
     var lit = 1.0;
@@ -1577,7 +1619,7 @@ fn rocky_horizon(p: vec3<f32>, direction: vec3<f32>, height: f32) -> f32 {
         let ray = z0 + distance * tan_e + 0.5 * distance * distance;
         let penumbra = max(distance * disk, 1.0e-6);
         lit = min(lit, clamp((ray - z) / penumbra + 0.5, 0.0, 1.0));
-        distance *= 1.45;
+        distance *= stride;
     }
     return lit;
 }

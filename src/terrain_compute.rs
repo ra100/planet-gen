@@ -284,18 +284,16 @@ impl TerrainComputePipeline {
             })
     }
 
-    /// Dispatch a single tile and read back the heightmap data.
-    pub async fn dispatch_tile(
+    /// Encodes the terrain shader for one tile, writing its heights to
+    /// `output`, row by row.
+    pub fn encode_tile(
         &self,
         gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
         plates_buffer: &wgpu::Buffer,
         params: &TerrainGenParams,
-        cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<Vec<f32>, String> {
-        let tile_size = params.resolution;
-        let total_pixels = (tile_size * tile_size) as usize;
-        let buffer_size = (total_pixels * std::mem::size_of::<f32>()) as u64;
-
+        output: &wgpu::Buffer,
+    ) {
         let params_buffer = gpu
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -303,20 +301,6 @@ impl TerrainComputePipeline {
                 contents: bytemuck::bytes_of(params),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
-
-        let output_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("terrain tile output"),
-            size: buffer_size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-
-        let staging_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("terrain tile staging"),
-            size: buffer_size,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
 
         let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("terrain tile bind group"),
@@ -332,9 +316,45 @@ impl TerrainComputePipeline {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: output_buffer.as_entire_binding(),
+                    resource: output.as_entire_binding(),
                 },
             ],
+        });
+
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("terrain tile pass"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        let groups = params.resolution.div_ceil(16);
+        pass.dispatch_workgroups(groups, groups, 1);
+    }
+
+    /// Dispatch a single tile and read back the heightmap data.
+    pub async fn dispatch_tile(
+        &self,
+        gpu: &GpuContext,
+        plates_buffer: &wgpu::Buffer,
+        params: &TerrainGenParams,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<f32>, String> {
+        let tile_size = params.resolution;
+        let total_pixels = (tile_size * tile_size) as usize;
+        let buffer_size = (total_pixels * std::mem::size_of::<f32>()) as u64;
+
+        let output_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain tile output"),
+            size: buffer_size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+
+        let staging_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain tile staging"),
+            size: buffer_size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
 
         let mut encoder = gpu
@@ -343,16 +363,7 @@ impl TerrainComputePipeline {
                 label: Some("terrain tile encoder"),
             });
 
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("terrain tile pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups(tile_size.div_ceil(16), tile_size.div_ceil(16), 1);
-        }
-
+        self.encode_tile(gpu, &mut encoder, plates_buffer, params, &output_buffer);
         encoder.copy_buffer_to_buffer(&output_buffer, 0, &staging_buffer, 0, buffer_size);
         gpu.queue.submit(Some(encoder.finish()));
 

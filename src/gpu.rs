@@ -1,5 +1,6 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Duration;
 
 #[cfg(test)]
 use std::sync::{Condvar, Mutex};
@@ -232,6 +233,55 @@ pub async fn submit_and_wait(
         let _ = sender.send(());
     });
     wait_for_callback(gpu, receiver, cancel).await
+}
+
+/// Work handed to the GPU, timed until it is done. Natively the completion
+/// only arrives while something polls the device.
+pub struct SubmittedWork {
+    submitted: web_time::Instant,
+    /// Milliseconds the GPU took, or [`Self::RUNNING`].
+    elapsed_ms: Arc<AtomicU32>,
+}
+
+impl SubmittedWork {
+    const RUNNING: u32 = u32::MAX;
+
+    /// Watches everything submitted to `queue` so far.
+    pub fn new(queue: &wgpu::Queue) -> Self {
+        let submitted = web_time::Instant::now();
+        let elapsed_ms = Arc::new(AtomicU32::new(Self::RUNNING));
+        let result = Arc::clone(&elapsed_ms);
+        queue.on_submitted_work_done(move || {
+            let elapsed = u32::try_from(submitted.elapsed().as_millis()).unwrap_or(Self::RUNNING);
+            result.store(elapsed.min(Self::RUNNING - 1), Ordering::Relaxed);
+        });
+        Self {
+            submitted,
+            elapsed_ms,
+        }
+    }
+
+    pub fn submitted(&self) -> web_time::Instant {
+        self.submitted
+    }
+
+    /// How long the work took, `None` while it runs.
+    pub fn elapsed(&self) -> Option<Duration> {
+        match self.elapsed_ms.load(Ordering::Relaxed) {
+            Self::RUNNING => None,
+            elapsed => Some(Duration::from_millis(u64::from(elapsed))),
+        }
+    }
+
+    /// Work that finished after `elapsed`, or still runs.
+    #[cfg(test)]
+    pub(crate) fn fake(submitted: web_time::Instant, elapsed: Option<Duration>) -> Self {
+        let elapsed = elapsed.map_or(Self::RUNNING, |elapsed| elapsed.as_millis() as u32);
+        Self {
+            submitted,
+            elapsed_ms: Arc::new(AtomicU32::new(elapsed)),
+        }
+    }
 }
 
 /// Shared GPU context wrapped in Arc for use across the app.

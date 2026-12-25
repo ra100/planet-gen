@@ -56,15 +56,15 @@ Drawing at half size took 3.4 to 5.5 times less time than at full size.
 
 ## Plan
 
-1. **Sharp terrain on zoom.** Keep the coarse planet as the base and always show it first. Add a
-   cache of fine tiles in one GPU texture, filled a few tiles per frame, centre first, and blended in.
-   A shader lookup uses the fine tile where there is one. Weather, rivers and exports do not change.
-   To check: seams between detail levels, frame time of the extra lookup, Chrome, ragged coasts.
+1. **Sharp terrain on zoom** (`terrain_detail.rs`, done). The coarse planet stays the base. Tiles of
+   256 points fill one 4096 × 8192 texture, 512 tiles in 64 MB, and the longest unused ones make room.
+   A page table tells the shader which tile lies where. The view sharpens as a whole once all its
+   tiles are there. Neighbouring tiles, also across cube faces, share their edge points, so there are
+   no seams. Weather, rivers and exports do not change. Turntables stay coarse, because their frames
+   look at every side of the planet.
 2. **Lighter drawing while moving** (`draft_view.rs`, done first). When a full frame takes
    over 40 ms, the viewport draws at half size during a drag, zoom or slider move, and at full
    size 150 ms after the last change. Faster GPUs always draw at full size. On the software GPU
    the same scripted drag went from 8 drawn frames to 28.
 3. **Animations.** The same tile cache, chosen from the camera's view and reused between frames.
    The preview has no perspective camera yet, so a Blender camera needs that added first.
-
-Step 1 touches the terrain texture and its shader lookup, not the weather solver.

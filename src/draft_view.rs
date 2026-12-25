@@ -2,20 +2,18 @@
 //! viewport is drawn at half size during a drag or zoom and at full size once
 //! the view has settled. A fast GPU always draws at full size.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use web_time::Instant;
+
+use crate::gpu::SubmittedWork;
 
 /// How long the view must rest before it is drawn at full size again.
 const SETTLE: Duration = Duration::from_millis(150);
 /// Full-size frames slower than this (below 25 a second) give way to drafts.
 /// Natively a finished frame is noticed one or two screen refreshes late, so
 /// the limit lies above that.
-const SLOW_FRAME_MS: u32 = 40;
-/// Stands for the time of a frame the GPU has not finished.
-const PENDING: u32 = u32::MAX;
+const SLOW_FRAME: Duration = Duration::from_millis(40);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drawing {
@@ -39,15 +37,9 @@ pub struct DraftView {
     /// When the shown draft was drawn; `None` while a full frame is shown.
     draft_drawn: Option<Instant>,
     /// The full frame the GPU is working on.
-    timing: Option<TimedFrame>,
+    timing: Option<SubmittedWork>,
     /// Whether the last timed full frame was too slow to follow the hand.
     was_slow: bool,
-}
-
-struct TimedFrame {
-    submitted: Instant,
-    /// Milliseconds the GPU took, or [`PENDING`].
-    elapsed_ms: Arc<AtomicU32>,
 }
 
 impl DraftView {
@@ -80,19 +72,9 @@ impl DraftView {
     /// Times the full frame just submitted to `queue`, unless an earlier one
     /// is still running.
     pub fn time_full_frame(&mut self, queue: &wgpu::Queue) {
-        if self.timing.is_some() {
-            return;
+        if self.timing.is_none() {
+            self.timing = Some(SubmittedWork::new(queue));
         }
-        let submitted = Instant::now();
-        let elapsed_ms = Arc::new(AtomicU32::new(PENDING));
-        self.timing = Some(TimedFrame {
-            submitted,
-            elapsed_ms: Arc::clone(&elapsed_ms),
-        });
-        queue.on_submitted_work_done(move || {
-            let elapsed = u32::try_from(submitted.elapsed().as_millis()).unwrap_or(PENDING);
-            elapsed_ms.store(elapsed.min(PENDING - 1), Ordering::Relaxed);
-        });
     }
 
     /// Whether full frames are slow, counting one that is already overdue.
@@ -100,13 +82,13 @@ impl DraftView {
         let Some(frame) = &self.timing else {
             return self.was_slow;
         };
-        match frame.elapsed_ms.load(Ordering::Relaxed) {
-            PENDING => {
-                let running = now.saturating_duration_since(frame.submitted);
-                self.was_slow || running > Duration::from_millis(u64::from(SLOW_FRAME_MS))
+        match frame.elapsed() {
+            None => {
+                let running = now.saturating_duration_since(frame.submitted());
+                self.was_slow || running > SLOW_FRAME
             }
-            elapsed => {
-                self.was_slow = elapsed > SLOW_FRAME_MS;
+            Some(elapsed) => {
+                self.was_slow = elapsed > SLOW_FRAME;
                 self.timing = None;
                 self.was_slow
             }
@@ -118,12 +100,10 @@ impl DraftView {
 mod tests {
     use super::*;
 
-    fn view_after_full_frame(elapsed_ms: u32, submitted: Instant) -> DraftView {
+    /// A view whose full frame took `elapsed`, or still runs.
+    fn view_after_full_frame(elapsed: Option<Duration>, submitted: Instant) -> DraftView {
         DraftView {
-            timing: Some(TimedFrame {
-                submitted,
-                elapsed_ms: Arc::new(AtomicU32::new(elapsed_ms)),
-            }),
+            timing: Some(SubmittedWork::fake(submitted, elapsed)),
             ..DraftView::default()
         }
     }
@@ -131,7 +111,7 @@ mod tests {
     #[test]
     fn a_slow_gpu_draws_drafts_until_the_view_settles() {
         let start = Instant::now();
-        let mut view = view_after_full_frame(300, start);
+        let mut view = view_after_full_frame(Some(Duration::from_millis(300)), start);
         assert_eq!(view.next(start, true, true), Some(Drawing::Draft));
         assert!(!view.is_timing());
 
@@ -148,7 +128,7 @@ mod tests {
     #[test]
     fn a_fast_gpu_never_draws_drafts() {
         let start = Instant::now();
-        let mut view = view_after_full_frame(SLOW_FRAME_MS, start);
+        let mut view = view_after_full_frame(Some(SLOW_FRAME), start);
         assert_eq!(view.next(start, true, true), Some(Drawing::Full));
         assert_eq!(view.next(start, false, true), None);
     }
@@ -156,16 +136,16 @@ mod tests {
     #[test]
     fn a_change_without_motion_is_drawn_at_full_size() {
         let start = Instant::now();
-        let mut view = view_after_full_frame(300, start);
+        let mut view = view_after_full_frame(Some(Duration::from_millis(300)), start);
         assert_eq!(view.next(start, true, false), Some(Drawing::Full));
     }
 
     #[test]
     fn an_overdue_frame_counts_as_slow_before_it_finishes() {
         let start = Instant::now();
-        let mut view = view_after_full_frame(PENDING, start);
+        let mut view = view_after_full_frame(None, start);
         assert_eq!(view.next(start, true, true), Some(Drawing::Full));
-        let later = start + Duration::from_millis(u64::from(SLOW_FRAME_MS) + 1);
+        let later = start + SLOW_FRAME + Duration::from_millis(1);
         assert_eq!(view.next(later, true, true), Some(Drawing::Draft));
     }
 

@@ -312,6 +312,32 @@ fn river_cubemap(gpu: &GpuContext, resolution: u32, texels: &[u8]) -> wgpu::Text
         })
 }
 
+/// An empty atlas and a page table without a level.
+fn no_detail(gpu: &GpuContext) -> (wgpu::TextureView, wgpu::Buffer) {
+    let atlas = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("no terrain detail"),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let pages = gpu
+        .device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("no terrain detail pages"),
+            contents: bytemuck::bytes_of(&[0_u32; 2]),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+    (atlas.create_view(&Default::default()), pages)
+}
+
 pub struct PreviewRenderer {
     shader_source: String,
     pipeline_layout: wgpu::PipelineLayout,
@@ -324,6 +350,10 @@ pub struct PreviewRenderer {
     synthesis_buffer: wgpu::Buffer,
     air_tables: RefCell<Option<AirTables>>,
     river_view: wgpu::TextureView,
+    /// Atlas and page table of the fine terrain, see `terrain_detail.rs`.
+    detail: (wgpu::TextureView, wgpu::Buffer),
+    /// Bound while there is no fine terrain.
+    no_detail: (wgpu::TextureView, wgpu::Buffer),
     target: wgpu::Texture,
     target_view: wgpu::TextureView,
     pub size: u32,
@@ -486,6 +516,18 @@ impl PreviewRenderer {
                             },
                             count: None,
                         },
+                        // Fine terrain: atlas and page table
+                        air_table_entry(12),
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 13,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        },
                     ],
                 });
 
@@ -519,6 +561,7 @@ impl PreviewRenderer {
             bytemuck::bytes_of(&CloudSynthesisGpu::disabled()),
         );
 
+        let no_detail = no_detail(gpu);
         let renderer = Self {
             shader_source,
             pipeline_layout,
@@ -529,6 +572,8 @@ impl PreviewRenderer {
             synthesis_buffer,
             air_tables: Default::default(),
             river_view: river_cubemap(gpu, 1, &[0; 24]),
+            detail: no_detail.clone(),
+            no_detail,
             target,
             target_view,
             size: DEFAULT_PREVIEW_SIZE,
@@ -668,6 +713,15 @@ impl PreviewRenderer {
 
     /// Weather systems and strength for cloud synthesis; see `cloud_synthesis`.
     /// A new renderer starts disabled and renders the solver field.
+    /// Draws with the fine terrain of a [`crate::terrain_detail::TerrainDetail`],
+    /// or with the height cubemap alone.
+    pub fn set_detail(&mut self, detail: Option<(&wgpu::TextureView, &wgpu::Buffer)>) {
+        self.detail = detail.map_or_else(
+            || self.no_detail.clone(),
+            |(atlas, pages)| (atlas.clone(), pages.clone()),
+        );
+    }
+
     pub fn upload_cloud_synthesis(&self, gpu: &GpuContext, synthesis: &CloudSynthesisGpu) {
         gpu.queue
             .write_buffer(&self.synthesis_buffer, 0, bytemuck::bytes_of(synthesis));
@@ -863,6 +917,14 @@ impl PreviewRenderer {
                 wgpu::BindGroupEntry {
                     binding: 11,
                     resource: wgpu::BindingResource::TextureView(&self.river_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: wgpu::BindingResource::TextureView(&self.detail.0),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: self.detail.1.as_entire_binding(),
                 },
             ],
         });

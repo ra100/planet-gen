@@ -187,6 +187,12 @@ The app opens with a tabbed control rail on the left, the 3D preview in the midd
 
 **Preview:** Drag to rotate, scroll to zoom, middle-click to pan, double-click to reset. SAVE IMAGE writes the current view, map views included, as a PNG. The view bar switches between the lit planet (ALL), texture maps (height, roughness, clouds, cloud density, cloud height, emission, normals, AO), and debug views (plates, temperature, moisture, biome, ocean/ice, boundaries, snow, wind, currents, continentality, pressure).
 
+**Close-ups:** Zooming in refines the terrain to the pixels of the screen, only for the part in view.
+
+<p align="center">
+  <img src="docs/images/closeup.png" width="900" alt="Part of the Moon at zoom 8. Left: smooth, blurry craters. Right: the same craters with sharp rims, terraces and many small craters between them">
+</p>
+
 **Undo:** UNDO and REDO in the top bar step through planet settings. A slider drag is one step, and turning or zooming the planet is none. Opening a file starts a new history.
 
 **Opening:** use LOAD, drop a planet file onto the window (on Linux this needs X11; Wayland windows do not receive drops yet), or start the app with one: `planet-gen my_planet.json`.
