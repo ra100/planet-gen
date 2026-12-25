@@ -874,16 +874,6 @@ fn rk_magma(p: vec3<f32>, seed: u32, insolation: f32, cosine: f32, crack_detail:
     return magma;
 }
 
-// Lava that wells up along steep ground, which marks plate boundaries.
-// `slope` is the height step across 0.012 of the sphere's radius.
-fn rk_boundary_glow(p: vec3<f32>, slope: f32, amount: f32) -> vec3<f32> {
-    let boundary = rk_ramp(0.015, 0.06, slope);
-    if (boundary <= 0.01) { return vec3<f32>(0.0); }
-    let flicker = snoise(p * 80.0) * 0.3 + snoise(p * 160.0) * 0.2 + 0.5;
-    let strength = boundary * amount * max(flicker, 0.2);
-    return mix(vec3<f32>(1.0, 0.3, 0.0), vec3<f32>(1.0, 0.8, 0.1), flicker) * strength * 3.0;
-}
-
 // ---- Icy crusts (Galilean and Saturnian satellites) ----
 // Water ice darkens with age as sublimation and micrometeorite gardening
 // leave a lag of non-ice material: Europa's ~60 Myr surface is bright

@@ -187,10 +187,10 @@ struct PlateMotionHeader {
     max_speed: f32,
 }
 
-/// Serialize plates for the Plates debug view. `plates` is the terrain's
+/// Serialize plates for plate_motion.wgsl. `plates` is the terrain's
 /// plate buffer (real plates, then any plate-history records); `seed` and
 /// `warp_strength` must be the values the terrain used.
-fn plate_motion_bytes(plates: &[PlateGpu], seed: u32, warp_strength: f32) -> Vec<u8> {
+pub(crate) fn plate_motion_bytes(plates: &[PlateGpu], seed: u32, warp_strength: f32) -> Vec<u8> {
     let count = crate::tectonic_history::plate_count(plates);
     let max_speed = plates[..count]
         .iter()
@@ -369,7 +369,9 @@ impl PreviewRenderer {
             concat!(
                 include_str!("shaders/rocky.wgsl"),
                 "\n",
-                include_str!("shaders/giant.wgsl")
+                include_str!("shaders/giant.wgsl"),
+                "\n",
+                include_str!("shaders/plate_motion.wgsl")
             ),
             cloud_density,
             include_str!("shaders/cloud_wind_fallback.wgsl"),
@@ -2645,7 +2647,9 @@ mod tests {
             concat!(
                 include_str!("shaders/rocky.wgsl"),
                 "\n",
-                include_str!("shaders/giant.wgsl")
+                include_str!("shaders/giant.wgsl"),
+                "\n",
+                include_str!("shaders/plate_motion.wgsl")
             ),
             include_str!("shaders/cloud_density.wgsl"),
             include_str!("shaders/cloud_wind_fallback.wgsl"),
@@ -2796,7 +2800,9 @@ fn layer_profile_oracle() {
             concat!(
                 include_str!("shaders/rocky.wgsl"),
                 "\n",
-                include_str!("shaders/giant.wgsl")
+                include_str!("shaders/giant.wgsl"),
+                "\n",
+                include_str!("shaders/plate_motion.wgsl")
             ),
             include_str!("shaders/cloud_density.wgsl"),
             include_str!("shaders/cloud_wind_fallback.wgsl"),
@@ -3001,7 +3007,9 @@ fn layer_profile_oracle() {
             concat!(
                 include_str!("shaders/rocky.wgsl"),
                 "\n",
-                include_str!("shaders/giant.wgsl")
+                include_str!("shaders/giant.wgsl"),
+                "\n",
+                include_str!("shaders/plate_motion.wgsl")
             ),
             include_str!("shaders/cloud_density.wgsl"),
             include_str!("shaders/cloud_wind_fallback.wgsl"),
@@ -3960,7 +3968,9 @@ fn layer_profile_oracle() {
             concat!(
                 include_str!("shaders/rocky.wgsl"),
                 "\n",
-                include_str!("shaders/giant.wgsl")
+                include_str!("shaders/giant.wgsl"),
+                "\n",
+                include_str!("shaders/plate_motion.wgsl")
             ),
             include_str!("shaders/cloud_density.wgsl"),
             include_str!("shaders/cloud_wind_fallback.wgsl"),

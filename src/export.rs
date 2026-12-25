@@ -20,9 +20,9 @@ use crate::export_staging::{
 use crate::gpu::{GpuContext, GpuWaitError, wait_for_callback, wait_for_callback_counted};
 use crate::openexr_writer::AtomicScanlineExrWriter;
 use crate::planet::{DerivedProperties, PlanetParams};
-use crate::plates::PlateGenParams;
+use crate::plates::{PlateGenParams, PlateGpu};
 use crate::png_writer::{AtomicScanlinePngWriter, PngRowFormat};
-use crate::preview::{GiantUniforms, PreviewUniforms, RockyUniforms};
+use crate::preview::{GiantUniforms, PreviewUniforms, RockyUniforms, plate_motion_bytes};
 use crate::rivers::RiverMap;
 use crate::storage;
 use crate::task::Pacer;
@@ -1285,8 +1285,9 @@ fn sampler_entry<'a>(binding: u32, sampler: &'a wgpu::Sampler) -> wgpu::BindGrou
 struct MapPipeline {
     pipeline: wgpu::ComputePipeline,
     bind_group_layout: wgpu::BindGroupLayout,
-    /// River map for the albedo shader; the other maps ignore it.
-    rivers: wgpu::Buffer,
+    /// River map for the albedo shader, plates for the emission shader; the
+    /// other maps ignore it.
+    extra: wgpu::Buffer,
     workgroup_size: u32,
 }
 
@@ -1612,7 +1613,7 @@ impl MapPipeline {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: self.rivers.as_entire_binding(),
+                    resource: self.extra.as_entire_binding(),
                 },
             ],
         });
@@ -1637,7 +1638,25 @@ impl MapPipeline {
             .flatten()
             .map(|&[banks, water]| [banks, water, 0, 0])
             .collect();
-        self.rivers = river_buffer(gpu, &texels);
+        self.extra = river_buffer(gpu, &texels);
+        self
+    }
+
+    /// Gives the shader the plates that the terrain was built from.
+    fn with_plates(
+        mut self,
+        gpu: &GpuContext,
+        plates: &[PlateGpu],
+        seed: u32,
+        warp_strength: f32,
+    ) -> Self {
+        self.extra = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("map plate motion"),
+                contents: &plate_motion_bytes(plates, seed, warp_strength),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
         self
     }
 
@@ -1723,7 +1742,7 @@ impl MapPipeline {
         Self {
             pipeline,
             bind_group_layout,
-            rivers: river_buffer(gpu, &[[0; 4]]),
+            extra: river_buffer(gpu, &[[0; 4]]),
             workgroup_size,
         }
     }
@@ -4525,18 +4544,25 @@ async fn export_planet(
         None
     };
     let emission_pipeline = if layers.emission {
-        Some(MapPipeline::new(
+        let pipeline = MapPipeline::new(
             gpu,
             &format!(
-                "{}\n{}\n{}\n{}\n{}",
+                "{}\n{}\n{}\n{}\n{}\n{}",
                 include_str!("shaders/cube_sphere.wgsl"),
                 include_str!("shaders/noise.wgsl"),
                 include_str!("shaders/climate.wgsl"),
                 include_str!("shaders/rocky.wgsl"),
+                include_str!("shaders/plate_motion.wgsl"),
                 include_str!("shaders/emission_map.wgsl"),
             ),
             "emission map",
             16,
+        );
+        Some(pipeline.with_plates(
+            gpu,
+            &plates,
+            terrain_params.seed,
+            terrain_params.warp_strength,
         ))
     } else {
         None
@@ -7571,6 +7597,17 @@ mod tests {
         assert!(estimated_peak_streaming_bytes(8192, 16) > MAX_OWNED_LIVE_BYTES);
     }
 
+    /// A plate on each side of z = 0, turning about y at these speeds. Over +X
+    /// they part with -1 and 1.
+    fn two_plates(north: f32, south: f32) -> [PlateGpu; 2] {
+        [(1.0, north), (-1.0, south)].map(|(z, speed)| PlateGpu {
+            center: [0.0, 0.0, z],
+            plate_type: 1.0,
+            velocity: [0.0, speed, 0.0],
+            _pad: 0.0,
+        })
+    }
+
     fn assert_map_parity<P: Pod>(
         gpu: &GpuContext,
         map_name: &str,
@@ -7590,6 +7627,11 @@ mod tests {
             "map parity",
             if map_name == "ao" { 8 } else { 16 },
         );
+        let pipeline = if map_name == "emission" {
+            pipeline.with_plates(gpu, &two_plates(-1.0, 1.0), 42, 0.7)
+        } else {
+            pipeline
+        };
         let full = TileCoordinator::new(resolution, resolution);
         let tiled = TileCoordinator::new(resolution, 32);
         let mut full_progress = ProgressTracker::new(&tx, full.tiles_per_face());
@@ -8035,7 +8077,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_map_parity(
             &gpu,
             "emission",
-            shader(include_str!("shaders/emission_map.wgsl")),
+            shader(concat!(
+                include_str!("shaders/plate_motion.wgsl"),
+                "\n",
+                include_str!("shaders/emission_map.wgsl")
+            )),
             16,
             |region| EmissionMapParams {
                 face: 0,
@@ -8059,60 +8105,72 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         );
     }
 
-    #[test]
-    fn exported_magma_glows_below_the_star() {
-        let gpu = GpuContext::new().expect("GPU init failed");
-        let resolution = 64;
+    /// The +X face of the emission map over flat land at 0.1.
+    fn emission_face(
+        gpu: &GpuContext,
+        plates: &[PlateGpu],
+        resolution: u32,
+        lava_glow: f32,
+        star: f32,
+        insolation: f32,
+    ) -> Vec<[f32; 4]> {
         let coordinator = TileCoordinator::new(resolution, resolution);
         let pipeline = MapPipeline::new(
-            &gpu,
+            gpu,
             &[
                 include_str!("shaders/cube_sphere.wgsl"),
                 include_str!("shaders/noise.wgsl"),
                 include_str!("shaders/climate.wgsl"),
                 include_str!("shaders/rocky.wgsl"),
+                include_str!("shaders/plate_motion.wgsl"),
                 include_str!("shaders/emission_map.wgsl"),
             ]
             .join("\n"),
             "emission map",
             16,
-        );
-        let heightmap = vec![0.1; (resolution * resolution) as usize];
+        )
+        .with_plates(gpu, plates, 42, 0.0);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let bytes = generate_map_tiled(
+            gpu,
+            &pipeline,
+            &vec![0.1; (resolution * resolution) as usize],
+            &coordinator,
+            |region| EmissionMapParams {
+                face: 0,
+                resolution: region.width,
+                seed: 42,
+                base_temp_c: 1700.0,
+                ocean_level: -1.0,
+                night_lights: 0.0,
+                axial_tilt_rad: 0.0,
+                tile_offset_x: region.origin_x,
+                tile_offset_y: region.origin_y,
+                full_resolution: resolution,
+                local_height: region.height,
+                lava_glow,
+                star_direction: [star, 0.0, 0.0],
+                insolation,
+                regolith: 1.0,
+                solid: 1.0,
+                _pad: [0.0; 2],
+            },
+            16,
+            &mut ProgressTracker::new(&tx, coordinator.tiles_per_face()),
+            "emission",
+            0,
+            &AtomicBool::new(false),
+        )
+        .expect("emission map");
+        bytemuck::cast_slice(&bytes).to_vec()
+    }
+
+    #[test]
+    fn exported_magma_glows_below_the_star() {
+        let gpu = GpuContext::new().expect("GPU init failed");
         // Mean colour of the +X face with the star over +X or behind it.
         let glow = |star: f32, insolation: f32| {
-            let (tx, _rx) = std::sync::mpsc::channel();
-            let bytes = generate_map_tiled(
-                &gpu,
-                &pipeline,
-                &heightmap,
-                &coordinator,
-                |region| EmissionMapParams {
-                    face: 0,
-                    resolution: region.width,
-                    seed: 42,
-                    base_temp_c: 1700.0,
-                    ocean_level: -1.0,
-                    night_lights: 0.0,
-                    axial_tilt_rad: 0.0,
-                    tile_offset_x: region.origin_x,
-                    tile_offset_y: region.origin_y,
-                    full_resolution: resolution,
-                    local_height: region.height,
-                    lava_glow: 0.0,
-                    star_direction: [star, 0.0, 0.0],
-                    insolation,
-                    regolith: 1.0,
-                    solid: 1.0,
-                    _pad: [0.0; 2],
-                },
-                16,
-                &mut ProgressTracker::new(&tx, coordinator.tiles_per_face()),
-                "emission",
-                0,
-                &AtomicBool::new(false),
-            )
-            .expect("emission map");
-            let texels: &[[f32; 4]] = bytemuck::cast_slice(&bytes);
+            let texels = emission_face(&gpu, &[], 64, 0.0, star, insolation);
             let mean = |channel: usize| {
                 texels.iter().map(|texel| texel[channel]).sum::<f32>() / texels.len() as f32
             };
@@ -8126,6 +8184,38 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         );
         assert!(night_red > 0.0 && night_red < 0.2 * day_red, "{night_red}");
         assert_eq!(glow(1.0, 7.0), [0.0; 2], "Mercury does not glow");
+    }
+
+    #[test]
+    fn lava_follows_the_boundary_of_parting_plates() {
+        let gpu = GpuContext::new().expect("GPU init failed");
+        let resolution = 256;
+        // Distance from the boundary at z = 0 of every glowing texel.
+        let lit = |plates: &[PlateGpu], lava_glow: f32| -> Vec<f32> {
+            emission_face(&gpu, plates, resolution, lava_glow, 1.0, 1.0)
+                .iter()
+                .zip(0_u32..)
+                .filter(|(texel, _)| texel[0] > 0.02)
+                .map(|(_, index)| {
+                    let coordinate = |value: u32| (value as f32 + 0.5) / resolution as f32;
+                    crate::cube_sphere::cube_to_sphere(
+                        0,
+                        coordinate(index % resolution),
+                        coordinate(index / resolution),
+                    )[2]
+                    .abs()
+                })
+                .collect()
+        };
+        let rift = lit(&two_plates(-1.0, 1.0), 1.0);
+        let farthest = rift.iter().copied().fold(0.0, f32::max);
+        assert!(!rift.is_empty(), "no lava at the rift");
+        assert!(farthest < 0.2, "lava {farthest} away from the boundary");
+        assert!(
+            lit(&two_plates(1.0, 1.0), 1.0).is_empty(),
+            "plates that move together have no volcanoes"
+        );
+        assert!(lit(&two_plates(-1.0, 1.0), 0.0).is_empty());
     }
 
     #[test]
