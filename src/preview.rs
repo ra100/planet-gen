@@ -2956,6 +2956,16 @@ fn layer_profile_oracle() {
         output[at + 5u] = climate_subpolar_low(1.0, bar);
         output[at + 6u] = climate_water_cycle(bar);
     }
+    // Open ocean around the pole, along the edge of the sea ice.
+    for (var i = 0u; i < 64u; i += 1u) {
+        let angle = f32(i) * 0.0981748;
+        let ring = vec3<f32>(0.34 * cos(angle), 0.9404254, 0.34 * sin(angle));
+        let here = climate_ice_surface(ring, -0.2, 0.0, 15.0, 0.0, 0.5, 42u, 0.7, 1.0).coverage;
+        let other = climate_ice_surface(ring, -0.2, 0.0, 15.0, 0.0, 0.5, 7u, 0.7, 1.0).coverage;
+        output[91] += here / 64.0;
+        output[92] += other / 64.0;
+        output[93] += abs(here - other) / 64.0;
+    }
 }
 "#,
         );
@@ -5871,6 +5881,17 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
             "sea ice has metre-scale freeboard"
         );
         assert_eq!(o[62], -0.2, "height export retains ocean bathymetry");
+        assert!(
+            o[91] > 0.05 && o[91] < 0.95 && o[92] > 0.05 && o[92] < 0.95,
+            "the ring follows the ice edge: {} {}",
+            o[91],
+            o[92]
+        );
+        assert!(
+            o[93] > 0.15,
+            "sea ice has its own outline on every seed: {}",
+            o[93]
+        );
         assert!(
             o[63] > 0.9 && o[64] == 0.0,
             "steep slopes cannot retain mountain snow"
