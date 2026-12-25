@@ -140,7 +140,8 @@ struct PlateInfo {
 
 // Plate history (tectonic_history.rs) appends records after the real plates:
 // a meta record (seed and feature counts as u32 bits), one record per seed
-// (position, owning plate) and two per feature. A plate with several seeds
+// (position, owning plate), two per feature and one per plume volcano
+// (position, height). A plate with several seeds
 // stores seed_start | seed_count << 16 in _pad; _pad == 0 means the plate is
 // its center alone, which is every plate when no history was simulated.
 fn has_history() -> bool {
@@ -237,6 +238,28 @@ fn history_relief(pos: vec3<f32>, ridge: f32) -> f32 {
         }
     }
     return relief;
+}
+
+// Volcanoes over the plumes of the mantle and the chains that the plates have
+// carried away from them; 0 for plates that do not follow a mantle flow.
+fn plume_volcano_count() -> u32 {
+    if (!has_history()) { return 0u; }
+    return bitcast<u32>(plates[params.num_plates].center.z);
+}
+
+// A broad swell of hot rock with one volcano on it per record.
+fn plume_relief(height: f32, pos: vec3<f32>, gravity_factor: f32) -> f32 {
+    let base = params.num_plates + 1u + history_seed_total()
+        + 2u * bitcast<u32>(plates[params.num_plates].center.y);
+    var raised = height;
+    for (var v = 0u; v < plume_volcano_count(); v++) {
+        let volcano = plates[base + v];
+        let distance = 1.0 - dot(pos, volcano.center);
+        let strength = volcano.plate_type * gravity_factor;
+        raised = hotspot_elevation(raised, distance, 0.012, 0.10 * strength);
+        raised = hotspot_elevation(raised, distance, 0.0012, 0.85 * strength);
+    }
+    return raised;
 }
 
 fn find_nearest_plates(sphere_pos: vec3<f32>) -> PlateInfo {
@@ -516,7 +539,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let seamount_h = smooth_step(0.78, 0.95, seamount) * 0.3;
     height += seamount_h * ocean_floor;
 
-    let hotspot_count = u32(3.0 + (1.0 - tect) * 5.0);
+    let from_mantle = plume_volcano_count() > 0u;
+    if (from_mantle) {
+        height = plume_relief(height, wpos, gravity_factor);
+    }
+    let hotspot_count = select(u32(3.0 + (1.0 - tect) * 5.0), 0u, from_mantle);
     let hotspot_radius = 0.02 + (1.0 - tect) * 0.04;
     let hotspot_height_val = 0.4 * gravity_factor;
     for (var h = 0u; h < hotspot_count; h++) {

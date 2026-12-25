@@ -72,6 +72,9 @@ pub struct PlanetFile {
     /// rivers existed load without them, so they keep their terrain.
     #[serde(default)]
     pub river_valleys: f32,
+    /// Plates and hotspots follow a convecting mantle (`mantle.rs`).
+    #[serde(default)]
+    pub mantle_flow: bool,
     // Atmosphere and surface history overrides (None = physics model);
     // files without them load as the physics model.
     /// Surface pressure in bar.
@@ -176,6 +179,7 @@ impl Default for PlanetFile {
             continent_size_variety: 0.35,
             geologic_time_myr: 0.0,
             river_valleys: 1.0,
+            mantle_flow: false,
             pressure_override: None,
             tectonics_override: None,
             crater_age_override: None,

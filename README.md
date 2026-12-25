@@ -138,6 +138,15 @@ The Terrain tab's Geologic time slider replays plate motion before the present d
   <img src="docs/images/plates.png" width="900" alt="Plates debug view after 1,500 Myr of plate motion, with plate boundaries and velocity arrows">
 </p>
 
+### Mantle flow
+
+Turn on Mantle flow in the Terrain tab and convection shapes the plates. They part over rising hot rock (orange), sink over cold rock (blue), and continents gather over the cold. Plumes leave chains of volcanoes (yellow dots) that trail along the motion of their plate:
+
+<p align="center">
+  <img src="docs/images/mantle.png" width="900" alt="Plates debug view with mantle flow: ridges in cyan over hot rock, trenches in red over cold rock, and a chain of volcanoes">
+  <img src="docs/images/mantle-panel.png" width="250" alt="Terrain tab with the Mantle flow switch">
+</p>
+
 ## Usage
 
 The app opens with a tabbed control rail on the left, the 3D preview in the middle, and derived properties plus export settings on the right. Sliders marked with a dot differ from their default; double-click a slider to reset it.

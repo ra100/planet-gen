@@ -303,14 +303,16 @@ Plan: [docs/plans/2026-10-17-001-feat-plate-motion-history-plan.md](docs/plans/2
 | 9b.4 | Collision history → terrain | Older planets = more complex terrain | 9b.3 | cc:完了 [e06215f] (history rides as trailing records in the plate buffer; `plates.wgsl` uses multi-seed plate distance, nearest-seed boundary normals and adds suture, arc and rift belts whose relief erodes with age) |
 | 9b.5 | Continental assembly/breakup | Supercontinents form and break with age | 9b.4 | cc:完了 [e06215f] (continental collisions merge plates; merged continents rift into diverging halves after 200–350 Myr; tests check a merge-then-split cycle and continental area within ±0.10) |
 
-### Phase 9c: Mantle Convection (future goal)
+### Phase 9c: Mantle Convection
+
+Plan: [docs/plans/2026-12-25-001-feat-mantle-convection-plan.md](docs/plans/2026-12-25-001-feat-mantle-convection-plan.md).
 
 | Task | 内容 | DoD | Depends | Status |
 |------|------|-----|---------|--------|
-| 9c.1 | Research: simplified mantle convection (Rayleigh-Bénard on sphere) | Feasibility doc | Phase 9b | cc:TODO |
-| 9c.2 | Convection cell simulation | Pattern visible in debug view | 9c.1 | cc:TODO |
-| 9c.3 | Derive plate boundaries from convection | Plates emerge from convection | 9c.2 | cc:TODO |
-| 9c.4 | Full pipeline integration | End-to-end convection-driven generation | 9c.3 | cc:TODO |
+| 9c.1 | Research: simplified mantle convection (Rayleigh-Bénard on sphere) | Feasibility doc | Phase 9b | cc:完了 |
+| 9c.2 | Convection cell simulation | Pattern visible in debug view | 9c.1 | cc:完了 |
+| 9c.3 | Derive plate boundaries from convection | Plates emerge from convection | 9c.2 | cc:完了 |
+| 9c.4 | Full pipeline integration | End-to-end convection-driven generation | 9c.3 | cc:完了 |
 
 ---
 
@@ -523,4 +525,4 @@ Small, independent improvements before the next long feature, in order of effort
 | 22.15 | Medium: more planet styles: EARLY MARS, EYEBALL, LAVA WORLD (magma ocean), SUB-NEPTUNE and IO (sulphur) presets | `a_close_star_melts_the_day_side_and_the_night_side_keeps_glowing_cracks`, `new_worlds_are_what_their_names_say`; seven older presets identical to the byte | 22.9 | cc:完了 |
 | 22.16 | Small: the emission map holds magma and the lava glow of plate boundaries, lit from the star's direction in the view | `exported_magma_glows_below_the_star`, `the_star_stands_over_the_point_that_faces_the_light`, `tile_local_gpu_maps_match_monolithic_output` | 22.15 | cc:完了 |
 | 22.17 | Medium: VOLCANIC lights up whole continents, because its glow follows any steep ground; follow the real plate boundaries instead | Glow only along boundaries, preview and export alike | - | cc:TODO |
-| 22.14 | Large: mantle convection (9c) | Own plan | - | cc:TODO |
+| 22.14 | Large: mantle convection (9c, `mantle.rs`), [plan](docs/plans/2026-12-25-001-feat-mantle-convection-plan.md) | `plates_open_over_hot_rock_and_close_over_cold_rock`, `plume_volcanoes_trail_along_the_motion_of_their_plate`, `continents_drift_over_a_living_mantle`, `without_mantle_flow_plates_are_as_before` | - | cc:完了 |

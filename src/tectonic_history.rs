@@ -13,7 +13,8 @@
 //! dispatch, export and the Plates view keep a single plate buffer. With no
 //! simulated time the records are byte-identical to the input plates.
 
-use crate::plates::PlateGpu;
+use crate::mantle::{self, Mantle, MantlePlate};
+use crate::plates::{PlateGenParams, PlateGpu, generate_plates};
 
 /// Simulation step.
 const STEP_MYR: f32 = 5.0;
@@ -30,6 +31,23 @@ const MAX_FEATURES: usize = 48;
 pub const MAX_GEOLOGIC_TIME_MYR: f32 = 3000.0;
 /// E-folding time of orogen relief under erosion.
 const EROSION_EFOLD_MYR: f32 = 600.0;
+
+/// Seeds of plates cut from the mantle flow.
+const MANTLE_SEEDS: usize = 96;
+/// Interval at which moving plates follow the drifting mantle.
+const MANTLE_UPDATE_MYR: f32 = 25.0;
+/// Upwellings that break through the plates.
+const MAX_PLUMES: usize = 8;
+/// Ages of the volcanoes a plume has left on the plate that moves over it, with
+/// their height relative to the active one.
+const PLUME_TRAIL: [(f32, f32); 6] = [
+    (0.0, 1.0),
+    (9.0, 0.88),
+    (18.0, 0.78),
+    (28.0, 0.68),
+    (39.0, 0.57),
+    (51.0, 0.46),
+];
 
 /// Marker in `plate_type` for the record that separates real plates from
 /// the seed and feature records that follow them.
@@ -93,8 +111,10 @@ pub struct TectonicHistory {
     /// (time, continental plate count) sampled every step.
     pub continental_plate_counts: Vec<(f32, usize)>,
     pub time_myr: f32,
-    /// Input plates, returned unchanged when no time was simulated.
-    initial: Vec<PlateGpu>,
+    /// Input plates, returned unchanged when no time was simulated; `None` for
+    /// plates cut from the mantle flow.
+    initial: Option<Vec<PlateGpu>>,
+    mantle: Option<Mantle>,
 }
 
 /// Number of real plates in a record slice built by `gpu_records`.
@@ -111,11 +131,50 @@ pub fn plate_records(plates: &[PlateGpu], seed: u32, geologic_time_myr: f32) -> 
     simulate(plates, seed, geologic_time_myr).gpu_records()
 }
 
+/// The plates of a planet as GPU records. With `mantle_flow` they follow the
+/// convection below them (`mantle.rs`) instead of random centres and poles, and
+/// volcano chains mark its plumes.
+pub fn planet_records(
+    params: &PlateGenParams,
+    mantle_flow: bool,
+    geologic_time_myr: f32,
+) -> Vec<PlateGpu> {
+    let plates = generate_plates(params);
+    if mantle_flow && params.tectonics_factor > 0.0 {
+        simulate_over_mantle(&plates, params, geologic_time_myr).gpu_records()
+    } else {
+        plate_records(&plates, params.seed, geologic_time_myr)
+    }
+}
+
+/// Replaces `plates` by as many plates over a convecting mantle, then lets both
+/// move for `geologic_time_myr`.
+pub fn simulate_over_mantle(
+    plates: &[PlateGpu],
+    params: &PlateGenParams,
+    geologic_time_myr: f32,
+) -> TectonicHistory {
+    let count = plates.len().min(MAX_PLATES);
+    let continents = plates.iter().filter(|p| p.plate_type > 0.5).count();
+    let mantle = Mantle::new(params.seed, count);
+    let cut = mantle::plates_over(&mantle, params, count, continents, MANTLE_SEEDS);
+    let sim = Simulation::over_mantle(mantle, cut, params);
+    run(sim, geologic_time_myr, None)
+}
+
 pub fn simulate(plates: &[PlateGpu], seed: u32, geologic_time_myr: f32) -> TectonicHistory {
-    let mut sim = Simulation::new(plates, seed);
-    let total = geologic_time_myr.clamp(0.0, MAX_GEOLOGIC_TIME_MYR);
     let moving = plates.iter().any(|p| length(p.velocity) > 0.0);
-    if total > 0.0 && moving && !plates.is_empty() {
+    let time = if moving { geologic_time_myr } else { 0.0 };
+    run(Simulation::new(plates, seed), time, Some(plates.to_vec()))
+}
+
+fn run(
+    mut sim: Simulation,
+    geologic_time_myr: f32,
+    initial: Option<Vec<PlateGpu>>,
+) -> TectonicHistory {
+    let total = geologic_time_myr.clamp(0.0, MAX_GEOLOGIC_TIME_MYR);
+    if total > 0.0 && !sim.plates.is_empty() {
         let steps = (total / STEP_MYR).ceil() as u32;
         let dt = total / steps as f32;
         for _ in 0..steps {
@@ -127,8 +186,9 @@ pub fn simulate(plates: &[PlateGpu], seed: u32, geologic_time_myr: f32) -> Tecto
         features: sim.features,
         events: sim.events,
         continental_plate_counts: sim.counts,
-        time_myr: if moving { total } else { 0.0 },
-        initial: plates.to_vec(),
+        time_myr: total,
+        initial,
+        mantle: sim.mantle,
     }
 }
 
@@ -163,8 +223,10 @@ impl TectonicHistory {
     /// stores `seed_start | seed_count << 16` in `_pad`; single-seed plates
     /// keep `_pad = 0` and their seed as `center`, exactly like plain plates.
     pub fn gpu_records(&self) -> Vec<PlateGpu> {
-        if self.time_myr <= 0.0 {
-            return self.initial.clone();
+        if self.time_myr <= 0.0
+            && let Some(initial) = &self.initial
+        {
+            return initial.clone();
         }
         let multi_seed = self.plates.iter().any(|p| p.seeds.len() > 1);
         let mut records: Vec<PlateGpu> = Vec::with_capacity(self.plates.len());
@@ -179,7 +241,7 @@ impl TectonicHistory {
                     seed_records.push(PlateGpu {
                         center: *seed,
                         plate_type: index as f32,
-                        velocity: [0.0; 3],
+                        velocity: [self.heat_below(*seed), 0.0, 0.0],
                         _pad: 0.0,
                     });
                 }
@@ -191,14 +253,15 @@ impl TectonicHistory {
                 _pad: pad,
             });
         }
-        if !multi_seed && self.features.is_empty() {
+        let volcanoes = self.plume_volcanoes();
+        if !multi_seed && self.features.is_empty() && volcanoes.is_empty() {
             return records;
         }
         records.push(PlateGpu {
             center: [
                 f32::from_bits(seed_records.len() as u32),
                 f32::from_bits(self.features.len() as u32),
-                0.0,
+                f32::from_bits(volcanoes.len() as u32),
             ],
             plate_type: META_RECORD_MARKER,
             velocity: [0.0; 3],
@@ -224,11 +287,57 @@ impl TectonicHistory {
                 _pad: 0.0,
             });
         }
+        records.extend(volcanoes.into_iter().map(|(center, height)| PlateGpu {
+            center,
+            plate_type: height,
+            velocity: [0.0; 3],
+            _pad: 0.0,
+        }));
         records
+    }
+
+    fn heat_below(&self, position: [f32; 3]) -> f32 {
+        self.mantle
+            .as_ref()
+            .map_or(0.0, |mantle| mantle.temperature(position))
+    }
+
+    /// Volcanoes over the plumes of the mantle and their extinct
+    /// predecessors, which the plate has carried away: position and height
+    /// relative to the strongest.
+    fn plume_volcanoes(&self) -> Vec<([f32; 3], f32)> {
+        let Some(mantle) = &self.mantle else {
+            return Vec::new();
+        };
+        let mut volcanoes = Vec::new();
+        for (plume, strength) in mantle.plumes(MAX_PLUMES) {
+            let Some(plate) = self
+                .plates
+                .iter()
+                .max_by(|a, b| a.closeness(plume).total_cmp(&b.closeness(plume)))
+            else {
+                continue;
+            };
+            let speed = length(plate.omega);
+            let axis = scale(plate.omega, 1.0 / speed.max(1.0e-9));
+            for (age_myr, height) in PLUME_TRAIL {
+                let carried = speed * RAD_PER_MYR_PER_OMEGA * age_myr;
+                volcanoes.push((normalize(rotate(plume, axis, carried)), strength * height));
+            }
+        }
+        volcanoes
     }
 }
 
 impl SimPlate {
+    /// Cosine of the angle to the plate's nearest seed.
+    fn closeness(&self, position: [f32; 3]) -> f32 {
+        self.seeds
+            .iter()
+            .map(|seed| dot(*seed, position))
+            .fold(-1.0, f32::max)
+    }
+
     pub fn centroid(&self) -> [f32; 3] {
         if self.seeds.len() == 1 {
             return self.seeds[0];
@@ -261,6 +370,10 @@ struct Simulation {
     base_speed: f32,
     samples: Vec<[f32; 3]>,
     step_index: u32,
+    /// Convection that drives the plates; `None` for random Euler poles.
+    mantle: Option<Mantle>,
+    mantle_speed: f32,
+    next_mantle_update_myr: f32,
 }
 
 impl Simulation {
@@ -316,14 +429,78 @@ impl Simulation {
             base_speed,
             samples: fibonacci_points(600),
             step_index: 0,
+            mantle: None,
+            mantle_speed: 0.0,
+            next_mantle_update_myr: 0.0,
         }
+    }
+
+    fn over_mantle(mantle: Mantle, plates: Vec<MantlePlate>, params: &PlateGenParams) -> Self {
+        let mut sim = Self::new(&[], params.seed);
+        sim.spacing = (4.0 * std::f32::consts::PI / plates.len().max(1) as f32).sqrt();
+        sim.target_seeds = plates.iter().map(|p| p.cells.len()).sum();
+        sim.seed_spacing = (4.0 * std::f32::consts::PI / sim.target_seeds.max(1) as f32).sqrt();
+        sim.base_speed = params.tectonics_factor * 0.5;
+        sim.plates = plates
+            .into_iter()
+            .enumerate()
+            .map(|(i, plate)| SimPlate {
+                seeds: plate.cells,
+                omega: plate.omega,
+                continental: plate.continental,
+                members: u32::from(plate.continental),
+                tenure_myr: 0.0,
+                breakup_after_myr: 200.0 + 150.0 * unit_hash(params.seed, i as u32, 11),
+                next_reorganization_myr: f32::MAX,
+            })
+            .collect();
+        sim.mantle = Some(mantle);
+        sim.mantle_speed = mantle::plate_speed(params.tectonics_factor);
+        sim.next_mantle_update_myr = MANTLE_UPDATE_MYR;
+        sim
+    }
+
+    /// Plates follow the flow below them, while continents hold back its heat.
+    fn follow_mantle(&mut self) {
+        if self.time < self.next_mantle_update_myr {
+            return;
+        }
+        let Some(mantle) = &mut self.mantle else {
+            return;
+        };
+        self.next_mantle_update_myr += MANTLE_UPDATE_MYR;
+        let plates = &self.plates;
+        mantle.evolve(MANTLE_UPDATE_MYR, |point| {
+            let closest = plates
+                .iter()
+                .max_by(|a, b| a.closeness(point).total_cmp(&b.closeness(point)));
+            f32::from(closest.is_some_and(|plate| plate.continental))
+        });
+        for plate in &mut self.plates {
+            plate.omega = mantle::rotation_over(mantle, &plate.seeds);
+        }
+        let pace = mantle::speed_scale(
+            self.plates.iter().map(|p| (p.seeds.as_slice(), p.omega)),
+            self.mantle_speed,
+        );
+        for plate in &mut self.plates {
+            plate.omega = scale(plate.omega, pace);
+        }
+        self.events.push(HistoryEvent {
+            time_myr: self.time,
+            kind: HistoryEventKind::Reorganization,
+        });
     }
 
     fn step(&mut self, dt: f32) {
         self.time += dt;
         self.step_index += 1;
         self.advect(dt);
-        self.reorganize();
+        if self.mantle.is_some() {
+            self.follow_mantle();
+        } else {
+            self.reorganize();
+        }
         self.collide();
         if self.step_index.is_multiple_of(2) {
             self.spread();
@@ -1024,5 +1201,99 @@ mod tests {
         let rotated = rotate(v, axis, 0.7);
         assert!((length(rotated) - 1.0).abs() < 1e-5);
         assert!((dot(rotated, axis) - dot(v, axis)).abs() < 1e-5);
+    }
+
+    fn earth() -> PlateGenParams {
+        PlateGenParams {
+            seed: 42,
+            mass_earth: 1.0,
+            ocean_fraction: 0.7,
+            tectonics_factor: 0.85,
+            continental_scale: 1.0,
+            num_plates_override: 0,
+            num_continents: 4,
+            continent_size_variety: 0.35,
+        }
+    }
+
+    #[test]
+    fn without_mantle_flow_plates_are_as_before() {
+        let params = earth();
+        let plates = generate_plates(&params);
+        for time in [0.0, 700.0] {
+            assert_eq!(
+                bytes(&planet_records(&params, false, time)),
+                bytes(&plate_records(&plates, params.seed, time))
+            );
+        }
+        let still = PlateGenParams {
+            tectonics_factor: 0.0,
+            ..earth()
+        };
+        assert_eq!(
+            bytes(&planet_records(&still, true, 0.0)),
+            bytes(&generate_plates(&still)),
+            "a stagnant lid has no plates to move"
+        );
+    }
+
+    #[test]
+    fn plume_volcanoes_trail_along_the_motion_of_their_plate() {
+        let params = earth();
+        let history = simulate_over_mantle(&generate_plates(&params), &params, 0.0);
+        let volcanoes = history.plume_volcanoes();
+        assert!(volcanoes.len() >= 4 * PLUME_TRAIL.len());
+        for chain in volcanoes.chunks_exact(PLUME_TRAIL.len()) {
+            let plume = chain[0].0;
+            let plate = history
+                .plates
+                .iter()
+                .max_by(|a, b| a.closeness(plume).total_cmp(&b.closeness(plume)))
+                .expect("plates exist");
+            let motion = cross(plate.omega, plume);
+            assert!(dot(sub(chain[1].0, plume), motion) > 0.0);
+            assert!(chain.windows(2).all(|pair| pair[1].1 < pair[0].1));
+        }
+        // The records carry them after the seeds and features.
+        let records = history.gpu_records();
+        let head = records[plate_count(&records)].center.map(f32::to_bits);
+        let start = plate_count(&records) + 1 + (head[0] + 2 * head[1]) as usize;
+        assert_eq!(head[2] as usize, volcanoes.len());
+        assert_eq!(records.len(), start + volcanoes.len());
+        assert_eq!(records[start].center, volcanoes[0].0);
+    }
+
+    #[test]
+    fn continents_drift_over_a_living_mantle() {
+        let params = earth();
+        let plates = generate_plates(&params);
+        let history = simulate_over_mantle(&plates, &params, 1500.0);
+        let count = |kind| history.events.iter().filter(|e| e.kind == kind).count();
+        assert!(count(HistoryEventKind::Merge) > 0, "continents meet");
+        assert!(count(HistoryEventKind::Split) > 0, "and break up again");
+        assert!(count(HistoryEventKind::Subduction) > 0);
+        assert!(history.plates.len() <= MAX_PLATES);
+        let continental: usize = history
+            .plates
+            .iter()
+            .filter(|p| p.continental)
+            .map(|p| p.seeds.len())
+            .sum();
+        let share = continental as f32 / MANTLE_SEEDS as f32;
+        assert!((0.15..0.5).contains(&share), "{share}");
+        for plate in &history.plates {
+            assert!(plate.omega.iter().all(|c| c.is_finite()));
+            assert!(
+                plate
+                    .seeds
+                    .iter()
+                    .all(|s| (length(*s) - 1.0).abs() < 1.0e-3)
+            );
+        }
+        assert_eq!(
+            bytes(&history.gpu_records()),
+            bytes(&planet_records(&params, true, 1500.0)),
+            "the same settings give the same planet"
+        );
     }
 }

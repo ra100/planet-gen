@@ -248,9 +248,11 @@ fn file_planet(gpu: &GpuContext, path: &str) -> Planet {
     let derived = scene::derived(&file);
     let ocean_level = scene::sea_level(&derived, file.water_loss);
     let terrain_ocean_level = scene::terrain_sea_level(&derived, file.water_loss);
-    let plates = generate_plates(&scene::plate_params(&file, &derived));
-    let plates =
-        planet_gen::tectonic_history::plate_records(&plates, file.seed, file.geologic_time_myr);
+    let plates = planet_gen::tectonic_history::planet_records(
+        &scene::plate_params(&file, &derived),
+        file.mantle_flow,
+        file.geologic_time_myr,
+    );
     let res = planet_gen::preview::DEFAULT_PREVIEW_SIZE;
     let mut terrain = TerrainComputePipeline::new(gpu).generate_params(
         gpu,

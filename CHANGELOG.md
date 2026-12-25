@@ -16,6 +16,9 @@ behaviour).
   plate boundaries, next to city lights.
 - Young volcanic crusts without air, far from the star, are covered in sulphur,
   in the preview and in the exported albedo.
+- Mantle flow: convection shapes the plates, gathers continents over sinking rock
+  and leaves chains of volcanoes over plumes. The PLATES view shows its heat. Off
+  by default.
 
 ### Changed
 

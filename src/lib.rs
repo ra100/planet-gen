@@ -8,6 +8,7 @@ pub mod export_staging;
 mod exr_memory;
 pub mod gpu;
 pub mod history;
+pub mod mantle;
 pub mod noise;
 pub mod openexr_writer;
 pub mod perf_evidence;

@@ -252,6 +252,41 @@ fn plate_history_lines(pos: vec3<f32>, zoom: f32) -> vec4<f32> {
     return color;
 }
 
+fn plume_volcano_count() -> u32 {
+    if (!plate_has_history()) { return 0u; }
+    return bitcast<u32>(plate_motion.plates[plate_motion.count].center.z);
+}
+
+// Heat of the mantle below: blue where rock sinks, red where it rises.
+fn mantle_heat_tint(pos: vec3<f32>) -> vec3<f32> {
+    let seeds = bitcast<u32>(plate_motion.plates[plate_motion.count].center.x);
+    var heat = 0.0;
+    var weight = 0.0;
+    for (var k = 0u; k < seeds; k++) {
+        let seed = plate_motion.plates[plate_motion.count + 1u + k];
+        let w = exp((dot(pos, seed.center) - 1.0) / 0.02);
+        heat += w * seed.omega.x;
+        weight += w;
+    }
+    heat /= max(weight, 1.0e-12);
+    let hot = mix(vec3<f32>(0.42, 0.24, 0.30), vec3<f32>(0.95, 0.38, 0.12), smooth_step(0.0, 0.9, heat));
+    return mix(hot, vec3<f32>(0.10, 0.22, 0.55), smooth_step(0.0, 0.6, -heat));
+}
+
+// Dots on the plume volcanoes, smaller with age.
+fn plume_dots(pos: vec3<f32>, size: f32) -> f32 {
+    let head = plate_motion.plates[plate_motion.count].center;
+    let base = plate_motion.count + 1u + bitcast<u32>(head.x) + 2u * bitcast<u32>(head.y);
+    var coverage = 0.0;
+    for (var v = 0u; v < plume_volcano_count(); v++) {
+        let volcano = plate_motion.plates[base + v];
+        let radius = size * volcano.plate_type;
+        coverage = max(coverage,
+            1.0 - smooth_step(radius, radius * 1.4, length(pos - volcano.center)));
+    }
+    return coverage;
+}
+
 fn plate_tint(index: u32) -> vec3<f32> {
     let h = plate_pcg_hash(index * 2654435761u + 97u);
     return vec3<f32>(
@@ -2105,7 +2140,12 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
                 if (plate_motion.count > 0u) {
                     let warped = plate_warp_position(rotated);
                     let pair = plate_nearest_pair(warped);
-                    debug_color = mix(debug_color, plate_tint(pair.a) * 0.75, 0.22);
+                    let from_mantle = plume_volcano_count() > 0u;
+                    if (from_mantle) {
+                        debug_color = mix(debug_color, mantle_heat_tint(warped), 0.6);
+                    } else {
+                        debug_color = mix(debug_color, plate_tint(pair.a) * 0.75, 0.22);
+                    }
                     if (plate_motion.plates[pair.a].plate_type > 0.5) {
                         debug_color *= 1.08;
                     }
@@ -2128,6 +2168,10 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
                     let cells = 7.0 * clamp(round(zoom), 1.0, 6.0);
                     let history = plate_history_lines(warped, zoom);
                     debug_color = mix(debug_color, history.rgb, history.w);
+                    if (from_mantle) {
+                        debug_color = mix(debug_color, vec3<f32>(0.12, 0.02, 0.05), plume_dots(warped, 0.034 / zoom));
+                        debug_color = mix(debug_color, vec3<f32>(1.0, 0.9, 0.35), plume_dots(warped, 0.022 / zoom));
+                    }
                     let arrow = plate_arrow_coverage(rotated, cells);
                     debug_color = mix(debug_color, vec3<f32>(0.97, 0.97, 0.94), arrow * 0.9);
                 } else {

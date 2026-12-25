@@ -165,7 +165,7 @@ fn generate_angular_velocities(n: usize, seed: u32, tectonics_factor: f32) -> Ve
 }
 
 /// Simple deterministic hash returning a float in [-1, 1].
-fn hash_f32(seed: u32, index: u32, channel: u32) -> f32 {
+pub(crate) fn hash_f32(seed: u32, index: u32, channel: u32) -> f32 {
     let mut h = seed
         .wrapping_mul(374761393)
         .wrapping_add(index.wrapping_mul(668265263))
