@@ -537,6 +537,7 @@ A review of the cloud layers against photographs and measurements, from Earth to
 | 23.2 | Dense air: `dense_air` (1.5 to 40 bar) weakens storms, closes and streaks the decks; HOTHOUSE at 8 bar; Venus's Y | `thick_air_quiets_the_storms_and_narrows_the_hadley_cells` | - | cc:完了 [dd7cf50] |
 | 23.3 | Giants: filtered, folded belts, bandlets, festoons, spot wake, grouped methane clouds | Geometric albedos of Jupiter, Saturn, Uranus and Neptune within 0.04 of Mallama 2017 | - | cc:完了 [dd7cf50] |
 | 23.4 | Winds and weather solver follow the air pressure: cell width, jets, contrast, rain and cloud, [plan](docs/plans/2026-12-25-005-feat-wind-pressure-plan.md) | `heavy_air_slows_the_wind_and_breaks_it_into_narrower_belts`; Earth at 1 bar unchanged | 23.2 | cc:完了 |
+| 23.5 | Snow, sea ice, plants, erosion, rivers and glaciers follow the air pressure, in the preview and in exports, [plan](docs/plans/2026-12-25-006-feat-ground-pressure-plan.md) | `ground_climate_follows_the_air_pressure`; EARTH, MARS and MOON unchanged | 23.4 | cc:完了 |
 
 ## Phase 24: Ice and Air
 

@@ -1099,7 +1099,7 @@ pub struct ErosionParams {
     pub axial_tilt_rad: f32,
     pub moisture: f32,
     pub ocean_fraction: f32,
-    pub _pad0: u32,
+    pub surface_pressure_bar: f32,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -1109,6 +1109,7 @@ pub struct ErosionClimate {
     pub axial_tilt_rad: f32,
     pub moisture: f32,
     pub ocean_fraction: f32,
+    pub surface_pressure_bar: f32,
 }
 
 impl Default for ErosionClimate {
@@ -1119,6 +1120,7 @@ impl Default for ErosionClimate {
             axial_tilt_rad: 23.5_f32.to_radians(),
             moisture: 1.0,
             ocean_fraction: 0.7,
+            surface_pressure_bar: 1.0,
         }
     }
 }
@@ -1524,7 +1526,7 @@ impl ErosionPipeline {
                         axial_tilt_rad: climate.axial_tilt_rad,
                         moisture: climate.moisture,
                         ocean_fraction: climate.ocean_fraction,
-                        _pad0: 0,
+                        surface_pressure_bar: climate.surface_pressure_bar,
                     };
                     ErosionTileBuffers {
                         tile,

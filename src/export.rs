@@ -882,7 +882,7 @@ pub struct IceMapClimate {
     pub season: f32,
     pub seed: u32,
     pub face: u32,
-    pub padding: u32,
+    pub surface_pressure_bar: f32,
 }
 
 #[repr(C)]
@@ -919,7 +919,7 @@ pub struct RoughnessMapParams {
     /// Airless surface and frozen water inventory, for the polar frost mask.
     pub airless: f32,
     pub water_ice: f32,
-    pub _pad: f32,
+    pub surface_pressure_bar: f32,
 }
 
 #[repr(C)]
@@ -942,7 +942,10 @@ pub struct AlbedoMapParams {
     pub radius_km: f32,
     /// Giant-planet cloud deck (giant.wgsl), as in the preview.
     pub giant: GiantUniforms,
-    pub _pad: [f32; 3],
+    pub surface_pressure_bar: f32,
+    /// Relative to Earth.
+    pub rotation_rate: f32,
+    pub _pad: f32,
 }
 
 #[repr(C)]
@@ -966,7 +969,8 @@ pub struct EmissionMapParams {
     pub regolith: f32,
     /// 0 under a giant's cloud deck, 1 on a solid surface.
     pub solid: f32,
-    pub _pad: [f32; 2],
+    pub surface_pressure_bar: f32,
+    pub _pad: f32,
 }
 
 #[repr(C)]
@@ -4422,6 +4426,7 @@ async fn export_planet(
         axial_tilt_rad: params.axial_tilt_deg.to_radians(),
         moisture: config.weather.moisture,
         ocean_fraction: derived.ocean_fraction,
+        surface_pressure_bar: derived.surface_pressure_bar,
     };
     if cancel.load(Ordering::Relaxed) {
         return Err("Cancelled".into());
@@ -4498,7 +4503,7 @@ async fn export_planet(
         season: config.weather.season,
         seed: params.seed,
         face,
-        padding: 0,
+        surface_pressure_bar: derived.surface_pressure_bar,
     };
     let normal_pipeline = if layers.normals {
         Some(MapPipeline::new(
@@ -4709,7 +4714,7 @@ async fn export_planet(
                 regolith: rocky.regolith,
                 airless: rocky.airless,
                 water_ice: rocky.water_ice,
-                _pad: 0.0,
+                surface_pressure_bar: derived.surface_pressure_bar,
             },
             4,
             &mut progress,
@@ -4775,7 +4780,9 @@ async fn export_planet(
                 rocky,
                 radius_km: derived.radius_km,
                 giant,
-                _pad: [0.0; 3],
+                surface_pressure_bar: derived.surface_pressure_bar,
+                rotation_rate: earth_relative_rotation_rate(derived.rotation_rate_rad_s),
+                _pad: 0.0,
             },
             16,
             &mut progress,
@@ -4974,7 +4981,8 @@ async fn export_planet(
                 insolation: rocky.insolation,
                 regolith: rocky.regolith,
                 solid: 1.0 - derived.envelope,
-                _pad: [0.0; 2],
+                surface_pressure_bar: derived.surface_pressure_bar,
+                _pad: 0.0,
             },
             16,
             &mut progress,
@@ -7965,7 +7973,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             season: 0.5,
             seed: 42,
             face: 0,
-            padding: 0,
+            surface_pressure_bar: 1.0,
         };
         assert_map_parity(
             &gpu,
@@ -8023,7 +8031,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 regolith: 0.0,
                 airless: 0.0,
                 water_ice: 0.0,
-                _pad: 0.0,
+                surface_pressure_bar: 1.0,
             },
         );
         assert_map_parity(
@@ -8047,7 +8055,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 rocky: RockyUniforms::default(),
                 radius_km: 0.0,
                 giant: GiantUniforms::default(),
-                _pad: [0.0; 3],
+                surface_pressure_bar: 1.0,
+                rotation_rate: 1.0,
+                _pad: 0.0,
             },
         );
         // Rocky material is a function of position: tiles match the whole face.
@@ -8082,7 +8092,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 rocky: moon,
                 radius_km: 1737.0,
                 giant: GiantUniforms::default(),
-                _pad: [0.0; 3],
+                surface_pressure_bar: 1.0,
+                rotation_rate: 1.0,
+                _pad: 0.0,
             },
         );
         // Rocky frost and matte regolith follow position as well.
@@ -8107,7 +8119,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 regolith: 1.0,
                 airless: 0.0,
                 water_ice: 0.1,
-                _pad: 0.0,
+                surface_pressure_bar: 1.0,
             },
         );
         assert_map_parity(
@@ -8136,7 +8148,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 insolation: 3500.0,
                 regolith: 1.0,
                 solid: 1.0,
-                _pad: [0.0; 2],
+                surface_pressure_bar: 1.0,
+                _pad: 0.0,
             },
         );
     }
@@ -8189,7 +8202,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 insolation,
                 regolith: 1.0,
                 solid: 1.0,
-                _pad: [0.0; 2],
+                surface_pressure_bar: 1.0,
+                _pad: 0.0,
             },
             16,
             &mut ProgressTracker::new(&tx, coordinator.tiles_per_face()),

@@ -18,6 +18,7 @@ mod mesh;
 use glaciers::Glaciers;
 use mesh::Mesh;
 
+use crate::climate::{hadley_edge_deg, subpolar_low_deg, temperature_contrast, water_cycle};
 use crate::cube_sphere::cube_to_sphere;
 use crate::export::direction_to_face_uv;
 use crate::task::Pacer;
@@ -34,6 +35,8 @@ pub struct Rivers {
     pub base_temp_c: f32,
     pub axial_tilt_rad: f32,
     pub ocean_fraction: f32,
+    /// Heavy air evens out temperatures, narrows the rain belts and rains less.
+    pub surface_pressure_bar: f32,
 }
 
 impl Rivers {
@@ -337,24 +340,30 @@ fn climate(direction: [f32; 3], height: f32, sea_level: f32, rivers: &Rivers) ->
     let latitude = pole.clamp(-1.0, 1.0).asin().abs();
     let degrees = latitude.to_degrees();
     let belt = |centre: f32, width: f32| (-(degrees - centre).powi(2) / width).exp();
-    let belts =
-        (200.0 * belt(0.0, 200.0) - 80.0 * belt(30.0, 60.0) + 90.0 * belt(45.0, 200.0) + 90.0
-            - 60.0 * smoothstep(65.0, 85.0, degrees))
-        .max(10.0);
+    let dry = hadley_edge_deg(1.0, 15.0, rivers.surface_pressure_bar);
+    let polar = subpolar_low_deg(1.0, rivers.surface_pressure_bar);
+    let belts = (200.0 * belt(0.0, 200.0) - 80.0 * belt(dry, 60.0)
+        + 90.0 * belt((dry + polar) * 0.5, 200.0)
+        + 90.0
+        - 60.0 * smoothstep(polar + 5.0, polar + 25.0, degrees))
+    .max(10.0);
     let supply = (0.25 + 0.75 * rivers.ocean_fraction) * (0.5 + rivers.ocean_fraction);
-    let temperature =
-        rivers.base_temp_c + 15.0 - thermal_drop(latitude) - 32.5 * (height - sea_level).max(0.0);
+    let temperature = rivers.base_temp_c + 15.0
+        - thermal_drop(latitude, rivers)
+        - 32.5 * (height - sea_level).max(0.0);
     Climate {
         latitude,
         temperature,
-        rain: 7.0 * belts * supply,
+        rain: 7.0 * belts * supply * water_cycle(rivers.surface_pressure_bar),
     }
 }
 
-/// How much colder it is than below the sun, at an angle from it.
-fn thermal_drop(angle: f32) -> f32 {
+/// How much colder it is than below the sun of an airy Earth, at an angle from
+/// it. Heavy air evens this out around its mean over the sphere, 12.95 °C.
+fn thermal_drop(angle: f32, rivers: &Rivers) -> f32 {
     let across = (angle / std::f32::consts::FRAC_PI_2).min(1.0);
-    50.0 * (0.4 * across + 0.6 * across * across)
+    let drop = 50.0 * (0.4 * across + 0.6 * across * across);
+    drop + (1.0 - temperature_contrast(rivers.surface_pressure_bar)) * (12.95 - drop)
 }
 
 /// Annual runoff in units of 400 mm, a little over Earth's mean. What warmth
@@ -1052,6 +1061,7 @@ mod tests {
         base_temp_c: 15.0,
         axial_tilt_rad: 0.41,
         ocean_fraction: 0.7,
+        surface_pressure_bar: 1.0,
     };
 
     /// A lumpy continent around +X that spreads over five cube faces, with
@@ -1175,6 +1185,15 @@ mod tests {
             at(45.0, &earth)
         );
         assert!(at(28.0, &earth) < 0.1, "{}", at(28.0, &earth));
+        // Thin air rains more. Heavy air rains less and its dry belt lies closer
+        // to the equator.
+        let under = |surface_pressure_bar: f32| Rivers {
+            surface_pressure_bar,
+            ..earth
+        };
+        assert!(at(0.0, &under(0.25)) > 1.5 * at(0.0, &earth));
+        assert!(at(0.0, &under(4.0)) < 0.5 * at(0.0, &earth));
+        assert!(at(20.0, &under(4.0)) < 0.1 * at(20.0, &earth));
         let desert = Rivers {
             ocean_fraction: 0.2,
             base_temp_c: 31.0,

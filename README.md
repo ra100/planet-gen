@@ -67,7 +67,7 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 - **Progressive erosion** — GPU hydraulic erosion with moisture-weighted intensity
 
 **Climate and surface**
-- **Hadley cell climate** — latitude-driven temperature, pressure-gradient wind with Coriolis and terrain deflection, rain shadows, continentality; wind belts, storms, rain and cloud follow rotation and air pressure from thin to Venus-like air
+- **Hadley cell climate** — latitude-driven temperature, pressure-gradient wind with Coriolis and terrain deflection, rain shadows, continentality; wind belts, storms, rain and cloud follow rotation and air pressure from thin to Venus-like air, and so do snow, sea ice and plants
 - **Whittaker biome system** — temperature × moisture lookup with altitude zonation (forest, alpine, rock, snow) and polar ice
 - **Atmosphere** — physically based sky with multiple scattering, skylight on ground and clouds, ozone-blue twilight on living worlds, and star colors from blue O-stars to red M-dwarfs
 - **Night lights** — procedural city lights with cloud occlusion and scattered glow

@@ -23,5 +23,5 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let index = id.y * params.resolution + id.x;
     let c = params.ice;
     output[index] = climate_frozen_height(p, heightmap[index], c.ocean_level,
-        c.base_temp_c, c.axial_tilt_rad, c.season, c.seed, c.ocean_fraction);
+        c.base_temp_c, c.axial_tilt_rad, c.season, c.seed, c.ocean_fraction, c.surface_pressure_bar);
 }

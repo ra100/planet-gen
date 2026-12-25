@@ -2727,7 +2727,7 @@ mod tests {
             include_str!("shaders/cloud_synthesis.wgsl"),
             include_str!("shaders/preview_cubemap.wgsl"),
             r#"
-@group(1) @binding(0) var<storage, read_write> output: array<f32, 80>;
+@group(1) @binding(0) var<storage, read_write> output: array<f32, 96>;
 
 @compute @workgroup_size(1)
 fn layer_profile_oracle() {
@@ -2739,12 +2739,12 @@ fn layer_profile_oracle() {
     output[5] = layer_profile_segment_mean(vec3<f32>(2.5, 0.0, -1.9974984), vec3<f32>(2.5, 0.0, 1.9974984), 1.0, 2.0, 1.0);
     output[6] = layer_profile_segment_mean(vec3<f32>(2.5, 0.0, 0.0), vec3<f32>(2.5, 0.0, 0.0), 1.0, 2.0, 1.0);
     let pos = vec3<f32>(1.0, 0.0, 0.0);
-    output[10] = climate_temperature(pos, 0.0, 0.0, 15.0, 0.0, 0.5);
-    output[11] = climate_temperature(pos, 0.2, 0.0, 15.0, 0.0, 0.5);
-    output[12] = climate_temperature(pos, 0.7, 0.5, 15.0, 0.0, 0.5);
-    output[13] = climate_temperature(pos, -0.5, 0.0, 15.0, 0.0, 0.5);
-    output[14] = climate_temperature(vec3<f32>(0.0, 1.0, 0.0), 0.0, 0.0, 15.0, 0.0, 0.5);
-    output[15] = climate_temperature(pos, 0.0, 0.0, 25.0, 0.0, 0.5);
+    output[10] = climate_temperature(pos, 0.0, 0.0, 15.0, 0.0, 0.5, 1.0);
+    output[11] = climate_temperature(pos, 0.2, 0.0, 15.0, 0.0, 0.5, 1.0);
+    output[12] = climate_temperature(pos, 0.7, 0.5, 15.0, 0.0, 0.5, 1.0);
+    output[13] = climate_temperature(pos, -0.5, 0.0, 15.0, 0.0, 0.5, 1.0);
+    output[14] = climate_temperature(vec3<f32>(0.0, 1.0, 0.0), 0.0, 0.0, 15.0, 0.0, 0.5, 1.0);
+    output[15] = climate_temperature(pos, 0.0, 0.0, 25.0, 0.0, 0.5, 1.0);
     output[16] = ggx_distribution(1.0, 0.1);
     output[17] = ggx_smith_visibility(0.0, 1.0, 0.1);
     let dx = vec2<f32>(0.002, 0.0);
@@ -2760,24 +2760,38 @@ fn layer_profile_oracle() {
     output[41] = low_cloud_profile(1.22, 0.5, 2.5);
     output[42] = low_cloud_profile(1.7, 0.5, 2.5);
     let pole = vec3<f32>(0.0, 1.0, 0.0);
-    let ice = climate_ice_surface(pole, 0.05, 0.0, 15.0, 0.1, 0.5, 42u, 0.7);
+    let ice = climate_ice_surface(pole, 0.05, 0.0, 15.0, 0.1, 0.5, 42u, 0.7, 1.0);
     output[52] = ice.coverage;
     output[53] = ice.height;
-    output[54] = climate_ice_surface(pole, 0.15, 0.0, 15.0, 0.1, 0.5, 42u, 0.7).height;
-    output[55] = climate_ice_surface(pole, 0.9, 0.0, 15.0, 0.1, 0.5, 42u, 0.7).coverage;
-    output[56] = climate_ice_surface(pole, 0.05, 0.0, 15.0, 0.1, 0.5, 42u, 0.0).coverage;
-    output[57] = climate_ice_surface(pos, 0.05, 0.0, 15.0, 0.1, 0.5, 42u, 0.7).coverage;
-    output[58] = climate_ice_surface(pole, 0.05, 0.0, 15.0, 0.85, 0.5, 42u, 0.7).coverage;
-    output[59] = climate_ice_surface(pole, 0.05, 0.0, 15.0, 0.1, 1.0, 42u, 0.7).height;
+    output[54] = climate_ice_surface(pole, 0.15, 0.0, 15.0, 0.1, 0.5, 42u, 0.7, 1.0).height;
+    output[55] = climate_ice_surface(pole, 0.9, 0.0, 15.0, 0.1, 0.5, 42u, 0.7, 1.0).coverage;
+    output[56] = climate_ice_surface(pole, 0.05, 0.0, 15.0, 0.1, 0.5, 42u, 0.0, 1.0).coverage;
+    output[57] = climate_ice_surface(pos, 0.05, 0.0, 15.0, 0.1, 0.5, 42u, 0.7, 1.0).coverage;
+    output[58] = climate_ice_surface(pole, 0.05, 0.0, 15.0, 0.85, 0.5, 42u, 0.7, 1.0).coverage;
+    output[59] = climate_ice_surface(pole, 0.05, 0.0, 15.0, 0.1, 1.0, 42u, 0.7, 1.0).height;
     output[60] = ice.roughness;
-    output[61] = climate_ice_surface(pole, -0.2, 0.0, 15.0, 0.1, 0.5, 42u, 0.7).height;
-    output[62] = climate_frozen_height(pole, -0.2, 0.0, 15.0, 0.1, 0.5, 42u, 0.7);
+    output[61] = climate_ice_surface(pole, -0.2, 0.0, 15.0, 0.1, 0.5, 42u, 0.7, 1.0).height;
+    output[62] = climate_frozen_height(pole, -0.2, 0.0, 15.0, 0.1, 0.5, 42u, 0.7, 1.0);
     output[63] = mountain_snow_coverage(0.8, -20.0, 100.0, 0.0);
     output[64] = mountain_snow_coverage(0.8, -20.0, 100.0, 6.0);
     let equator = vec3<f32>(1.0, 0.0, 0.0);
-    output[65] = climate_ice_surface(equator, 0.25, 0.0, -22.0, 0.1, 0.5, 42u, 0.2).coverage;
-    output[66] = climate_ice_surface(equator, 0.25, 0.0, -22.0, 0.1, 0.5, 42u, 0.0).coverage;
-    output[67] = climate_ice_surface(equator, 0.9, 0.0, -10.0, 0.1, 0.5, 42u, 0.2).coverage;
+    output[65] = climate_ice_surface(equator, 0.25, 0.0, -22.0, 0.1, 0.5, 42u, 0.2, 1.0).coverage;
+    output[66] = climate_ice_surface(equator, 0.25, 0.0, -22.0, 0.1, 0.5, 42u, 0.0, 1.0).coverage;
+    output[67] = climate_ice_surface(equator, 0.9, 0.0, -10.0, 0.1, 0.5, 42u, 0.2, 1.0).coverage;
+    for (var i = 0u; i < 3u; i += 1u) {
+        let bars = array<f32, 3>(0.25, 1.0, 10.0);
+        let bar = bars[i];
+        let at = 70u + i * 7u;
+        output[at] = climate_temperature(pos, 0.0, 0.0, 15.0, 0.0, 0.5, bar);
+        output[at + 1u] = climate_temperature(pole, 0.0, 0.0, 15.0, 0.0, 0.5, bar);
+        // Lowland and sea at 70 degrees, with little tilt.
+        let subpolar = vec3<f32>(0.0, cos(0.449), sin(0.449));
+        output[at + 2u] = climate_ice_surface(subpolar, 0.05, 0.0, 15.0, 0.1, 0.5, 42u, 0.7, bar).coverage;
+        output[at + 3u] = climate_ice_surface(subpolar, -0.2, 0.0, 15.0, 0.1, 0.5, 42u, 0.7, bar).coverage;
+        output[at + 4u] = climate_hadley_edge(1.0, 15.0, bar);
+        output[at + 5u] = climate_subpolar_low(1.0, bar);
+        output[at + 6u] = climate_water_cycle(bar);
+    }
 }
 "#,
         );
@@ -2799,13 +2813,13 @@ fn layer_profile_oracle() {
             });
         let output = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("layer profile oracle output"),
-            size: 80 * std::mem::size_of::<f32>() as u64,
+            size: 96 * std::mem::size_of::<f32>() as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("layer profile oracle readback"),
-            size: 80 * std::mem::size_of::<f32>() as u64,
+            size: 96 * std::mem::size_of::<f32>() as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -2849,7 +2863,7 @@ fn layer_profile_oracle() {
             .get_mapped_range()
             .chunks_exact(4)
             .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
-            .take(80)
+            .take(96)
             .collect();
         readback.unmap();
         values
@@ -5622,6 +5636,35 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
             o[67], 0.0,
             "only global glaciation buries tropical highlands"
         );
+    }
+
+    #[test]
+    fn ground_climate_follows_the_air_pressure() {
+        use crate::climate::{
+            hadley_edge_deg, subpolar_low_deg, temperature_contrast, water_cycle,
+        };
+        let gpu = GpuContext::new().unwrap();
+        let o = layer_profile_oracle(&gpu);
+        let [thin, earth, thick] = [&o[70..77], &o[77..84], &o[84..91]];
+        let contrast = |at: &[f32]| at[0] - at[1];
+        assert!((earth[0] - o[10]).abs() < 1e-6 && (earth[1] - o[14]).abs() < 1e-6);
+        // The global mean stays: heavy air cools the equator and warms the poles.
+        assert!(thick[0] < earth[0] && thick[1] > earth[1] + 15.0);
+        assert!(thin[0] > earth[0] && thin[1] < earth[1] - 10.0);
+        for (at, bar) in [(thin, 0.25), (earth, 1.0), (thick, 10.0)] {
+            // The rivers and glaciers on the CPU follow the same rules.
+            let anomalies = contrast(earth) - 50.0;
+            let expected = 50.0 * temperature_contrast(bar) + anomalies;
+            assert!((contrast(at) - expected).abs() < 0.01, "{bar} bar: {at:?}");
+            assert!((at[4] - hadley_edge_deg(1.0, 15.0, bar)).abs() < 0.001);
+            assert!((at[5] - subpolar_low_deg(1.0, bar)).abs() < 0.001);
+            assert!((at[6] - water_cycle(bar)).abs() < 0.001);
+        }
+        // Land ice and sea ice reach further from the poles under thin air.
+        for surface in [2, 3] {
+            assert!(thin[surface] > earth[surface] + 0.1, "{thin:?} {earth:?}");
+            assert_eq!(thick[surface], 0.0, "{thick:?}");
+        }
     }
 
     #[test]

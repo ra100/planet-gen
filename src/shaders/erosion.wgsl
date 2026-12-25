@@ -16,7 +16,7 @@ struct ErosionParams {
     axial_tilt_rad: f32,
     moisture: f32,
     ocean_fraction: f32,
-    _pad0: u32,
+    surface_pressure_bar: f32,
 }
 
 @group(0) @binding(0) var<storage, read> input_height: array<f32>;
@@ -57,20 +57,20 @@ fn annual_runoff(p: vec3<f32>, h: f32) -> f32 {
         return 0.0;
     }
     // Annual belts remain stationary when the displayed season changes.
-    let latitude = abs(climate_latitude(p, params.axial_tilt_rad)) * 57.2957795;
-    let tropical = 200.0 * exp(-latitude * latitude / 200.0);
-    let dry = -80.0 * exp(-(latitude - 30.0) * (latitude - 30.0) / 60.0);
-    let temperate = 90.0 * exp(-(latitude - 45.0) * (latitude - 45.0) / 200.0);
-    let belts = max(10.0, tropical + dry + temperate + 90.0 - 60.0 * smoothstep(65.0, 85.0, latitude));
+    let belts = climate_hadley_moisture(climate_latitude(p, params.axial_tilt_rad),
+        climate_hadley_edge(1.0, 15.0, params.surface_pressure_bar),
+        climate_subpolar_low(1.0, params.surface_pressure_bar));
     let regional = snoise(p * 3.0 + noise_seed_offset(params.seed, 73u)) * 0.5;
     let ocean_scale = 0.25 + 0.75 * clamp(params.ocean_fraction, 0.0, 1.0);
     var rain = belts * (0.775 + 0.45 * regional) + 50.0 * (regional + 0.5);
-    rain *= ocean_scale * (0.5 + params.ocean_fraction) * clamp(params.moisture, 0.0, 1.0);
+    rain *= ocean_scale * (0.5 + params.ocean_fraction) * clamp(params.moisture, 0.0, 1.0)
+        * climate_water_cycle(params.surface_pressure_bar);
     rain *= 1.0 + snoise(p * 0.7 + noise_seed_offset(params.seed, 74u)) * 0.25;
     // Elevation reduces marine supply inland; warm dry soil absorbs weak rain.
     let land_height = max(h - params.ocean_level, 0.0);
     rain *= 1.0 - 0.55 * smoothstep(0.1, 0.7, land_height);
-    let temp = climate_temperature(p, h, params.ocean_level, params.base_temp_c, params.axial_tilt_rad, 0.5);
+    let temp = climate_temperature(p, h, params.ocean_level, params.base_temp_c, params.axial_tilt_rad, 0.5,
+        params.surface_pressure_bar);
     let liquid = smoothstep(-5.0, 8.0, temp);
     let effective_rain = max(rain - mix(8.0, 28.0, smoothstep(5.0, 30.0, temp)), 0.0);
     return clamp(effective_rain / 100.0, 0.0, 2.5) * liquid;
@@ -182,7 +182,8 @@ fn erode(@builtin(global_invocation_id) id: vec3<u32>) {
     let marine_contact = select(0.0, 1.0, min_neighbor <= params.ocean_level);
     if (sand * shore * marine_contact > 0.0 && params.ocean_fraction > 0.0) {
         let p = sphere_position(id);
-        let temp = climate_temperature(p, h, params.ocean_level, params.base_temp_c, params.axial_tilt_rad, 0.5);
+        let temp = climate_temperature(p, h, params.ocean_level, params.base_temp_c, params.axial_tilt_rad, 0.5,
+            params.surface_pressure_bar);
         let waves = sand * shore * marine_contact * smoothstep(-3.0, 5.0, temp)
             / (1.0 + drainage / params.channel_threshold);
         let delta = (average - h) * 0.18 * waves;

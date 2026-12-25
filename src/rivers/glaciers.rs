@@ -160,9 +160,9 @@ fn mass_balance(
     cooling: f32,
 ) -> f32 {
     let here = climate(direction, height, sea_level, rivers);
-    let at_equator = here.temperature + thermal_drop(here.latitude) - cooling;
-    let summer = at_equator - thermal_drop((here.latitude - rivers.axial_tilt_rad).abs());
-    let winter = at_equator - thermal_drop(here.latitude + rivers.axial_tilt_rad);
+    let at_equator = here.temperature + thermal_drop(here.latitude, rivers) - cooling;
+    let summer = at_equator - thermal_drop((here.latitude - rivers.axial_tilt_rad).abs(), rivers);
+    let winter = at_equator - thermal_drop(here.latitude + rivers.axial_tilt_rad, rivers);
     let snow = here.rain * 1.0e-3 * smoothstep(-2.0, 12.0, -winter);
     snow - 0.16 * summer.max(0.0)
 }
@@ -267,6 +267,13 @@ mod tests {
         assert!(balance(&tilted, 60.0, 0.5, ICE_AGE_COOLING) > 0.0);
         assert!(balance(&tilted, 0.0, 0.1, ICE_AGE_COOLING) < 0.0);
         assert!(balance(&upright, 45.0, 3.0, 0.0) > balance(&upright, 45.0, 1.0, 0.0));
+        // Heavy air carries warmth to the poles, thin air leaves them cold.
+        let at = |surface_pressure_bar: f32| Rivers {
+            surface_pressure_bar,
+            ..tilted
+        };
+        assert!(balance(&at(10.0), 85.0, 0.5, 0.0) < 0.0);
+        assert!(balance(&at(0.25), 60.0, 0.5, 0.0) > balance(&tilted, 60.0, 0.5, 0.0));
     }
 
     #[test]
