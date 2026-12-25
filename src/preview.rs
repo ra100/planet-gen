@@ -1,6 +1,7 @@
 use crate::atmosphere::{Atmosphere, Table, Tables};
 use crate::cloud_synthesis::CloudSynthesisGpu;
 use crate::gpu::{GpuContext, PassTimer};
+use crate::pipeline_build::PipelineBuild;
 use crate::plates::PlateGpu;
 use crate::rivers::RiverMap;
 use crate::terrain_compute::TectonicTerrain;
@@ -338,12 +339,94 @@ fn no_detail(gpu: &GpuContext) -> (wgpu::TextureView, wgpu::Buffer) {
     (atlas.create_view(&Default::default()), pages)
 }
 
+/// Parts of the lit planet compiled into a pipeline, the `WITH_*` constants of
+/// `preview_cubemap.wgsl`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Parts {
+    clouds: bool,
+    giant: bool,
+    rock: bool,
+    haze: bool,
+    rings: bool,
+}
+
+impl Parts {
+    const ALL: Self = Self {
+        clouds: true,
+        giant: true,
+        rock: true,
+        haze: true,
+        rings: true,
+    };
+
+    /// What the planet of `uniforms` needs, without its clouds: about a third
+    /// of the complete shader for a planet like Earth.
+    fn without_clouds(uniforms: &PreviewUniforms) -> Self {
+        Self {
+            clouds: false,
+            giant: uniforms.giant.envelope > 0.0,
+            rock: uniforms.rocky.regolith > 0.0 || uniforms.rocky.airless > 0.0,
+            haze: uniforms.haze > 0.0,
+            rings: uniforms.ring_inner > 0.0,
+        }
+    }
+
+    fn apply(self, source: &str) -> String {
+        let parts = [
+            ("CLOUDS", self.clouds),
+            ("GIANT", self.giant),
+            ("ROCK", self.rock),
+            ("HAZE", self.haze),
+            ("RINGS", self.rings),
+        ];
+        let mut source = source.to_owned();
+        for (name, _) in parts.into_iter().filter(|&(_, included)| !included) {
+            source = source.replace(
+                &format!("const WITH_{name}: bool = true;"),
+                &format!("const WITH_{name}: bool = false;"),
+            );
+        }
+        source
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PipelineKey {
+    format: wgpu::TextureFormat,
+    view_mode: u32,
+    parts: Parts,
+}
+
+enum PipelineSlot {
+    Building(PipelineBuild),
+    Ready(wgpu::RenderPipeline),
+}
+
+impl PipelineSlot {
+    fn is_ready(&self) -> bool {
+        match self {
+            Self::Building(build) => build.is_ready(),
+            Self::Ready(_) => true,
+        }
+    }
+}
+
+/// How much of a view [`PreviewRenderer::render_interactive`] can draw without
+/// waiting for the shader compiler.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Compiled {
+    #[default]
+    Nothing,
+    /// The lit planet without clouds and their shadows.
+    WithoutClouds,
+    Everything,
+}
+
 pub struct PreviewRenderer {
-    shader_source: String,
+    shader_source: Arc<str>,
     pipeline_layout: wgpu::PipelineLayout,
-    /// Built on first use, by target format and view; see
-    /// [`PreviewRenderer::pipeline`].
-    pipelines: RefCell<HashMap<(wgpu::TextureFormat, u32), wgpu::RenderPipeline>>,
+    /// Built on first use, or ahead of it by [`PreviewRenderer::compile_for`].
+    pipelines: RefCell<HashMap<PipelineKey, PipelineSlot>>,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     plate_buffer: wgpu::Buffer,
@@ -562,8 +645,8 @@ impl PreviewRenderer {
         );
 
         let no_detail = no_detail(gpu);
-        let renderer = Self {
-            shader_source,
+        Self {
+            shader_source: shader_source.into(),
             pipeline_layout,
             pipelines: Default::default(),
             bind_group_layout,
@@ -577,79 +660,92 @@ impl PreviewRenderer {
             target,
             target_view,
             size: DEFAULT_PREVIEW_SIZE,
-        };
-        // Compile the lit planet now rather than on the first frame.
-        renderer.pipeline(gpu, Self::INTERACTIVE_FORMAT, 0);
-        renderer
+        }
     }
 
     /// egui expects display-encoded UNORM texels. The display entry point
     /// encodes explicitly; an sRGB sampling view would decode them again.
     const INTERACTIVE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-    /// The pipeline that draws `view_mode` into a target of `format`.
+    /// Compiles what the view of `uniforms` needs in the background, and says
+    /// what can be drawn already. The lit planet starts with a small pipeline
+    /// for this planet alone, which leaves the clouds out.
+    pub fn compile_for(&self, gpu: &GpuContext, uniforms: &PreviewUniforms) -> Compiled {
+        let complete = PipelineKey {
+            format: Self::INTERACTIVE_FORMAT,
+            view_mode: uniforms.view_mode,
+            parts: Parts::ALL,
+        };
+        let mut pipelines = self.pipelines.borrow_mut();
+        // A slider can ask for one small pipeline after the other.
+        let small_one_underway = pipelines
+            .iter()
+            .any(|(key, slot)| key.parts != Parts::ALL && !slot.is_ready());
+        let mut compile = |key: PipelineKey| {
+            if small_one_underway && key.parts != Parts::ALL {
+                return false;
+            }
+            pipelines
+                .entry(key)
+                .or_insert_with(|| {
+                    log::debug!("compiling {key:?}");
+                    let (source, layout) = (
+                        Arc::clone(&self.shader_source),
+                        self.pipeline_layout.clone(),
+                    );
+                    let device = gpu.device.clone();
+                    PipelineSlot::Building(PipelineBuild::start(move || {
+                        create_pipeline(&device, &source, &layout, key)
+                    }))
+                })
+                .is_ready()
+        };
+        if compile(complete) {
+            Compiled::Everything
+        } else if uniforms.view_mode == 0
+            && compile(PipelineKey {
+                parts: Parts::without_clouds(uniforms),
+                ..complete
+            })
+        {
+            Compiled::WithoutClouds
+        } else {
+            Compiled::Nothing
+        }
+    }
+
+    /// The pipeline that draws the view of `uniforms` into a target of
+    /// `format`: the complete one, or the one without clouds while only that is
+    /// ready. Waits for the compiler if there is neither.
     fn pipeline(
         &self,
         gpu: &GpuContext,
         format: wgpu::TextureFormat,
-        view_mode: u32,
+        uniforms: &PreviewUniforms,
     ) -> wgpu::RenderPipeline {
-        self.pipelines
-            .borrow_mut()
-            .entry((format, view_mode))
-            .or_insert_with(|| self.create_pipeline(gpu, format, view_mode))
-            .clone()
-    }
-
-    fn create_pipeline(
-        &self,
-        gpu: &GpuContext,
-        format: wgpu::TextureFormat,
-        view_mode: u32,
-    ) -> wgpu::RenderPipeline {
-        let source = self.shader_source.replace(
-            "const VIEW: u32 = 0u;",
-            &format!("const VIEW: u32 = {view_mode}u;"),
-        );
-        let shader = gpu
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("preview cubemap shader"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            });
-        gpu.device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("preview pipeline"),
-                layout: Some(&self.pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(if format == Self::INTERACTIVE_FORMAT {
-                        "fs_main_display"
-                    } else {
-                        "fs_main"
-                    }),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview: None,
-                cache: None,
-            })
+        let complete = PipelineKey {
+            format,
+            view_mode: uniforms.view_mode,
+            parts: Parts::ALL,
+        };
+        let without_clouds = PipelineKey {
+            parts: Parts::without_clouds(uniforms),
+            ..complete
+        };
+        let mut pipelines = self.pipelines.borrow_mut();
+        let is_ready = |key| pipelines.get(key).is_some_and(PipelineSlot::is_ready);
+        let key = if !is_ready(&complete) && is_ready(&without_clouds) {
+            without_clouds
+        } else {
+            complete
+        };
+        let pipeline = match pipelines.remove(&key) {
+            Some(PipelineSlot::Ready(pipeline)) => pipeline,
+            Some(PipelineSlot::Building(build)) => build.finish(),
+            None => create_pipeline(&gpu.device, &self.shader_source, &self.pipeline_layout, key),
+        };
+        pipelines.insert(key, PipelineSlot::Ready(pipeline.clone()));
+        pipeline
     }
 
     fn create_target(gpu: &GpuContext, size: u32) -> (wgpu::Texture, wgpu::TextureView) {
@@ -766,7 +862,7 @@ impl PreviewRenderer {
         self.encode_render(
             gpu,
             &mut encoder,
-            &self.pipeline(gpu, Self::INTERACTIVE_FORMAT, uniforms.view_mode),
+            &self.pipeline(gpu, Self::INTERACTIVE_FORMAT, uniforms),
             uniforms,
             cubemap_view,
             cloud_view,
@@ -1165,7 +1261,7 @@ impl PreviewRenderer {
         self.encode_render(
             gpu,
             &mut encoder,
-            &self.pipeline(gpu, wgpu::TextureFormat::Rgba8UnormSrgb, uniforms.view_mode),
+            &self.pipeline(gpu, wgpu::TextureFormat::Rgba8UnormSrgb, uniforms),
             uniforms,
             cubemap_view,
             cloud_view,
@@ -1208,7 +1304,7 @@ impl PreviewRenderer {
         self.encode_render(
             gpu,
             &mut encoder,
-            &self.pipeline(gpu, Self::INTERACTIVE_FORMAT, uniforms.view_mode),
+            &self.pipeline(gpu, Self::INTERACTIVE_FORMAT, uniforms),
             uniforms,
             cubemap_view,
             cloud_view,
@@ -1224,6 +1320,65 @@ impl PreviewRenderer {
             Ok(read_rows(&readback, size))
         }
     }
+}
+
+fn create_pipeline(
+    device: &wgpu::Device,
+    shader_source: &str,
+    layout: &wgpu::PipelineLayout,
+    PipelineKey {
+        format,
+        view_mode,
+        parts,
+    }: PipelineKey,
+) -> wgpu::RenderPipeline {
+    let started = web_time::Instant::now();
+    let source = parts.apply(shader_source).replace(
+        "const VIEW: u32 = 0u;",
+        &format!("const VIEW: u32 = {view_mode}u;"),
+    );
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("preview cubemap shader"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("preview pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(if format == PreviewRenderer::INTERACTIVE_FORMAT {
+                "fs_main_display"
+            } else {
+                "fs_main"
+            }),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    });
+    log::info!(
+        "preview pipeline of view {view_mode}, clouds {}: {:.0}ms",
+        parts.clouds,
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    pipeline
 }
 
 /// Bytes per row of an RGBA8 copy, padded as buffer copies require.
@@ -2800,6 +2955,16 @@ fn layer_profile_oracle() {
         output[at + 4u] = climate_hadley_edge(1.0, 15.0, bar);
         output[at + 5u] = climate_subpolar_low(1.0, bar);
         output[at + 6u] = climate_water_cycle(bar);
+    }
+    // Open ocean around the pole, along the edge of the sea ice.
+    for (var i = 0u; i < 64u; i += 1u) {
+        let angle = f32(i) * 0.0981748;
+        let ring = vec3<f32>(0.34 * cos(angle), 0.9404254, 0.34 * sin(angle));
+        let here = climate_ice_surface(ring, -0.2, 0.0, 15.0, 0.0, 0.5, 42u, 0.7, 1.0).coverage;
+        let other = climate_ice_surface(ring, -0.2, 0.0, 15.0, 0.0, 0.5, 7u, 0.7, 1.0).coverage;
+        output[91] += here / 64.0;
+        output[92] += other / 64.0;
+        output[93] += abs(here - other) / 64.0;
     }
 }
 "#,
@@ -4771,6 +4936,88 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     #[test]
+    fn the_first_picture_shows_the_same_planet_without_clouds() {
+        let gpu = GpuContext::new().expect("GPU init failed");
+        let complete = PreviewRenderer::new(&gpu);
+        let terrain = TectonicTerrain {
+            faces: std::array::from_fn(|face| {
+                (0..1024)
+                    .map(|i| ((i * 37 + face * 11) % 97) as f32 / 97.0 - 0.4)
+                    .collect()
+            }),
+            resolution: 32,
+        };
+        let earth = uniforms();
+        let planets = [
+            earth,
+            PreviewUniforms {
+                rocky: RockyUniforms {
+                    regolith: 1.0,
+                    airless: 1.0,
+                    crater_age_gyr: 4.0,
+                    ..earth.rocky
+                },
+                ring_inner: 1.3,
+                ring_outer: 2.0,
+                ..earth
+            },
+            PreviewUniforms {
+                giant: GiantUniforms {
+                    envelope: 1.0,
+                    ..earth.giant
+                },
+                haze: 0.3,
+                ..earth
+            },
+        ];
+        for planet in planets {
+            let key = PipelineKey {
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                view_mode: 0,
+                parts: Parts::without_clouds(&planet),
+            };
+            let first = PreviewRenderer::new(&gpu);
+            first.pipelines.borrow_mut().insert(
+                key,
+                PipelineSlot::Ready(create_pipeline(
+                    &gpu.device,
+                    &first.shader_source,
+                    &first.pipeline_layout,
+                    key,
+                )),
+            );
+            let clouds_hidden = PreviewUniforms {
+                show_clouds: 0.0,
+                show_cloud_shadows: 0.0,
+                ..planet
+            };
+            let view = first.upload_terrain(&gpu, &terrain);
+            let expected = complete.render(&gpu, &clouds_hidden, &view, None, None, 128);
+            let shown = first.render(&gpu, &planet, &view, None, None, 128);
+            let largest_step = shown
+                .iter()
+                .zip(&expected)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max();
+            assert!(largest_step <= Some(1), "{:?}: {largest_step:?}", key.parts);
+        }
+    }
+
+    #[test]
+    fn the_shader_has_every_part_that_can_be_left_out() {
+        let source = include_str!("shaders/preview_cubemap.wgsl");
+        assert_eq!(Parts::ALL.apply(source), source);
+        let none = Parts {
+            clouds: false,
+            giant: false,
+            rock: false,
+            haze: false,
+            rings: false,
+        };
+        assert_eq!(none.apply(source).matches(": bool = false;").count(), 5);
+    }
+
+    #[test]
     fn land_material_fixtures_are_deterministic_and_keep_dry_summits_rougher() {
         let gpu = GpuContext::new().expect("GPU init failed");
         let renderer = PreviewRenderer::new(&gpu);
@@ -5634,6 +5881,17 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
             "sea ice has metre-scale freeboard"
         );
         assert_eq!(o[62], -0.2, "height export retains ocean bathymetry");
+        assert!(
+            o[91] > 0.05 && o[91] < 0.95 && o[92] > 0.05 && o[92] < 0.95,
+            "the ring follows the ice edge: {} {}",
+            o[91],
+            o[92]
+        );
+        assert!(
+            o[93] > 0.15,
+            "sea ice has its own outline on every seed: {}",
+            o[93]
+        );
         assert!(
             o[63] > 0.9 && o[64] == 0.0,
             "steep slopes cannot retain mountain snow"

@@ -49,6 +49,7 @@ Chrome compiles pipelines in its GPU process and kills that process when one com
 
 - Compute shared values once before a loop instead of in the helpers it calls (`Catalyst` in `weather_field.wgsl`).
 - Keep alternatives that never run together in separate pipelines. `PreviewRenderer` builds one per view, on first use (`VIEW` in `preview_cubemap.wgsl`).
+- The planet's shader compiles in the background (`src/pipeline_build.rs`). wgpu only has the blocking call, so `src/pipeline_build.js` replaces `createRenderPipeline` by `createRenderPipelineAsync` for it and puts the finished pipeline in place when it is first used. Compute pipelines still compile through the blocking call, so keep them small.
 - The console's "pipelines ready" time does not include compilation. Time `createComputePipelineAsync` in the browser instead.
 
 ## How the code is split
@@ -56,6 +57,7 @@ Chrome compiles pipelines in its GPU process and kills that process when one com
 GPU readbacks are `async` everywhere, because a browser page cannot block. The desktop wraps them in `pollster::block_on`. The rest of the platform split sits in a few modules:
 
 - `src/web.rs` — WebGPU setup, loading and failure screen, downloads
+- `src/pipeline_build.rs` — shaders that compile in the background
 - `src/task.rs` — background jobs: threads on the desktop, browser tasks on the web
 - `src/storage.rs` — export files: disk and mmap on the desktop, memory on the web
 - `src/exr_memory.rs`, `src/zip_store.rs` — EXR and ZIP writers for the web

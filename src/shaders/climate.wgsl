@@ -28,9 +28,13 @@ fn climate_sea_level_temperature(
     drop += (1.0 - climate_contrast(pressure)) * (12.95 - drop);
     // These stationary regional anomalies are shared with weather/export;
     // they do not change when the viewing direction or cloud seed changes.
-    let local_anomaly = snoise(pos * 2.0) * 2.0;
-    let regional_anomaly = snoise(pos * 0.6 + vec3<f32>(0.0, 400.0, 0.0)) * 4.0;
-    return base_temp_c + 15.0 - drop + local_anomaly + regional_anomaly;
+    return base_temp_c + 15.0 - drop
+        + climate_regional_anomaly(pos, vec3<f32>(0.0), vec3<f32>(0.0, 400.0, 0.0));
+}
+
+// Warm and cold regions as wide as a continent, in C.
+fn climate_regional_anomaly(pos: vec3<f32>, near: vec3<f32>, far: vec3<f32>) -> f32 {
+    return snoise(pos * 2.0 + near) * 2.0 + snoise(pos * 0.6 + far) * 4.0;
 }
 
 fn climate_temperature(
@@ -169,6 +173,36 @@ struct IceMapClimate {
     surface_pressure_bar: f32,
 }
 
+// Meanders and eddies along the edge of the sea ice, as a temperature offset
+// in C. Currents fold the pack into lobes of about 1000 km and filaments down
+// to 60 km. Longer waves stay weak: three or four of them around a pole make
+// the pack a polygon. Winds pack its edge tight on some sides and fray it on
+// others. Zero mean, so the ice keeps its area.
+fn climate_sea_ice_eddies(p: vec3<f32>, seed: u32) -> f32 {
+    let offset = noise_seed_offset(seed, 77u);
+    let warp = vec3<f32>(
+        snoise(p * 6.0 + offset.yzx), snoise(p * 6.0 + offset.zxy), snoise(p * 6.0 - offset));
+    let q = p + warp * 0.03;
+    // Each octave is turned against the last, so that no lattice lines up.
+    let turn = mat3x3<f32>(0.0, 0.8, 0.6, -0.8, 0.36, -0.48, -0.6, -0.48, 0.64);
+    let q1 = turn * q;
+    let q2 = turn * q1;
+    let q3 = turn * q2;
+    let q4 = turn * q3;
+    let fray = mix(0.5, 1.5, ice_ramp(-0.5, 0.6, snoise(p * 3.0 + offset.zyx)));
+    return 1.2 * snoise(q * 5.0 + offset) + 2.4 * snoise(q1 * 10.0 + offset)
+        + fray * (1.3 * snoise(q2 * 22.0 + offset) + 0.7 * snoise(q3 * 50.0 + offset)
+            + 0.35 * snoise(q4 * 110.0 + offset));
+}
+
+// How far the water at the surface is from the temperature of the air above it,
+// in C. The climate's regions are the same on every planet, so they drew one
+// and the same outline around every pole; the sea has regions of its own.
+fn climate_sea_ice_offset(p: vec3<f32>, seed: u32) -> f32 {
+    return climate_regional_anomaly(p, noise_seed_offset(seed, 75u), noise_seed_offset(seed, 76u))
+        - climate_regional_anomaly(p, vec3<f32>(0.0), vec3<f32>(0.0, 400.0, 0.0));
+}
+
 // Equilibrium envelope, not a time-integrated ice-flow solver. Land ice uses
 // annual snowfall minus warm-season melt; sea ice uses the saline freezing
 // point. Heights retain the climate convention of one terrain unit = 5 km.
@@ -198,11 +232,17 @@ fn climate_ice_surface(
     }
     var ice: IceSurface;
     if (bed < sea) {
-        ice.coverage = ice_ramp(-1.8, -5.0, current) * water;
-        let thickness_m = clamp(0.3 + 0.12 * max(-1.8 - current, 0.0), 0.0, 4.0);
+        var surface = current + climate_sea_ice_offset(p, seed);
+        // Water far warmer or colder than the ice edge does not show the eddies.
+        let from_edge = abs(surface + 2.6);
+        if (from_edge < 8.0) {
+            surface += climate_sea_ice_eddies(p, seed) * ice_ramp(8.0, 4.0, from_edge);
+        }
+        ice.coverage = ice_ramp(-1.8, -3.4, surface) * water;
+        let thickness_m = clamp(0.3 + 0.12 * max(-1.8 - surface, 0.0), 0.0, 4.0);
         // Hydrostatic freeboard is about a tenth of total sea-ice thickness.
         ice.height = sea + ice.coverage * thickness_m * 0.1 / 5000.0;
-        ice.snow = ice_ramp(-3.0, -14.0, current) * (1.0 - 0.75 * bare);
+        ice.snow = ice_ramp(-3.0, -14.0, surface) * (1.0 - 0.75 * bare);
         ice.roughness = mix(0.28, 0.68, ice.snow);
         return ice;
     }

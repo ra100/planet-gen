@@ -13,7 +13,7 @@ use crate::history::{History, Rebuild, rebuild_between, same_planet};
 use crate::planet::{DerivedProperties, PlanetParams, SurfaceOverrides};
 use crate::planet_file::{self, PlanetFile};
 use crate::presets;
-use crate::preview::{PreviewRenderer, PreviewUniforms};
+use crate::preview::{Compiled, PreviewRenderer, PreviewUniforms};
 use crate::rivers::{RiverMap, RiverNetwork, Rivers, Winds};
 use crate::scene;
 use crate::task::Pending;
@@ -59,6 +59,9 @@ struct ErosionJob {
 
 /// Side of a saved viewport picture, unless the viewport itself is larger.
 const SAVED_IMAGE_SIZE: u32 = 2048;
+
+/// How often the app looks whether a shader has compiled.
+const COMPILE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Range of a gas slider. Below the top so that the other gases keep their
 /// proportions while one is dragged.
@@ -162,6 +165,8 @@ pub struct PlanetGenApp {
     terrain_pending: bool, // true = overlay painted, next frame does the work
     terrain_start: Option<web_time::Instant>, // when terrain gen started (for overlay delay)
     needs_render: bool,    // just re-render sphere from cached cubemap
+    /// How much of the planet the shader compiler has finished.
+    compiled: Compiled,
     draft_view: DraftView, // half-size drawing while the view moves
     cached_cubemap_view: Option<wgpu::TextureView>,
     /// Fine terrain for the part in view.
@@ -288,10 +293,6 @@ impl PlanetGenApp {
         crate::web::report_device_loss(&gpu.device);
         let started = web_time::Instant::now();
         let preview_renderer = PreviewRenderer::new(&gpu);
-        log::info!(
-            "preview pipeline: {:.0}ms",
-            started.elapsed().as_secs_f64() * 1000.0
-        );
         let texture_id = render_state.renderer.write().register_native_texture(
             &gpu.device,
             preview_renderer.target_view(),
@@ -388,6 +389,7 @@ impl PlanetGenApp {
             terrain_pending: false,
             terrain_start: None,
             needs_render: true,
+            compiled: Compiled::Nothing,
             draft_view: DraftView::default(),
             cached_cubemap_view: None,
             terrain_detail,
@@ -898,6 +900,28 @@ impl PlanetGenApp {
         self.needs_render = false;
     }
 
+    /// Compiles the shader of the chosen view in the background. False while
+    /// there is nothing to draw it with; the last picture stays until then.
+    fn compile_shaders(&mut self, ctx: &egui::Context) -> bool {
+        let compiled = self
+            .preview_renderer
+            .compile_for(&self.gpu, &self.build_uniforms());
+        if compiled != self.compiled {
+            self.compiled = compiled;
+            self.needs_render = true;
+        }
+        if compiled != Compiled::Everything {
+            ctx.request_repaint_after(COMPILE_POLL);
+            // The app says itself what compiles, once the browser has caught up
+            // with the smaller shaders and shows its frames.
+            #[cfg(target_arch = "wasm32")]
+            self.gpu
+                .queue
+                .on_submitted_work_done(crate::web::hide_loading);
+        }
+        compiled != Compiled::Nothing
+    }
+
     /// Draws the viewport when it is out of date: lighter while the user moves
     /// the view on a slow GPU, then again at full size once it has settled.
     fn draw_viewport(&mut self, ctx: &egui::Context) {
@@ -905,6 +929,9 @@ impl PlanetGenApp {
             // Natively the work's completion only arrives through a poll. A
             // lost device reports through its own handler.
             let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+        }
+        if !self.compile_shaders(ctx) {
+            return;
         }
         let moving = ctx.input(|i| {
             i.pointer.any_down()
@@ -959,6 +986,7 @@ impl PlanetGenApp {
     /// complete to photograph until it ends.
     fn can_save_image(&self) -> bool {
         self.cached_cubemap_view.is_some()
+            && self.compiled == Compiled::Everything
             && self.export_handle.is_none()
             && self.image_job.is_none()
             && !self.gpu_failed.load(Ordering::Relaxed)
@@ -1038,6 +1066,7 @@ impl PlanetGenApp {
         self.turntable.is_none()
             && self.export_handle.is_none()
             && !self.planet_is_building()
+            && self.compiled == Compiled::Everything
             && !self.gpu_failed.load(Ordering::Relaxed)
     }
 
@@ -3985,6 +4014,30 @@ impl PlanetGenApp {
                 );
             },
         );
+        if self.compiled != Compiled::Everything {
+            let text = match self.compiled {
+                Compiled::WithoutClouds => "COMPILING CLOUDS",
+                _ => "COMPILING SHADERS",
+            };
+            widgets::hud_chip(
+                ctx,
+                egui::Id::new("hud_compiling"),
+                self.hud_rect,
+                egui::Align2::LEFT_BOTTOM,
+                16.0,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(text)
+                                .monospace()
+                                .size(10.5)
+                                .color(theme::TEXT),
+                        );
+                    });
+                },
+            );
+        }
         widgets::hud_chip(
             ctx,
             egui::Id::new("hud_zoom"),
