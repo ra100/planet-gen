@@ -533,6 +533,6 @@ A review of the cloud layers against photographs and measurements, from Earth to
 
 | Task | 内容 | DoD | Depends | Status |
 |------|------|-----|---------|--------|
-| 23.1 | Earth-like: fronts looked up at a displaced point (230/110/40 km), broken tails, optical depth of layered cloud varies within the deck | Cloud cover of seeds 42 and 7 within 0.01 of before; no straight bars | - | cc:完了 |
-| 23.2 | Dense air: `dense_air` (1.5 to 40 bar) weakens storms, widens the cells, closes and streaks the decks; HOTHOUSE at 8 bar; Venus's Y | `thick_air_quiets_the_storms_and_widens_the_hadley_cells` | - | cc:完了 |
-| 23.3 | Giants: filtered, folded belts, bandlets, festoons, spot wake, grouped methane clouds | Geometric albedos of Jupiter, Saturn, Uranus and Neptune within 0.04 of Mallama 2017 | - | cc:完了 |
+| 23.1 | Earth-like: fronts looked up at a displaced point (230/110/40 km), broken tails, optical depth of layered cloud varies within the deck | Cloud cover of seeds 42 and 7 within 0.01 of before; no straight bars | - | cc:完了 [dd7cf50] |
+| 23.2 | Dense air: `dense_air` (1.5 to 40 bar) weakens storms, widens the cells, closes and streaks the decks; HOTHOUSE at 8 bar; Venus's Y | `thick_air_quiets_the_storms_and_widens_the_hadley_cells` | - | cc:完了 [dd7cf50] |
+| 23.3 | Giants: filtered, folded belts, bandlets, festoons, spot wake, grouped methane clouds | Geometric albedos of Jupiter, Saturn, Uranus and Neptune within 0.04 of Mallama 2017 | - | cc:完了 [dd7cf50] |
