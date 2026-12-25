@@ -124,7 +124,7 @@ MERCURY, URANUS, WARM JUPITER, HOT JUPITER, GANYMEDE, and CALLISTO come as prese
 
 ### Rivers
 
-On worlds with liquid water and rain, every river finds its way to the sea and cuts a valley. The Terrain tab's River valleys slider sets how deep. Part of the exported EARTH albedo:
+On worlds with liquid water and rain, every river finds its way to the sea and cuts a valley. The simulated winds bring the rain: windward coasts and slopes get many rivers, the land behind mountains and far from the sea few. The Terrain tab's River valleys slider sets how deep. Part of the exported EARTH albedo:
 
 <p align="center">
   <img src="docs/images/rivers.png" width="640" alt="Part of the exported EARTH albedo: branching rivers with green banks cross dry land on their way to the sea">
