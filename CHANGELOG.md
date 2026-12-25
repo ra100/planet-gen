@@ -35,6 +35,10 @@ behaviour).
 - On a slow GPU the viewport draws at half size while you drag, zoom or move a
   slider, and at full size as soon as the view settles. The GPU's own clock decides
   what is slow, so a fast GPU stays sharp.
+- The first start no longer freezes while the planet's shader compiles, in the
+  browser and on the desktop: the window works at once, the planet appears without
+  clouds first, and the clouds follow. Maps opened for the first time compile in
+  the background too.
 - Lava glow follows the volcanoes of the plates: rifts, chains above sinking
   plates and plumes. Before, every steep slope on land glowed.
 - Winds and weather follow the air pressure. Thick air blows slower, in more and

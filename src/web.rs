@@ -82,9 +82,9 @@ pub fn report_device_loss(device: &wgpu::Device) {
 }
 
 /// Turns the loading screen into a note over the running app, or replaces it
-/// with the reason the app could not start (most often: no WebGPU). The first
-/// frame's shaders still have to compile then, which can take 15 seconds
-/// without anything moving; [`hide_loading`] removes the note afterwards.
+/// with the reason the app could not start (most often: no WebGPU). Shaders
+/// still have to compile then: the planet's in the background, the smaller ones
+/// while nothing moves. [`hide_loading`] removes the note afterwards.
 pub fn finish_loading(document: &web_sys::Document, error: Option<String>) {
     let Some(error) = error else {
         if let Some(loading) = document
