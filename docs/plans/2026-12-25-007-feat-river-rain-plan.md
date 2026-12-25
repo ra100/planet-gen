@@ -35,6 +35,15 @@ the wind field over the uncarved relief, not the finished weather. They also ign
 the cloud settings, so moving a cloud slider does not redraw the rivers. Preview and
 export trace the same relief and get the same rivers.
 
+## Glacier lakes
+
+R asked why dry land had so many water patches. They were lakes in every hollow that
+ice-age glaciers dug: 1437 on EARTH, half of them one or two cells, 71% of their area
+on ground below -5 °C. Now a hollow keeps its lake only near the old edge of the ice or
+between mountains, where the ground thaws and enough rain falls, and only from four
+cells up. Outlets have cut down since, so side valleys run dry. EARTH has 130 lakes
+left, PANGEA 8 instead of 2139. Rubble fills the other hollows.
+
 ## Limits
 
 - The loss per step, the recycled share and the extra rain on slopes were set by
