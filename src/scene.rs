@@ -237,6 +237,28 @@ fn flag(value: bool) -> f32 {
     if value { 1.0 } else { 0.0 }
 }
 
+/// Direction of the star as the viewer sees it.
+fn light_direction(file: &PlanetFile) -> [f32; 3] {
+    [
+        file.light_azimuth.cos() * file.light_elevation.cos(),
+        file.light_elevation.sin(),
+        file.light_azimuth.sin() * file.light_elevation.cos(),
+    ]
+}
+
+/// Unit vector from the planet to its star in planet space, for the view that
+/// `file` holds: the point below it is the brightest one in the preview.
+pub fn star_direction(file: &PlanetFile) -> [f32; 3] {
+    let light = light_direction(file);
+    std::array::from_fn(|axis| {
+        file.rot
+            .iter()
+            .zip(light)
+            .map(|(column, amount)| column[axis] * amount)
+            .sum()
+    })
+}
+
 /// Preview uniforms for the current settings. `weather` is the snapshot whose
 /// cubemaps are bound, when one has finished.
 pub fn preview_uniforms(
@@ -252,11 +274,7 @@ pub fn preview_uniforms(
             [rot[2][0], rot[2][1], rot[2][2], 0.0],
             [0.0, 0.0, 0.0, 1.0],
         ],
-        light_dir: [
-            file.light_azimuth.cos() * file.light_elevation.cos(),
-            file.light_elevation.sin(),
-            file.light_azimuth.sin() * file.light_elevation.cos(),
-        ],
+        light_dir: light_direction(file),
         ocean_level: sea_level(derived, file.water_loss),
         base_temp_c: derived.base_temperature_c,
         // Climate moisture: physics ocean_fraction scaled by user's moisture slider.
@@ -312,5 +330,22 @@ pub fn preview_uniforms(
             .unwrap_or(derived.radius_km),
         show_cloud_shadows: flag(file.show_cloud_shadows),
         surface_seed: file.seed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_star_stands_over_the_point_that_faces_the_light() {
+        // A quarter turn about the vertical axis, light from the viewer's right.
+        let file = PlanetFile {
+            rot: [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+            light_azimuth: 0.0,
+            light_elevation: 0.0,
+            ..PlanetFile::default()
+        };
+        assert_eq!(star_direction(&file), [0.0, 0.0, -1.0]);
     }
 }
