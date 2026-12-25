@@ -482,7 +482,6 @@ const SUN_IRRADIANCE: f32 = 3.14159;
 // for its clouds, which then look yellow through it instead of blue.
 const CLOUD_IRRADIANCE: f32 = 2.31;
 const AIR_EXPOSURE: f32 = 1.5;
-const MAGMA_BRIGHTNESS: f32 = 0.9;
 
 fn sun_irradiance() -> f32 {
     return SUN_IRRADIANCE * mix(1.0, AIR_EXPOSURE, select(0.0, clamp(uniforms.atmosphere_density, 0.0, 1.0), has_visible_air()));
@@ -1486,6 +1485,23 @@ fn fresnel_schlick(h_dot_v: f32, f0: f32) -> f32 {
 
 // ---- Urban density: procedural city placement ----
 // Returns 0.0 (wilderness) to 1.0 (dense urban). Based on climate habitability.
+// Worlds hot enough to melt keep one side toward their star, so the magma
+// ocean stays below the sun.
+fn preview_magma(rotated: vec3<f32>, normal: vec3<f32>, light: vec3<f32>) -> RockyMagma {
+    return rk_magma(rotated, uniforms.surface_seed, uniforms.rocky_insolation,
+        dot(normal, light), rk_ramp(0.1, 0.65, normal.z));
+}
+
+fn preview_boundary_glow(rotated: vec3<f32>) -> vec3<f32> {
+    let step = 0.006;
+    let h_r = textureSample(height_tex, height_sampler, rotated + vec3<f32>(step, 0.0, 0.0)).r;
+    let h_l = textureSample(height_tex, height_sampler, rotated - vec3<f32>(step, 0.0, 0.0)).r;
+    let h_u = textureSample(height_tex, height_sampler, rotated + vec3<f32>(0.0, step, 0.0)).r;
+    let h_d = textureSample(height_tex, height_sampler, rotated - vec3<f32>(0.0, step, 0.0)).r;
+    let slope = sqrt(pow(h_r - h_l, 2.0) + pow(h_u - h_d, 2.0));
+    return rk_boundary_glow(rotated, slope, uniforms.lava_glow);
+}
+
 fn compute_urban_density(sphere_pos: vec3<f32>, height: f32) -> f32 {
     let dev = uniforms.night_lights;
     if (dev <= 0.0) { return 0.0; }
@@ -2156,9 +2172,17 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
                 debug_color = vec3<f32>(cd, cd, cd);
             }
             case 10u: {
-                // Emission export: city lights only, everything else black
+                // Emission export: city lights, magma and lava at plate boundaries
                 let urban = compute_urban_density(rotated, height);
                 debug_color = vec3<f32>(urban, urban * 0.8, urban * 0.3);
+                let solid = 1.0 - uniforms.giant_envelope;
+                if (uniforms.rocky_regolith > 0.0) {
+                    debug_color += preview_magma(rotated, normal, normalize(uniforms.light_dir)).glow
+                        * uniforms.rocky_regolith * solid;
+                }
+                if (uniforms.lava_glow > 0.0 && !is_ocean) {
+                    debug_color += preview_boundary_glow(rotated) * solid;
+                }
             }
             case 11u: {
                 // Boundary type proxy: use height gradient magnitude and sign to visualize
@@ -2399,33 +2423,14 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     }
 
     // ---- Rock that starlight melts ----
-    // Worlds this close to their star keep one side toward it, so the magma
-    // ocean stays below the sun.
     if (uniforms.rocky_regolith > 0.0 && giant < 1.0) {
-        let magma = rk_magma(rotated, uniforms.surface_seed, uniforms.rocky_insolation,
-            dot(normal, light), rk_ramp(0.1, 0.65, normal.z));
-        lit_color = lit_color * mix(0.12, 1.0, magma.crust)
-            + magma.glow * MAGMA_BRIGHTNESS * uniforms.rocky_regolith;
+        let magma = preview_magma(rotated, normal, light);
+        lit_color = lit_color * mix(0.12, 1.0, magma.crust) + magma.glow * uniforms.rocky_regolith;
     }
 
     // ---- Lava glow at tectonic boundaries ----
     if (uniforms.lava_glow > 0.0 && !is_ocean && giant < 1.0) {
-        // Detect plate boundaries via height gradient (same logic as debug view 11)
-        let lstep = 0.006;
-        let lh_r = textureSample(height_tex, height_sampler, rotated + vec3<f32>(lstep, 0.0, 0.0)).r;
-        let lh_l = textureSample(height_tex, height_sampler, rotated - vec3<f32>(lstep, 0.0, 0.0)).r;
-        let lh_u = textureSample(height_tex, height_sampler, rotated + vec3<f32>(0.0, lstep, 0.0)).r;
-        let lh_d = textureSample(height_tex, height_sampler, rotated - vec3<f32>(0.0, lstep, 0.0)).r;
-        let lgrad = sqrt(pow(lh_r - lh_l, 2.0) + pow(lh_u - lh_d, 2.0));
-        // Strong gradient = plate boundary → lava emission
-        let boundary = smooth_step(0.015, 0.06, lgrad);
-        if (boundary > 0.01) {
-            // Flickering lava noise
-            let lava_noise = snoise(rotated * 80.0) * 0.3 + snoise(rotated * 160.0) * 0.2 + 0.5;
-            let lava_strength = boundary * uniforms.lava_glow * max(lava_noise, 0.2);
-            let lava_color = mix(vec3<f32>(1.0, 0.3, 0.0), vec3<f32>(1.0, 0.8, 0.1), lava_noise);
-            lit_color += lava_color * lava_strength * 3.0; // HDR emission
-        }
+        lit_color += preview_boundary_glow(rotated);
     }
 
     // ---- Night-side city lights (gated by show_cities) ----

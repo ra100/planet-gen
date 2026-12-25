@@ -434,7 +434,7 @@ fn capture(
     println!("{stats}");
 }
 
-/// The app's export of `file` (albedo and cloud maps) into `out/name/`.
+/// The app's export of `file` (albedo, emission and cloud maps) into `out/name/`.
 fn export(gpu: &GpuContext, out: &str, name: &str, file: &PlanetFile, face_resolution: u32) {
     let derived = scene::derived(file);
     let ocean_level = scene::sea_level(&derived, file.water_loss);
@@ -457,7 +457,7 @@ fn export(gpu: &GpuContext, out: &str, name: &str, file: &PlanetFile, face_resol
             roughness: false,
             water_mask: false,
             clouds: true,
-            emission: false,
+            emission: true,
             cloud_reconstruction: false,
             cloud_drivers: false,
         },
@@ -467,6 +467,8 @@ fn export(gpu: &GpuContext, out: &str, name: &str, file: &PlanetFile, face_resol
         cloud_thin_lift: file.cloud_thin_lift,
         cloud_synthesis: file.cloud_synthesis,
         storm_intensity: file.storm_intensity,
+        lava_glow: file.lava_glow,
+        star_direction: scene::star_direction(file),
     };
     let (progress_tx, progress_rx) = std::sync::mpsc::channel();
     let started = std::time::Instant::now();

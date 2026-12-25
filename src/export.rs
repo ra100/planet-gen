@@ -174,6 +174,11 @@ pub struct ExportConfig {
     pub cloud_synthesis: f32,
     /// Storms > Intensity (0-1) for the synthesized tropical cyclones.
     pub storm_intensity: f32,
+    /// Lava along plate boundaries (0-1), for the emission map.
+    pub lava_glow: f32,
+    /// Unit vector from the planet to its star in planet space
+    /// (`scene::star_direction`); the magma ocean of a molten world lies below it.
+    pub star_direction: [f32; 3],
 }
 
 pub const CLOUD_EXR_CHANNELS: [&str; 6] = [
@@ -672,7 +677,9 @@ pub fn estimated_staged_export_peak_bytes(
         .and_then(|value| value.checked_mul(6))
         .and_then(|value| value.checked_mul(std::mem::size_of::<f32>() as u64))
         .ok_or("staged authoritative terrain ledger overflows u64")?;
-    let height = if layers.height || layers.emission {
+    let height = if layers.emission {
+        estimated_staged_equirect_bytes(face_resolution, 4)?
+    } else if layers.height {
         estimated_staged_equirect_bytes(face_resolution, 1)?
     } else {
         0
@@ -947,7 +954,14 @@ pub struct EmissionMapParams {
     pub tile_offset_y: u32,
     pub full_resolution: u32,
     pub local_height: u32,
-    pub _pad1: u32,
+    pub lava_glow: f32,
+    pub star_direction: [f32; 3],
+    /// Stellar flux relative to Earth's.
+    pub insolation: f32,
+    pub regolith: f32,
+    /// 0 under a giant's cloud deck, 1 on a solid surface.
+    pub solid: f32,
+    pub _pad: [f32; 2],
 }
 
 #[repr(C)]
@@ -4510,10 +4524,11 @@ async fn export_planet(
         Some(MapPipeline::new(
             gpu,
             &format!(
-                "{}\n{}\n{}\n{}",
+                "{}\n{}\n{}\n{}\n{}",
                 include_str!("shaders/cube_sphere.wgsl"),
                 include_str!("shaders/noise.wgsl"),
                 include_str!("shaders/climate.wgsl"),
+                include_str!("shaders/rocky.wgsl"),
                 include_str!("shaders/emission_map.wgsl"),
             ),
             "emission map",
@@ -4879,6 +4894,7 @@ async fn export_planet(
 
     if let Some(pipeline) = emission_pipeline.as_ref() {
         progress.begin("emission");
+        let rocky = RockyUniforms::from_derived(derived, params.star_distance_au);
         let stage = stage_map_layer(
             gpu,
             pipeline,
@@ -4896,9 +4912,14 @@ async fn export_planet(
                 tile_offset_y: region.origin_y,
                 full_resolution: full_res,
                 local_height: region.height,
-                _pad1: 0,
+                lava_glow: config.lava_glow,
+                star_direction: config.star_direction,
+                insolation: rocky.insolation,
+                regolith: rocky.regolith,
+                solid: 1.0 - derived.envelope,
+                _pad: [0.0; 2],
             },
-            4,
+            16,
             &mut progress,
             "Emission",
             cancel,
@@ -4914,7 +4935,7 @@ async fn export_planet(
                 &stage,
                 eq_w,
                 eq_ht,
-                1,
+                4,
                 &planet_dir.join("emission.exr"),
                 cancel,
                 &mut tracked_checkpoints(&mut progress, checkpoints),
@@ -5080,6 +5101,8 @@ mod tests {
             cloud_thin_lift: 0.0,
             cloud_synthesis: 0.0,
             storm_intensity: crate::cloud_synthesis::DEFAULT_STORM_INTENSITY,
+            lava_glow: 0.0,
+            star_direction: [0.0, 0.0, 1.0],
         }
     }
 
@@ -5193,6 +5216,8 @@ mod tests {
             cloud_thin_lift: 0.0,
             cloud_synthesis: 0.0,
             storm_intensity: crate::cloud_synthesis::DEFAULT_STORM_INTENSITY,
+            lava_glow: 0.0,
+            star_direction: [0.0, 0.0, 1.0],
         };
         let mut changed_after_queue = source;
         changed_after_queue.coverage = 0.0;
@@ -8006,7 +8031,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             &gpu,
             "emission",
             shader(include_str!("shaders/emission_map.wgsl")),
-            4,
+            16,
             |region| EmissionMapParams {
                 face: 0,
                 resolution: region.width,
@@ -8019,9 +8044,83 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 tile_offset_y: region.origin_y,
                 full_resolution: resolution,
                 local_height: region.height,
-                _pad1: 0,
+                lava_glow: 1.0,
+                star_direction: [1.0, 0.0, 0.0],
+                insolation: 3500.0,
+                regolith: 1.0,
+                solid: 1.0,
+                _pad: [0.0; 2],
             },
         );
+    }
+
+    #[test]
+    fn exported_magma_glows_below_the_star() {
+        let gpu = GpuContext::new().expect("GPU init failed");
+        let resolution = 64;
+        let coordinator = TileCoordinator::new(resolution, resolution);
+        let pipeline = MapPipeline::new(
+            &gpu,
+            &[
+                include_str!("shaders/cube_sphere.wgsl"),
+                include_str!("shaders/noise.wgsl"),
+                include_str!("shaders/climate.wgsl"),
+                include_str!("shaders/rocky.wgsl"),
+                include_str!("shaders/emission_map.wgsl"),
+            ]
+            .join("\n"),
+            "emission map",
+            16,
+        );
+        let heightmap = vec![0.1; (resolution * resolution) as usize];
+        // Mean colour of the +X face with the star over +X or behind it.
+        let glow = |star: f32, insolation: f32| {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let bytes = generate_map_tiled(
+                &gpu,
+                &pipeline,
+                &heightmap,
+                &coordinator,
+                |region| EmissionMapParams {
+                    face: 0,
+                    resolution: region.width,
+                    seed: 42,
+                    base_temp_c: 1700.0,
+                    ocean_level: -1.0,
+                    night_lights: 0.0,
+                    axial_tilt_rad: 0.0,
+                    tile_offset_x: region.origin_x,
+                    tile_offset_y: region.origin_y,
+                    full_resolution: resolution,
+                    local_height: region.height,
+                    lava_glow: 0.0,
+                    star_direction: [star, 0.0, 0.0],
+                    insolation,
+                    regolith: 1.0,
+                    solid: 1.0,
+                    _pad: [0.0; 2],
+                },
+                16,
+                &mut ProgressTracker::new(&tx, coordinator.tiles_per_face()),
+                "emission",
+                0,
+                &AtomicBool::new(false),
+            )
+            .expect("emission map");
+            let texels: &[[f32; 4]] = bytemuck::cast_slice(&bytes);
+            let mean = |channel: usize| {
+                texels.iter().map(|texel| texel[channel]).sum::<f32>() / texels.len() as f32
+            };
+            [mean(0), mean(2)]
+        };
+        let [day_red, day_blue] = glow(1.0, 3500.0);
+        let [night_red, _] = glow(-1.0, 3500.0);
+        assert!(
+            day_red > 0.5 && day_red > 3.0 * day_blue,
+            "{day_red} {day_blue}"
+        );
+        assert!(night_red > 0.0 && night_red < 0.2 * day_red, "{night_red}");
+        assert_eq!(glow(1.0, 7.0), [0.0; 2], "Mercury does not glow");
     }
 
     #[test]
@@ -8157,6 +8256,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             cloud_thin_lift: 0.0,
             cloud_synthesis: 0.0,
             storm_intensity: crate::cloud_synthesis::DEFAULT_STORM_INTENSITY,
+            lava_glow: 0.0,
+            star_direction: [0.0, 0.0, 1.0],
         };
 
         let (tx, rx) = std::sync::mpsc::channel();
@@ -8251,6 +8352,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             cloud_thin_lift: 0.0,
             cloud_synthesis: 0.0,
             storm_intensity: crate::cloud_synthesis::DEFAULT_STORM_INTENSITY,
+            lava_glow: 0.0,
+            star_direction: [0.0, 0.0, 1.0],
         };
 
         let (tx, _rx) = std::sync::mpsc::channel();
@@ -8299,6 +8402,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             cloud_thin_lift: 0.0,
             cloud_synthesis: 0.0,
             storm_intensity: crate::cloud_synthesis::DEFAULT_STORM_INTENSITY,
+            lava_glow: 0.0,
+            star_direction: [0.0, 0.0, 1.0],
         };
         assert_eq!(config.tile_size, TILE_SIZE);
 

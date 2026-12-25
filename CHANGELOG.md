@@ -11,7 +11,9 @@ behaviour).
 
 - New presets: EARLY MARS, EYEBALL, LAVA WORLD, SUB-NEPTUNE and IO.
 - Rock close to its star melts: a glowing magma ocean on the day side, rafts of
-  crust at its edge and cracks that glow at night (preview only).
+  crust at its edge and cracks that glow at night.
+- `emission.exr` and the EMISSION view hold the glow of magma and of lava along
+  plate boundaries, next to city lights.
 - Young volcanic crusts without air, far from the star, are covered in sulphur,
   in the preview and in the exported albedo.
 

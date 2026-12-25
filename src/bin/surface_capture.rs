@@ -162,6 +162,8 @@ fn main() {
             cloud_thin_lift: 0.0,
             cloud_synthesis: 0.0,
             storm_intensity: planet_gen::cloud_synthesis::DEFAULT_STORM_INTENSITY,
+            lava_glow: 0.0,
+            star_direction: [0.0, 0.0, 1.0],
         };
         let terrain_params = TerrainGenerationParams {
             seed,

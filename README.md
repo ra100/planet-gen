@@ -183,9 +183,15 @@ Pick a folder (Choose…), a resolution, and layers, then press EXPORT TEXTURES.
 | Roughness | `roughness.png` |
 | Clouds | `cloud_density.exr`, `cloud_height.exr`, `wind_drivers.exr`; opt-in `clouds.exr` (reconstruction) and `cloud_drivers.exr` / `climate_drivers.exr` |
 | Height | `height.exr` |
-| Emission | `emission.exr` |
+| Emission: city lights (grey), magma and lava (in colour, may exceed 1) | `emission.exr` |
 | Water mask | `water_mask.png` |
 | Normals | `normal.exr` |
+
+<p align="center">
+  <img src="docs/images/emission.png" width="640" alt="Exported emission map of LAVA WORLD: a glowing magma ocean on the day side and thin glowing cracks on the dark night side">
+</p>
+
+The magma ocean lies below the star, where the star stands in the current view.
 
 Export resolution denotes image height: **16K** writes 32,768 × 16,384 pixels. 8K and 16K run a bounded 2,048px erosion pass whose delta is reconstructed onto the full-resolution terrain. GPU tiles and row workers stay bounded, and 16K PNG layers stream directly to scanlines; 16K allows up to 12 GiB of owned working memory, including the 6 GiB terrain. Weather simulation stays capped at 384px per face.
 
