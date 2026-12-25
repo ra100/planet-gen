@@ -59,6 +59,8 @@ behaviour).
 - Weather fronts meander and break up along their tails instead of ending in
   straight white bars, and thick cloud shows thinner and denser parts, in the
   preview and in exported clouds.
+- Streaks and fronts in weather systems have frayed edges. In places they still ended
+  in straight white bars, in the preview and in exported clouds.
 - HOTHOUSE has 8 bar of air.
 - The haze of VENUS shows the dark Y of its upper clouds and wind-drawn streaks.
 - Gas giants: folded, turbulent belts, blue-grey festoons, striped zones and a

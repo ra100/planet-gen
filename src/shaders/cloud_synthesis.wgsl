@@ -424,10 +424,12 @@ fn cs_extratropical(local: vec2<f32>, system: CloudSystem) -> CsTemplate {
     let ahead = w.x - front_x;
     let along = smooth_step(-0.35, 0.0, y) * (1.0 - smooth_step(front_length * 0.65, front_length, y));
     // The band widens toward the low, where the warm conveyor belt rises; its
-    // rear (cold) edge is sharp, its leading edge diffuse.
+    // rear (cold) edge is steeper than its leading edge. The rear cover ramps
+    // over a third of the radius, so the noise decides where the cloud ends: a
+    // narrow step cut every streak off along one ruled line.
     let band_width = (0.45 + 0.2 * (1.0 - stage)) * (1.0 + 0.6 * (1.0 - smooth_step(0.0, 1.2, y)))
         * (0.85 + 0.3 * sin(1.7 * y + 2.0 * phase));
-    let band = smooth_step(-0.05, 0.02, ahead) * (1.0 - smooth_step(band_width * 0.55, band_width, ahead)) * along;
+    let band = smooth_step(-0.24, 0.10, ahead) * (1.0 - smooth_step(band_width * 0.55, band_width, ahead)) * along;
     // Warm front east of the low; its cloud shield lies poleward of it.
     let poleward = w.y - (0.12 * w.x - 0.03);
     let shield = smooth_step(-0.10, 0.06, poleward) * (1.0 - smooth_step(0.9, 1.6, poleward))
@@ -438,7 +440,7 @@ fn cs_extratropical(local: vec2<f32>, system: CloudSystem) -> CsTemplate {
         * (1.0 - smooth_step(1.1, 1.9, w.x)) * along;
     // Cold sector: behind the cold front, outside the shield. Near the low
     // it is the descending dry intrusion that the wind-up curls into a slot.
-    let cold = (1.0 - smooth_step(-0.12, 0.0, ahead)) * (1.0 - shield)
+    let cold = (1.0 - smooth_step(-0.24, 0.10, ahead)) * (1.0 - shield)
         * smooth_step(-0.6, -0.1, y);
     let dry = cold * (1.0 - smooth_step(0.3, 1.0, r)) * (0.35 + 0.65 * stage);
 
@@ -630,8 +632,10 @@ const CS_EASTERLY_ANGLE: f32 = 0.2;
 // which travel with the jet core: the jet's flanks and the easterlies lag
 // behind them, and the cores keep their own clean wind-up. Fine detail lives
 // too briefly to be wound into coherent spirals: it takes half the first
-// step, mesoscale the first step, synoptic structure all of them.
-fn cs_advect(p: vec3<f32>) -> CsSynoptic {
+// step, mesoscale the first step, synoptic structure all of them. `sway`
+// displaces the synoptic point before it is carried: strong shear draws its
+// noise so long that the edges of a streak would be ruled lines.
+fn cs_advect(p: vec3<f32>, sway: vec3<f32>) -> CsSynoptic {
     let count = min(u32(cloud_synthesis.control.y), CS_MAX_SYSTEMS);
     let pole = cs_pole();
     let track = cloud_synthesis.climate.z;
@@ -656,7 +660,7 @@ fn cs_advect(p: vec3<f32>) -> CsSynoptic {
         let angle = cs_tropical_twist(length(local.xy), system) * local.z * system.shape.z;
         start = cs_rotate(start, system.center.xyz, -angle);
     }
-    var q = start;
+    var q = normalize(start + sway);
     var meso = start;
     var fine = start;
     for (var step = 0; step < CS_FLOW_STEPS; step++) {
@@ -681,8 +685,8 @@ fn cs_advect(p: vec3<f32>) -> CsSynoptic {
         }
         q = normalize(next);
         if (step == 0) {
-            fine = normalize(start + q);
-            meso = q;
+            meso = normalize(q - sway);
+            fine = normalize(start + meso);
         }
     }
     return CsSynoptic(cs_empty_template(), q, meso, fine);
@@ -787,7 +791,8 @@ fn cs_synoptic(p: vec3<f32>) -> CsSynoptic {
         tropical.cirrus *= tropical.env;
         acc = cs_overlay(acc, tropical, clamp(tropical.env * tropical.feature, 0.0, 1.0));
     }
-    var result = cs_advect(p);
+    // Hurricanes wind their own bands and dense air its long streaks; both stay clean.
+    var result = cs_advect(p, (bent - p) * 0.2 * (1.0 - tropical.env) * (1.0 - cs_dense()));
     result.tpl = acc;
     return result;
 }
@@ -1222,7 +1227,8 @@ fn cs_synthesize(p: vec3<f32>, footprint: f32, solver: vec4<f32>, solver_geometr
     let meso = 0.3 * clamp(synoptic.tpl.vortex, 0.0, 1.0);
     let c_lo_base = wm.x * 0.97 + wm.y * 0.5 + wm.z * 0.45 + wm.w * 0.6 + wc * 0.5;
     let c_lo = c_lo_base * (1.0 - 0.8 * meso);
-    let c_mid = wm.x * 0.25 + wm.y * 0.2 + wm.z * 0.2 + wm.w * 0.55 + wc * 0.45 + 0.8 * meso * c_lo_base;
+    // Layered cloud inside a system frays at its edges, 40-150 km deep.
+    let c_mid = wm.x * (0.25 + 0.45 * env) + wm.y * 0.2 + wm.z * 0.2 + wm.w * 0.55 + wc * 0.45 + 0.8 * meso * c_lo_base;
     let c_op = wm.z * 0.87;
     let c_fl = wm.w * 0.45;
     let c_cv = wc * 0.8;
