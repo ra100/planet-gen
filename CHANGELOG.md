@@ -19,6 +19,8 @@ behaviour).
 - Mantle flow: convection shapes the plates, gathers continents over sinking rock
   and leaves chains of volcanoes over plumes. The PLATES view shows its heat. Off
   by default.
+- Rivers wind instead of running along the squares of their grid, with rounded
+  corners. Planets with river valleys get new river courses.
 - Glaciers of past ice ages cut troughs, lakes and fjords, and valley glaciers show
   between cold mountains. The Glaciers slider sets the depth. Saved planets load
   without them.
