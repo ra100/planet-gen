@@ -5,7 +5,8 @@
 //! a single path: lakes are filled to their outlet (Barnes et al. 2014) and
 //! the rivers cut down by the stream power law, solved implicitly from the
 //! mouths upstream (Braun & Willett 2013). That stays stable for any step, so
-//! a handful of rounds shapes a continent.
+//! a handful of rounds shapes a continent. Hollows below sea level far from the
+//! sea are land too, see [`inland`].
 //!
 //! The network has a fixed number of points, scattered evenly so that rivers
 //! run along no grid. Small streams go another way over the slightest bump, so
@@ -13,10 +14,12 @@
 //! terrain that they carve.
 
 mod glaciers;
+mod inland;
 mod mesh;
 mod rain;
 
 use glaciers::Glaciers;
+use inland::Inland;
 use mesh::Mesh;
 pub use rain::Winds;
 
@@ -246,7 +249,7 @@ fn cube_point(face: usize, x: usize, y: usize, size: usize) -> [i32; 3] {
 struct Drainage {
     /// Cells from the sea upstream: a cell always comes after its receiver.
     order: Vec<u32>,
-    /// Next cell on the way to the sea; the sea drains to itself.
+    /// Next cell on the way to the sea; where water stops, a cell drains to itself.
     receiver: Vec<u32>,
     /// Height of the ground, or of the lake above it.
     surface: Vec<f32>,
@@ -254,7 +257,8 @@ struct Drainage {
 
 /// Floods the land from the sea upward. A cell drains to its steepest
 /// neighbour that the flood reached earlier, or across a lake to its outlet.
-fn route(mesh: &Mesh, heights: &[f32], sea_level: f32) -> Drainage {
+/// Water stops where `ends` is true: in the sea, and in lakes without an outlet.
+fn route(mesh: &Mesh, heights: &[f32], sea_level: f32, ends: &[bool]) -> Drainage {
     // A flood that spreads evenly would draw straight lines on level ground.
     const LONGEST_DELAY: u32 = 4;
     let highest = heights.iter().copied().fold(sea_level, f32::max);
@@ -266,9 +270,9 @@ fn route(mesh: &Mesh, heights: &[f32], sea_level: f32) -> Drainage {
     let mut rank = vec![NONE; heights.len()];
     let mut order = Vec::with_capacity(heights.len());
     for (cell, &height) in heights.iter().enumerate() {
-        if height <= sea_level {
+        if ends[cell] {
             receiver[cell] = cell as u32;
-            levels[0].push(cell as u32);
+            levels[level_of(height)].push(cell as u32);
         }
     }
     // Height of the water surface once the cell's lake has filled.
@@ -280,7 +284,7 @@ fn route(mesh: &Mesh, heights: &[f32], sea_level: f32) -> Drainage {
             let at = cell as usize;
             rank[at] = order.len() as u32;
             order.push(cell);
-            if heights[at] > sea_level {
+            if !ends[at] {
                 let steepest = mesh
                     .around(at)
                     .filter(|&n| rank[n] != NONE && surface[n] < surface[at])
@@ -295,7 +299,7 @@ fn route(mesh: &Mesh, heights: &[f32], sea_level: f32) -> Drainage {
                     receiver[neighbor] = cell;
                     surface[neighbor] = heights[neighbor].max(surface[at]);
                     let is_lake = heights[neighbor] <= surface[at];
-                    let delay = if is_lake && heights[at] > sea_level {
+                    let delay = if is_lake && !ends[at] {
                         ((unit_noise(0, neighbor as u32) + 1.0) * 0.5 * LONGEST_DELAY as f32)
                             as usize
                     } else {
@@ -315,13 +319,21 @@ fn route(mesh: &Mesh, heights: &[f32], sea_level: f32) -> Drainage {
     }
 }
 
-/// Water leaving every cell, in cells of full runoff.
+/// Water leaving every cell, in cells of full runoff. Lakes have a negative
+/// `runoff` where more evaporates than falls, and so may the flow through them;
+/// past their outlet it is zero then.
 fn accumulate(drainage: &Drainage, runoff: &[f32]) -> Vec<f32> {
     let mut flow = runoff.to_vec();
     for &cell in drainage.order.iter().rev() {
         let receiver = drainage.receiver[cell as usize];
         if receiver != cell {
-            flow[receiver as usize] += flow[cell as usize];
+            let (cell, receiver) = (cell as usize, receiver as usize);
+            let same_lake = drainage.surface[receiver] >= drainage.surface[cell];
+            flow[receiver] += if same_lake {
+                flow[cell]
+            } else {
+                flow[cell].max(0.0)
+            };
         }
     }
     flow
@@ -381,6 +393,11 @@ fn thermal_drop(angle: f32, rivers: &Rivers) -> f32 {
     drop + (1.0 - temperature_contrast(rivers.surface_pressure_bar)) * (12.95 - drop)
 }
 
+/// Water that open ground can lose to the air, in millimetres a year.
+fn evaporation(temperature: f32) -> f32 {
+    (50.0 * (temperature + 5.0)).max(50.0)
+}
+
 /// Annual runoff in units of 400 mm, a little over Earth's mean. What warmth
 /// evaporates (Turc-Pike) never reaches a river, so deserts have few of their
 /// own. Frozen ground sheds none.
@@ -394,7 +411,7 @@ fn annual_runoff(
     let Climate {
         temperature, rain, ..
     } = climate(direction, height, sea_level, wetness, rivers);
-    let evaporation = (50.0 * (temperature + 5.0)).max(50.0);
+    let evaporation = evaporation(temperature);
     let evaporated = rain / (1.0 + (rain / evaporation).powi(2)).sqrt();
     (rain - evaporated) / 400.0 * smoothstep(-12.0, 4.0, temperature)
 }
@@ -408,31 +425,46 @@ struct Carved {
     flow: Vec<f32>,
 }
 
-async fn carve(
+/// Runoff of every cell. Without rivers there is none.
+fn runoff_of(
     mesh: &Mesh,
     heights: &[f32],
     sea_level: f32,
     wetness: &[f32],
     rivers: &Rivers,
+) -> Vec<f32> {
+    if rivers.strength <= 0.0 {
+        return vec![0.0; heights.len()];
+    }
+    (0..heights.len())
+        .map(|cell| {
+            annual_runoff(
+                mesh.points[cell],
+                heights[cell],
+                sea_level,
+                wetness[cell],
+                rivers,
+            )
+        })
+        .collect()
+}
+
+async fn carve(
+    mesh: &Mesh,
+    inland: &mut Inland,
+    sea_level: f32,
+    rivers: &Rivers,
     pacer: &mut Pacer,
 ) -> Carved {
-    let runoff: Vec<f32> = heights
-        .iter()
-        .zip(&mesh.points)
-        .zip(wetness)
-        .map(|((&height, &direction), &wetness)| {
-            if rivers.strength > 0.0 {
-                annual_runoff(direction, height, sea_level, wetness, rivers)
-            } else {
-                0.0
-            }
-        })
+    let still: Vec<bool> = (0..mesh.len())
+        .map(|cell| inland.ends[cell] || inland.filled[cell])
         .collect();
-    let mut carved: Vec<f32> = heights
+    let mut carved: Vec<f32> = inland
+        .heights
         .iter()
         .enumerate()
         .map(|(cell, &height)| {
-            if height <= sea_level {
+            if still[cell] {
                 return height;
             }
             height + ROUGHNESS * unit_noise(rivers.seed, cell as u32)
@@ -444,16 +476,21 @@ async fn carve(
     let mut streams = (Vec::new(), Vec::new());
     for _ in 0..ROUNDS {
         pacer.pause_if_due().await;
-        let drainage = route(mesh, &carved, sea_level);
-        let flow = accumulate(&drainage, &runoff);
+        inland.divide(mesh, &carved);
+        pacer.pause_if_due().await;
+        let (ends, runoff) = (&inland.ends, &inland.runoff);
+        let drainage = route(mesh, &carved, sea_level, ends);
+        let flow = accumulate(&drainage, runoff);
         for &cell in &drainage.order {
             let at = cell as usize;
             let receiver = drainage.receiver[at] as usize;
             // The receiver already has its new height, so any step is stable.
             let base = carved[receiver].max(sea_level);
-            if receiver != at && carved[at] > base {
-                let cut =
-                    INCISION * rivers.strength * flow[at].sqrt() * mesh.closeness(at, receiver);
+            if !still[at] && carved[at] > base {
+                let cut = INCISION
+                    * rivers.strength
+                    * flow[at].max(0.0).sqrt()
+                    * mesh.closeness(at, receiver);
                 carved[at] = (carved[at] + cut * base) / (1.0 + cut);
             }
         }
@@ -461,17 +498,18 @@ async fn carve(
         // lie side by side into fewer, wider valleys.
         let before = carved.clone();
         for (point, height) in carved.iter_mut().enumerate() {
-            if start[point] <= sea_level {
+            if still[point] {
                 continue;
             }
             let (sum, count) = mesh
                 .around(point)
-                .filter(|&n| start[n] > sea_level)
+                .filter(|&n| !ends[n])
                 .fold((0.0, 0.0), |(sum, count), n| (sum + before[n], count + 1.0));
             if count > 0.0 {
                 // Nothing creeps where no water ever runs.
                 let wet = (10.0 * runoff[point]).min(1.0);
-                let creep = CREEP * rivers.strength * wet / (1.0 + flow[point] / CREEP_FLOW);
+                let creep =
+                    CREEP * rivers.strength * wet / (1.0 + flow[point].max(0.0) / CREEP_FLOW);
                 *height += creep.min(1.0) * (sum / count - *height);
             }
         }
@@ -479,6 +517,9 @@ async fn carve(
             .map(|cell| start[cell] + raised[cell] - carved[cell])
             .collect();
         for (cell, rise) in crust.spread(&removed).into_iter().enumerate() {
+            if still[cell] {
+                continue;
+            }
             // The rise fades out toward the shore, which stays in place.
             let inland = smoothstep(0.0, 0.1, start[cell] - sea_level);
             let rise = REBOUND * rise * inland;
@@ -562,6 +603,10 @@ impl Crust {
 pub struct RiverNetwork {
     places: Places,
     carved: Carved,
+    /// Hollows below sea level that are land, see [`Inland`].
+    filled: Vec<bool>,
+    /// Water surface of the lakes, and minus infinity elsewhere.
+    lakes: Vec<f32>,
     glaciers: Option<Glaciers>,
     land: Vec<bool>,
     sea_level: f32,
@@ -608,49 +653,112 @@ impl RiverNetwork {
             None => vec![1.0; heights.len()],
         };
         pacer.pause_if_due().await;
-        let carved = carve(&mesh, &heights, sea_level, &wetness, rivers, &mut pacer).await;
+        let mut inland = Inland::new(&mesh, &heights, sea_level, &wetness, rivers);
         pacer.pause_if_due().await;
-        let valleys: Vec<f32> = heights
+        let carved = carve(&mesh, &mut inland, sea_level, rivers, &mut pacer).await;
+        pacer.pause_if_due().await;
+        let valleys: Vec<f32> = inland
+            .heights
             .iter()
             .zip(&carved.change)
             .map(|(height, change)| height + change)
             .collect();
-        let glaciers = Glaciers::new(&mesh, &valleys, sea_level, &wetness, rivers);
+        let glaciers = Glaciers::new(&mesh, &valleys, sea_level, &inland.ends, &wetness, rivers);
         pacer.pause_if_due().await;
+        let mut lakes = inland.lakes(&mesh, &valleys);
+        if let Some(glaciers) = &glaciers {
+            for (cell, lake) in lakes.iter_mut().enumerate() {
+                if glaciers.sea[cell] {
+                    *lake = f32::NEG_INFINITY;
+                } else if !lake.is_finite() {
+                    *lake = glaciers.lakes[cell];
+                }
+            }
+        }
         let land = match &glaciers {
             Some(glaciers) => glaciers.sea.iter().map(|sea| !sea).collect(),
-            None => heights.iter().map(|&height| height > sea_level).collect(),
+            None => valleys.iter().map(|&height| height > sea_level).collect(),
         };
         let points = smooth_courses(&mesh, &carved);
         pacer.pause_if_due().await;
         Some(Self {
             places: Places { grid, points },
             carved,
+            filled: inland.filled,
+            lakes,
             glaciers,
             land,
             sea_level,
         })
     }
 
-    /// Carves the valleys into the planet's terrain at any resolution.
+    /// Carves the valleys into the planet's terrain at any resolution, then the
+    /// troughs and fjords of the glaciers, and fills the lakes.
     pub fn carve(&self, terrain: &mut TectonicTerrain) {
-        apply(
-            &self.places,
-            &self.carved.change,
-            self.glaciers.as_ref(),
-            terrain,
-            self.sea_level,
-        );
+        let sea_level = self.sea_level;
+        let resolution = terrain.resolution as usize;
+        let place = |index: usize| index as f32 / (resolution - 1) as f32;
+        let mut finder = self.places.finder(REACH);
+        let mut near_finder = self.places.finder(ICE_REACH);
+        let near_hollow = self.places.near(&self.filled);
+        for (face, heights) in terrain.faces.iter_mut().enumerate() {
+            for (index, height) in heights.iter_mut().enumerate() {
+                let (u, v) = (place(index % resolution), place(index / resolution));
+                if *height <= sea_level {
+                    if !near_hollow[self.places.grid.nearest(face, u, v)] {
+                        continue;
+                    }
+                    let shares = near_finder.shares(face, u, v);
+                    let hollow = mean(shares, |point| f32::from(self.filled[point]));
+                    let sea = mean(shares, |point| {
+                        f32::from(!self.land[point] && !self.filled[point])
+                    });
+                    if hollow <= sea {
+                        continue;
+                    }
+                    *height = sea_level + inland::FLOOR;
+                }
+                let cut = mean(finder.shares(face, u, v), |point| self.carved.change[point]);
+                // Land stays land: rivers end at the sea.
+                let lowest = sea_level + 1.0e-4 * (*height - sea_level).min(1.0);
+                *height = (*height + cut).max(lowest);
+                let shares = near_finder.shares(face, u, v);
+                if let Some(glaciers) = &self.glaciers {
+                    *height -= mean(shares, |point| glaciers.cut[point]);
+                    // Only a fjord lets the sea in.
+                    if mean(shares, |point| f32::from(glaciers.sea[point])) < 0.35 {
+                        *height = height.max(lowest);
+                    }
+                }
+                if let Some((surface, cover)) = lake(&self.lakes, shares) {
+                    *height += (surface - *height) * cover;
+                }
+            }
+        }
     }
 
     pub fn map(&self) -> RiverMap {
         RiverMap::draw(
             &self.places,
             &self.carved,
+            &self.lakes,
             self.glaciers.as_ref(),
             &self.land,
         )
     }
+}
+
+/// Water surface of the lake among these points, and how much of the place it
+/// covers.
+fn lake(lakes: &[f32], shares: &[(usize, f32)]) -> Option<(f32, f32)> {
+    let (mut surface, mut share) = (0.0, 0.0);
+    for &(point, weight) in shares {
+        if lakes[point].is_finite() {
+            surface += lakes[point] * weight;
+            share += weight;
+        }
+    }
+    (share > 0.0).then(|| (surface / share, smoothstep(0.3, 0.5, share)))
 }
 
 /// Places of the points once those along rivers have moved onto smooth lines,
@@ -714,6 +822,19 @@ struct Places {
 }
 
 impl Places {
+    /// Cells of the grid that have a marked point close by.
+    fn near(&self, marked: &[bool]) -> Vec<bool> {
+        let mut near = vec![false; marked.len()];
+        let mut block = Vec::new();
+        for cell in (0..marked.len()).filter(|&cell| marked[cell]) {
+            self.grid.block(cell, &mut block);
+            for &around in &block {
+                near[around as usize] = true;
+            }
+        }
+        near
+    }
+
     /// Points within `reach` have a say, in spacings of the network.
     fn finder(&self, reach: f32) -> Finder<'_> {
         Finder {
@@ -772,60 +893,41 @@ fn mean(shares: &[(usize, f32)], of: impl Fn(usize) -> f32) -> f32 {
     shares.iter().map(|&(point, share)| of(point) * share).sum()
 }
 
-/// Adds the change of the network's points to the terrain, then the troughs, fjords
-/// and lakes of the glaciers.
-fn apply(
-    places: &Places,
-    change: &[f32],
-    glaciers: Option<&Glaciers>,
-    terrain: &mut TectonicTerrain,
-    sea_level: f32,
-) {
-    let resolution = terrain.resolution as usize;
-    let place = |index: usize| index as f32 / (resolution - 1) as f32;
-    let mut finder = places.finder(REACH);
-    let mut ice_finder = places.finder(ICE_REACH);
-    for (face, heights) in terrain.faces.iter_mut().enumerate() {
-        for (index, height) in heights.iter_mut().enumerate() {
-            if *height <= sea_level {
-                continue;
-            }
-            let (u, v) = (place(index % resolution), place(index / resolution));
-            let cut = mean(finder.shares(face, u, v), |point| change[point]);
-            // Land stays land: rivers end at the sea.
-            let lowest = sea_level + 1.0e-4 * (*height - sea_level).min(1.0);
-            *height = (*height + cut).max(lowest);
-            let Some(glaciers) = glaciers else {
-                continue;
-            };
-            let shares = ice_finder.shares(face, u, v);
-            *height -= mean(shares, |point| glaciers.cut[point]);
-            // Only a fjord lets the sea in.
-            if mean(shares, |point| f32::from(glaciers.sea[point])) < 0.35 {
-                *height = height.max(lowest);
-            }
-            if let Some((surface, cover)) = glaciers.lake(shares) {
-                *height += (surface - *height) * cover;
-            }
-        }
-    }
-}
-
 /// Cube map of the rivers for the surface colour, about 10 km per texel on
 /// Earth. Texel centres follow the GPU's cube maps.
 #[derive(Debug, Clone)]
 pub struct RiverMap {
-    /// Per texel: green banks, open water and glacier ice, from 0 to 255. The
-    /// fourth byte is unused.
+    /// Per texel: green banks, the water of rivers, glacier ice and lakes, from 0
+    /// to 255.
     pub faces: [Vec<[u8; 4]>; 6],
 }
 
 impl RiverMap {
     pub const RESOLUTION: usize = 1024;
 
+    /// How much of a place on a face a lake covers, filtered like the shaders do.
+    pub fn lake_at(&self, face: usize, u: f32, v: f32) -> f32 {
+        let last = Self::RESOLUTION - 1;
+        let place = |u: f32| (u * Self::RESOLUTION as f32 - 0.5).clamp(0.0, last as f32);
+        let (x, y) = (place(u), place(v));
+        let (left, top) = (x as usize, y as usize);
+        let texel = |x: usize, y: usize| {
+            f32::from(self.faces[face][y.min(last) * Self::RESOLUTION + x.min(last)][3]) / 255.0
+        };
+        let row =
+            |y: usize| texel(left, y) + (texel(left + 1, y) - texel(left, y)) * (x - left as f32);
+        row(top) + (row(top + 1) - row(top)) * (y - top as f32)
+    }
+
     /// Draws every river and glacier as a smooth line that widens with its
-    /// flow, and the lakes that glaciers left.
-    fn draw(places: &Places, carved: &Carved, glaciers: Option<&Glaciers>, land: &[bool]) -> Self {
+    /// flow, and the lakes.
+    fn draw(
+        places: &Places,
+        carved: &Carved,
+        lakes: &[f32],
+        glaciers: Option<&Glaciers>,
+        land: &[bool],
+    ) -> Self {
         let size = Self::RESOLUTION;
         let grid = &places.grid;
         let rivers = Reaches::new(
@@ -837,17 +939,11 @@ impl RiverMap {
         );
         let ice = glaciers.map(|glaciers| {
             let (receiver, flow) = (&glaciers.receiver, &glaciers.flow);
-            let reaches = Reaches::new(places, receiver, flow, land, VISIBLE_ICE..GREAT_ICE);
-            let mut near_lake = vec![false; land.len()];
-            let mut block = Vec::new();
-            for cell in (0..land.len()).filter(|&cell| glaciers.lakes[cell].is_finite()) {
-                grid.block(cell, &mut block);
-                for &near in &block {
-                    near_lake[near as usize] = true;
-                }
-            }
-            (glaciers, reaches, near_lake)
+
+            Reaches::new(places, receiver, flow, land, VISIBLE_ICE..GREAT_ICE)
         });
+        let is_lake: Vec<bool> = lakes.iter().map(|lake| lake.is_finite()).collect();
+        let near_lake = places.near(&is_lake);
         let mut finder = places.finder(ICE_REACH);
         let faces = std::array::from_fn(|face| {
             let mut texels = vec![[0; 4]; size * size];
@@ -860,16 +956,17 @@ impl RiverMap {
                 if rivers.near[cell] {
                     [cover[0], cover[1]] = rivers.cover(grid, cell, point());
                 }
-                if let Some((glaciers, ice, near_lake)) = &ice {
-                    if near_lake[cell]
-                        && let Some((_, lake)) = glaciers.lake(finder.shares(face, u, v))
-                    {
-                        cover[1] = cover[1].max(lake);
-                    }
-                    if ice.near[cell] {
-                        cover[2] = ice.ice_cover(grid, cell, point());
-                        cover[1] *= 1.0 - cover[2];
-                    }
+                if near_lake[cell]
+                    && let Some((_, lake)) = lake(lakes, finder.shares(face, u, v))
+                {
+                    cover[3] = lake;
+                }
+                if let Some(ice) = &ice
+                    && ice.near[cell]
+                {
+                    cover[2] = ice.ice_cover(grid, cell, point());
+                    cover[1] *= 1.0 - cover[2];
+                    cover[3] *= 1.0 - cover[2];
                 }
                 *texel = cover.map(|cover| (cover * 255.0).round() as u8);
             }
@@ -1134,6 +1231,10 @@ mod tests {
         (grid, mesh)
     }
 
+    pub(super) fn sea_of(heights: &[f32]) -> Vec<bool> {
+        heights.iter().map(|&height| height <= 0.0).collect()
+    }
+
     pub(super) fn heights(mesh: &Mesh) -> Vec<f32> {
         mesh.points.iter().map(|&point| continent(point)).collect()
     }
@@ -1177,7 +1278,7 @@ mod tests {
     fn all_land_drains_to_the_sea_and_rivers_grow_downstream() {
         let (_, mesh) = mesh(65);
         let heights = heights(&mesh);
-        let drainage = route(&mesh, &heights, 0.0);
+        let drainage = route(&mesh, &heights, 0.0, &sea_of(&heights));
         assert_eq!(drainage.order.len(), heights.len());
 
         let mut rank = vec![0; heights.len()];
@@ -1367,7 +1468,7 @@ mod tests {
         let (grid, mesh) = mesh(size);
         let heights = heights(&mesh);
         let land: Vec<bool> = heights.iter().map(|&height| height > 0.0).collect();
-        let drainage = route(&mesh, &heights, 0.0);
+        let drainage = route(&mesh, &heights, 0.0, &sea_of(&heights));
         let flow = accumulate(&drainage, &vec![8.0; heights.len()]);
         let carved = Carved {
             change: Vec::new(),
@@ -1378,7 +1479,13 @@ mod tests {
             grid,
             points: smooth_courses(&mesh, &carved),
         };
-        let map = RiverMap::draw(&places, &carved, None, &land);
+        let map = RiverMap::draw(
+            &places,
+            &carved,
+            &vec![f32::NEG_INFINITY; land.len()],
+            None,
+            &land,
+        );
         let centres = &places.points;
         let texel = |direction: [f32; 3]| {
             let (face, u, v) =

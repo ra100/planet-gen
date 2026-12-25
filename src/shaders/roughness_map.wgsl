@@ -100,6 +100,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         r = clamp(r + noise_var, 0.05, 1.0);
     }
 
+    r = mix(r, 0.05, sample_river(params.face, uv).w);
+
     // Write to tile-local index
     let idx = id.y * res + id.x;
     let cap = climate_ice_surface(sphere_pos, height, params.ocean_level, params.base_temp_c,

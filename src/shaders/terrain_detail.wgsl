@@ -35,27 +35,36 @@ fn catmull_rom(f: f32) -> vec4<f32> {
     );
 }
 
-fn carved(point: vec2<u32>) -> f32 {
+// What shaped the terrain at a point, and the lowest shaped terrain around it.
+fn carved(point: vec2<u32>) -> vec2<f32> {
     let last = vec2<i32>(textureDimensions(carving)) - 1;
     let place = vec2<f32>(point) / f32(tile.last_point) * vec2<f32>(last);
     let base = min(vec2<i32>(place), last - 1);
     let wx = catmull_rom(place.x - f32(base.x));
     let wy = catmull_rom(place.y - f32(base.y));
     var sum = 0.0;
+    var lowest = 1.0e9;
     for (var j = 0; j < 4; j++) {
         for (var i = 0; i < 4; i++) {
             let texel = clamp(base + vec2<i32>(i, j) - 1, vec2<i32>(0), last);
-            sum += wx[i] * wy[j] * textureLoad(carving, texel, tile.face, 0).r;
+            let coarse = textureLoad(carving, texel, tile.face, 0).rg;
+            sum += wx[i] * wy[j] * coarse.r;
+            lowest = min(lowest, coarse.g);
         }
     }
-    return sum;
+    return vec2<f32>(sum, lowest);
 }
 
 fn height_at(x: u32, y: u32) -> f32 {
     let point = vec2<u32>(tile.offset_x + x, tile.offset_y + y);
     let dir = cube_to_sphere(tile.face, vec2<f32>(point) / f32(tile.last_point));
     let spacing = 1.5707963 / f32(tile.last_point);
-    let ground = heights[y * TILE_POINTS + x] + carved(point);
+    let shaping = carved(point);
+    var ground = heights[y * TILE_POINTS + x] + shaping.x;
+    // Fine relief opens no pools of sea in the middle of the land.
+    if (shaping.y > tile.sea_level) {
+        ground = max(ground, mix(tile.sea_level, shaping.y, 0.5));
+    }
     return ground + gullies(carving, dir, ground, spacing, tile.gullies, tile.sea_level, tile.seed);
 }
 

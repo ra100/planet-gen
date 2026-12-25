@@ -2232,13 +2232,16 @@ async fn stage_cloud_faces(
     Ok(stage)
 }
 
+/// Water, with the lakes of the river map.
 fn stage_ocean_mask_faces(
     output_dir: &Path,
     terrain: &TectonicTerrain,
     coordinator: &TileCoordinator,
     ocean_level: f32,
+    rivers: Option<&RiverMap>,
     cancel: &AtomicBool,
 ) -> Result<ExportStage, String> {
+    let place = |index: u32| index as f32 / (coordinator.face_resolution - 1) as f32;
     let stage = ExportStage::create(
         output_dir,
         StageMetadata {
@@ -2262,7 +2265,15 @@ fn stage_ocean_mask_faces(
                     values.extend(
                         terrain.faces[face as usize][start..start + coordinator.tile_size as usize]
                             .iter()
-                            .map(|height| if *height < ocean_level { 1.0 } else { 0.0 }),
+                            .zip(origin_x..)
+                            .map(|(height, x)| {
+                                if *height < ocean_level {
+                                    return 1.0;
+                                }
+                                rivers.map_or(0.0, |rivers| {
+                                    rivers.lake_at(face as usize, place(x), place(y))
+                                })
+                            }),
                     );
                 }
                 stage.write_tile(
@@ -4519,7 +4530,7 @@ async fn export_planet(
         None
     };
     let roughness_pipeline = if layers.roughness {
-        Some(MapPipeline::new(
+        let pipeline = MapPipeline::new(
             gpu,
             &format!(
                 "{}\n{}\n{}\n{}\n{}",
@@ -4531,11 +4542,19 @@ async fn export_planet(
                     "\n",
                     include_str!("shaders/giant.wgsl")
                 ),
-                include_str!("shaders/roughness_map.wgsl"),
+                concat!(
+                    include_str!("shaders/river_map.wgsl"),
+                    "\n",
+                    include_str!("shaders/roughness_map.wgsl")
+                ),
             ),
             "roughness map",
             16,
-        ))
+        );
+        Some(match &river_map {
+            Some(rivers) => pipeline.with_rivers(gpu, rivers),
+            None => pipeline,
+        })
     } else {
         None
     };
@@ -4553,7 +4572,11 @@ async fn export_planet(
                     "\n",
                     include_str!("shaders/giant.wgsl")
                 ),
-                include_str!("shaders/albedo_map.wgsl"),
+                concat!(
+                    include_str!("shaders/river_map.wgsl"),
+                    "\n",
+                    include_str!("shaders/albedo_map.wgsl")
+                ),
             ),
             "albedo map",
             16,
@@ -4843,8 +4866,14 @@ async fn export_planet(
 
     if layers.water_mask {
         progress.begin("water_mask_write");
-        let stage =
-            stage_ocean_mask_faces(&planet_dir, &terrain, &coordinator, ocean_level, cancel)?;
+        let stage = stage_ocean_mask_faces(
+            &planet_dir,
+            &terrain,
+            &coordinator,
+            ocean_level,
+            river_map.as_ref(),
+            cancel,
+        )?;
         merge_staged_export(
             timings,
             export_staged_equirect_png(
@@ -7954,7 +7983,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         );
         let shader = |map: &str| {
             format!(
-                "{}\n{}\n{}\n{}\n{}\n{}",
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}",
                 include_str!("shaders/cube_sphere.wgsl"),
                 include_str!("shaders/noise.wgsl"),
                 include_str!("shaders/climate.wgsl"),
@@ -7964,6 +7993,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     "\n",
                     include_str!("shaders/giant.wgsl")
                 ),
+                if map.contains("sample_river(") {
+                    include_str!("shaders/river_map.wgsl")
+                } else {
+                    ""
+                },
                 map,
             )
         };
