@@ -20,6 +20,7 @@ Planet Gen is a GPU-accelerated procedural planet generator built with Rust + wg
 src/
   app.rs          — Main application, UI, parameter sliders
   preview.rs      — Preview renderer, uniforms, persistent-GPU field bindings
+  pipeline_build.rs, pipeline_build.js — Compiles the planet's shader in the background: thread, or WebGPU's async call
   draft_view.rs   — Half-size drawing while the view moves on a slow GPU
   terrain_detail.rs — Fine terrain tiles for the part in view, added when zoomed in
   atmosphere.rs   — Sky tables: sunlight, multiple scattering and skylight for the preview shader

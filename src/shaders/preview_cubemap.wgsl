@@ -81,6 +81,14 @@ const CLOUD_RAY_SAMPLES: u32 = 8u;
 // so each contains only its own code. One shader for all views took the NVIDIA
 // driver 27 s, and a browser kills its GPU process at about 30.
 const VIEW: u32 = 0u;
+// Parts of the lit planet that a pipeline can leave out to compile faster.
+// `PreviewRenderer` sets them false for the picture it shows until the
+// complete pipeline is ready.
+const WITH_CLOUDS: bool = true;
+const WITH_GIANT: bool = true;
+const WITH_ROCK: bool = true;
+const WITH_HAZE: bool = true;
+const WITH_RINGS: bool = true;
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var height_tex: texture_cube<f32>;
@@ -625,6 +633,18 @@ const CLOUD_RELIEF: f32 = 0.6;
 const CLOUD_RELIEF_SYNTHESIZED: f32 = 0.3;
 const CLOUD_RELIEF_SCALE: f32 = 1.2;
 
+fn giant_envelope() -> f32 {
+    return select(0.0, uniforms.giant_envelope, WITH_GIANT);
+}
+
+fn rocky_regolith() -> f32 {
+    return select(0.0, uniforms.rocky_regolith, WITH_ROCK);
+}
+
+fn rocky_airless() -> f32 {
+    return select(0.0, uniforms.rocky_airless, WITH_ROCK);
+}
+
 fn cloud_detail_amount() -> f32 {
     return clamp(uniforms.cloud_detail, 0.0, 1.0);
 }
@@ -993,7 +1013,7 @@ fn composite_volumes(background: vec3<f32>, ndc: vec2<f32>, surface_z: f32,
     let za = sqrt(max(atm_radius * atm_radius - r2, 0.0));
     let back = select(-za, surface_z, surface_z >= 0.0);
     var color = background;
-    if (cloud_display_scale() > 0.0 && r2 < cloud_radius * cloud_radius) {
+    if (WITH_CLOUDS && cloud_display_scale() > 0.0 && r2 < cloud_radius * cloud_radius) {
         let zc = sqrt(max(cloud_radius * cloud_radius - r2, 0.0));
         let cloud_back = select(-zc, surface_z, surface_z >= 0.0);
         if (surface_z < 0.0 && za > zc) {
@@ -1344,7 +1364,7 @@ fn terrain_gradient(p: vec3<f32>, east: vec3<f32>, north: vec3<f32>, step: f32, 
 
 fn compute_terrain_normal(sphere_pos: vec3<f32>, geo_normal: vec3<f32>, footprint: f32) -> vec3<f32> {
     // Craters and shields of dry crusts are resolved and lit as they are.
-    let eroded = 1.0 - uniforms.rocky_regolith;
+    let eroded = 1.0 - rocky_regolith();
     // A ring of one and a half texels also blurs the squares of the height map.
     let step = max(mix(2.0, 3.0, eroded) / surface_resolution(), footprint);
 
@@ -1622,7 +1642,7 @@ fn rocky_params() -> RockyParams {
     prm.dichotomy = uniforms.rocky_dichotomy;
     prm.lid = uniforms.rocky_lid;
     prm.min_crater_km = 4.0 * 1.5707963 * prm.radius_km / surface_resolution();
-    prm.airless = uniforms.rocky_airless;
+    prm.airless = rocky_airless();
     prm.dust = uniforms.rocky_dust;
     prm.ice = uniforms.rocky_ice;
     return prm;
@@ -1709,7 +1729,7 @@ fn rocky_geology(p: vec3<f32>, height: f32) -> vec3<f32> {
 fn giant_params() -> GiantParams {
     var prm: GiantParams;
     prm.seed = uniforms.surface_seed;
-    prm.envelope = uniforms.giant_envelope;
+    prm.envelope = giant_envelope();
     prm.ice = uniforms.giant_ice;
     prm.temperature = uniforms.giant_temperature;
     prm.bands = uniforms.giant_bands;
@@ -1859,7 +1879,7 @@ fn ring_sun_transmittance(pos: vec3<f32>, sun_dir: vec3<f32>) -> f32 {
 
 fn shade_planet(in: VertexOutput) -> vec4<f32> {
     let body = shade_body(in);
-    if (VIEW != 0u || uniforms.ring_inner <= 0.01
+    if (VIEW != 0u || !WITH_RINGS || uniforms.ring_inner <= 0.01
         || uniforms.ring_outer <= uniforms.ring_inner) {
         return body;
     }
@@ -1899,9 +1919,9 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
     let limb_direction = (uniforms.rotation * vec4<f32>(normalize(vec3<f32>(ndc, 0.0001)), 0.0)).xyz;
     let limb_geometry = sample_weather_cube(weather_geometry_tex, limb_direction);
     let cloud_top_radius = 1.0 + limb_geometry.a / max(uniforms.planet_radius_km, 1.0);
-    let visible_cloud_top = select(1.0, cloud_top_radius, cloud_display_scale() > 0.0);
+    let visible_cloud_top = select(1.0, cloud_top_radius, WITH_CLOUDS && cloud_display_scale() > 0.0);
     var outer_r = max(select(1.005, atm_radius + 0.015, has_atm), visible_cloud_top);
-    if (VIEW == 0u && uniforms.haze > 0.0) {
+    if (VIEW == 0u && WITH_HAZE && uniforms.haze > 0.0) {
         outer_r = max(outer_r, haze_top_radius() + 4.0 * haze_scale_height());
     }
 
@@ -1932,7 +1952,9 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
     }
     if (VIEW == 0u) {
         color = composite_volumes(color, ndc, surface_z, cloud_radius, sun_dir, angular_pixel_footprint);
-        color = composite_haze(color, ndc, sun_dir, s_color);
+        if (WITH_HAZE) {
+            color = composite_haze(color, ndc, sun_dir, s_color);
+        }
     }
 
     // Tonemap (Reinhard)
@@ -1965,11 +1987,11 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     let pure_elevation = uniforms.show_biomes < 0.5 && uniforms.show_water < 0.5;
     var surface_color: vec3<f32>;
     var ice_surface = preview_ice(rotated, height);
-    if (uniforms.rocky_regolith > 0.0) {
+    if (rocky_regolith() > 0.0) {
         // Dry worlds: polar frost instead of the hydrological ice sheets.
         let frost = rocky_frost(rotated);
-        ice_surface.coverage = mix(ice_surface.coverage, frost, uniforms.rocky_regolith);
-        ice_surface.snow = mix(ice_surface.snow, 1.0, uniforms.rocky_regolith);
+        ice_surface.coverage = mix(ice_surface.coverage, frost, rocky_regolith());
+        ice_surface.snow = mix(ice_surface.snow, 1.0, rocky_regolith());
     }
     let polar_ice = select(0.0, ice_surface.coverage, uniforms.show_ice > 0.5);
     var terrain_land_height = 0.0;
@@ -1997,7 +2019,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
         let relief = surface_relief(rotated, height);
         terrain_slope_value = relief.x;
         if (uniforms.show_biomes > 0.5) {
-            if (uniforms.rocky_regolith < 1.0) {
+            if (rocky_regolith() < 1.0) {
                 surface_color = surface_land_albedo(rotated, uniforms.surface_seed, mean_temp,
                     mean_moisture_local, seasonal_temp_local, terrain_land_height,
                     relief.x, relief.y, uniforms.ocean_fraction, river.rg);
@@ -2005,10 +2027,10 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
                     terrain_land_height, relief.x, uniforms.ocean_fraction, uniforms.rocky_dust);
             }
             // Without liquid water there is no soil or life: bare regolith.
-            if (uniforms.rocky_regolith > 0.0) {
+            if (rocky_regolith() > 0.0) {
                 let regolith = rocky_surface_albedo(rotated, height, relief);
-                surface_color = select(mix(surface_color, regolith, uniforms.rocky_regolith),
-                    regolith, uniforms.rocky_regolith >= 1.0);
+                surface_color = select(mix(surface_color, regolith, rocky_regolith()),
+                    regolith, rocky_regolith() >= 1.0);
             }
         } else {
             surface_color = height_color(height, uniforms.ocean_level);
@@ -2024,8 +2046,8 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
             ),
             uniforms.show_ice > 0.5,
         );
-        if (uniforms.rocky_regolith > 0.0) {
-            mountain_snow *= 1.0 - uniforms.rocky_regolith;
+        if (rocky_regolith() > 0.0) {
+            mountain_snow *= 1.0 - rocky_regolith();
         }
         if (mountain_snow > 0.0) {
             let fresh_snow = vec3<f32>(0.90, 0.93, 0.96) + vec3<f32>(0.012) * color_var;
@@ -2044,16 +2066,16 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     if (!pure_elevation && polar_ice > 0.0) {
         var polar_ice_albedo = mix(vec3<f32>(0.56, 0.72, 0.82), vec3<f32>(0.90, 0.93, 0.96),
             ice_surface.snow) + vec3<f32>(color_var * 0.012);
-        if (uniforms.rocky_regolith > 0.0) {
+        if (rocky_regolith() > 0.0) {
             // Dusty frost (Mars residual caps ~0.5-0.7 albedo).
             let frost_albedo = vec3<f32>(0.74, 0.71, 0.67) * (1.0 + 0.05 * color_var);
-            polar_ice_albedo = mix(polar_ice_albedo, frost_albedo, uniforms.rocky_regolith);
+            polar_ice_albedo = mix(polar_ice_albedo, frost_albedo, rocky_regolith());
         }
         surface_color = mix(surface_color, polar_ice_albedo, polar_ice);
     }
 
     // A giant's cloud deck hides the surface below it.
-    let giant = select(0.0, uniforms.giant_envelope, !pure_elevation);
+    let giant = select(0.0, giant_envelope(), !pure_elevation);
     if (giant > 0.0) {
         let deck = gg_albedo(rotated, giant_params(), terrain_pixel_footprint / max(sqrt(1.0 - r2), 0.15));
         surface_color = mix(surface_color, deck, giant);
@@ -2199,10 +2221,10 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
                 // Emission export: city lights, magma and lava at plate boundaries
                 let urban = compute_urban_density(rotated, height);
                 debug_color = vec3<f32>(urban, urban * 0.8, urban * 0.3);
-                let solid = 1.0 - uniforms.giant_envelope;
-                if (uniforms.rocky_regolith > 0.0) {
+                let solid = 1.0 - giant_envelope();
+                if (rocky_regolith() > 0.0) {
                     debug_color += preview_magma(rotated, normal, normalize(uniforms.light_dir)).glow
-                        * uniforms.rocky_regolith * solid;
+                        * rocky_regolith() * solid;
                 }
                 if (uniforms.lava_glow > 0.0 && !is_ocean) {
                     debug_color += plate_lava(rotated, uniforms.lava_glow) * solid;
@@ -2366,9 +2388,9 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     );
     var roughness = mix(substrate_roughness, ice_surface.roughness,
         select(polar_ice, 0.0, pure_elevation));
-    if (uniforms.rocky_regolith > 0.0 && !pure_elevation) {
+    if (rocky_regolith() > 0.0 && !pure_elevation) {
         // Fluffy regolith scatters diffusely; no glossy highlight.
-        roughness = mix(roughness, 0.95, uniforms.rocky_regolith * (1.0 - polar_ice));
+        roughness = mix(roughness, 0.95, rocky_regolith() * (1.0 - polar_ice));
     }
     // Air/water normal-incidence reflectance for n=1.333 is 0.0204.
     let f0 = mix(select(0.04, 0.0204, is_ocean), 0.018, select(polar_ice, 0.0, pure_elevation));
@@ -2387,7 +2409,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     var ambient = surface_color * (0.002 + 0.04 * max(dot(normal, light), 0.0)) * ao;
 
     var direct = (diffuse + specular) * n_dot_l;
-    if (uniforms.rocky_airless > 0.0) {
+    if (rocky_airless() > 0.0) {
         // Airless regolith: lunar-Lambert photometry and no skylight, so
         // shadows stay black.
         // Toward the limb relief normals tilt past the view direction; fade
@@ -2403,9 +2425,9 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
             // Moon's dark regolith (Europa, Belgacem et al. 2020).
             regolith_law = mix(regolith_law, mu0, 0.4 * uniforms.rocky_ice);
         }
-        let photometric = mix(n_dot_l, regolith_law, uniforms.rocky_airless);
+        let photometric = mix(n_dot_l, regolith_law, rocky_airless());
         direct = diffuse * photometric + specular * n_dot_l;
-        ambient *= 1.0 - 0.95 * uniforms.rocky_airless;
+        ambient *= 1.0 - 0.95 * rocky_airless();
     }
     if (giant > 0.0) {
         // Cloud-deck limb darkening instead of Lambert; no glossy highlight.
@@ -2414,11 +2436,11 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
         let deck = gg_photometry(mu0, max(normal.z, 0.0), phase, uniforms.giant_haze);
         direct = mix(direct, diffuse * deck, giant);
     }
-    if (uniforms.ring_inner > 0.01 && uniforms.ring_outer > uniforms.ring_inner) {
+    if (WITH_RINGS && uniforms.ring_inner > 0.01 && uniforms.ring_outer > uniforms.ring_inner) {
         // The rings' shadow.
         direct *= ring_sun_transmittance(normal, light);
     }
-    if (uniforms.rocky_regolith > 0.0 && !pure_elevation) {
+    if (rocky_regolith() > 0.0 && !pure_elevation) {
         let sun_world = normalize((uniforms.rotation * vec4<f32>(light, 0.0)).xyz);
         let view_world = normalize((uniforms.rotation * vec4<f32>(view_dir, 0.0)).xyz);
         direct *= rocky_terrain_shadow(rotated, sun_world, view_world, height);
@@ -2435,7 +2457,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     }
     var lit_color = ambient + direct * s_color * sun_irradiance() * sun_transmittance;
     // Cloud shadow on surface (independent from visible cloud self-shading)
-    if (uniforms.show_cloud_shadows > 0.5) {
+    if (WITH_CLOUDS && uniforms.show_cloud_shadows > 0.5) {
         let sun_world = normalize((uniforms.rotation * vec4<f32>(sun_dir, 0.0)).xyz);
         let surface_shadow = cloud_detail_surface_shadow(rotated, sun_world, max(uniforms.planet_radius_km, 1.0), angular_pixel_footprint);
         lit_color *= mix(1.0, surface_shadow, 0.85);
@@ -2447,9 +2469,9 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     }
 
     // ---- Rock that starlight melts ----
-    if (uniforms.rocky_regolith > 0.0 && giant < 1.0) {
+    if (rocky_regolith() > 0.0 && giant < 1.0) {
         let magma = preview_magma(rotated, normal, light);
-        lit_color = lit_color * mix(0.12, 1.0, magma.crust) + magma.glow * uniforms.rocky_regolith;
+        lit_color = lit_color * mix(0.12, 1.0, magma.crust) + magma.glow * rocky_regolith();
     }
 
     // ---- Lava glow at tectonic boundaries ----
