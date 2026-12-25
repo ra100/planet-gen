@@ -30,6 +30,8 @@ behaviour).
 
 ### Changed
 
+- Zooming in sharpens the terrain to the pixels of the screen, up to 16,320 points
+  along a cube face, only for the part in view. Turntables keep the coarse terrain.
 - On a slow GPU the viewport draws at half size while you drag, zoom or move a
   slider, and at full size as soon as the view settles.
 - Lava glow follows the volcanoes of the plates: rifts, chains above sinking

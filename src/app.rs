@@ -21,6 +21,7 @@ use crate::terrain_compute::{
     DynamicsTextures, ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline,
     TerrainGenerationParams, WindFieldPipeline, earth_relative_rotation_rate,
 };
+use crate::terrain_detail::{DetailView, TerrainDetail};
 use crate::turntable::{self, Turntable};
 use crate::weather::{
     DEFAULT_WEATHER_RESOLUTION, WeatherFieldPipeline, WeatherLifecycle, WeatherSnapshot,
@@ -159,6 +160,10 @@ pub struct PlanetGenApp {
     needs_render: bool,    // just re-render sphere from cached cubemap
     draft_view: DraftView, // half-size drawing while the view moves
     cached_cubemap_view: Option<wgpu::TextureView>,
+    /// Fine terrain for the part in view.
+    terrain_detail: TerrainDetail,
+    /// The terrain before rivers and erosion shape it, kept until they are done.
+    raw_terrain: Option<TectonicTerrain>,
     // Progressive erosion state
     erosion_terrain: Option<TectonicTerrain>,
     erosion_remaining: u32,
@@ -296,6 +301,7 @@ impl PlanetGenApp {
         );
         let params = PlanetParams::default();
         let derived = DerivedProperties::from_params(&params);
+        let terrain_detail = TerrainDetail::new(&gpu, terrain_compute.clone());
         let default_cloud_seed = params.seed.wrapping_add(1000);
         Ok(Self {
             gpu,
@@ -378,6 +384,8 @@ impl PlanetGenApp {
             needs_render: true,
             draft_view: DraftView::default(),
             cached_cubemap_view: None,
+            terrain_detail,
+            raw_terrain: None,
             erosion_terrain: None,
             erosion_remaining: 0,
             terrain_job: None,
@@ -511,6 +519,8 @@ impl PlanetGenApp {
 
         let ocean_level = scene::terrain_sea_level(&self.derived, self.water_loss);
 
+        self.terrain_detail
+            .set_terrain(&self.gpu, &plates, terrain_params, terrain.resolution);
         self.preview_renderer.upload_plates(
             &self.gpu,
             &plates,
@@ -539,7 +549,6 @@ impl PlanetGenApp {
         self.measured_ocean_coverage = Some(terrain.solid_angle_ocean_coverage(ocean_level));
 
         // Rivers and then progressive erosion follow on later frames.
-        self.erosion_terrain = Some(terrain);
         self.erosion_ocean_level = ocean_level;
         self.rivers_due = scene::rivers(
             &self.params,
@@ -553,6 +562,8 @@ impl PlanetGenApp {
         } else {
             0
         };
+        self.raw_terrain = self.terrain_is_eroding().then(|| terrain.clone());
+        self.erosion_terrain = Some(terrain);
         self.finish_terrain_step();
 
         let real_plates = &plates[..crate::tectonic_history::plate_count(&plates)];
@@ -692,6 +703,11 @@ impl PlanetGenApp {
     fn finish_terrain_step(&mut self) {
         if !self.terrain_is_eroding() {
             self.weather_terrain = self.erosion_terrain.take();
+            let raw = self.raw_terrain.take();
+            if let Some(terrain) = &self.weather_terrain {
+                self.terrain_detail
+                    .set_carving(&self.gpu, raw.as_ref(), terrain);
+            }
             self.measured_ocean_coverage = self
                 .weather_terrain
                 .as_ref()
@@ -835,8 +851,8 @@ impl PlanetGenApp {
     /// Draws the viewport when it is out of date: lighter while the user moves
     /// the view on a slow GPU, then again at full size once it has settled.
     fn draw_viewport(&mut self, ctx: &egui::Context) {
-        if self.draft_view.is_timing() {
-            // Natively the frame's completion only arrives through a poll. A
+        if self.draft_view.is_timing() || self.terrain_detail.is_busy() {
+            // Natively the work's completion only arrives through a poll. A
             // lost device reports through its own handler.
             let _ = self.gpu.device.poll(wgpu::PollType::Poll);
         }
@@ -853,6 +869,38 @@ impl PlanetGenApp {
             ctx.request_repaint_after(rest);
         }
         if self.draft_view.is_timing() {
+            ctx.request_repaint();
+        }
+        self.refine_terrain(ctx);
+    }
+
+    /// Requests fine terrain for the part in view, once the view is not a
+    /// draft and the terrain has its final shape.
+    fn refine_terrain(&mut self, ctx: &egui::Context) {
+        self.terrain_detail.poll();
+        if self.turntable.is_some() {
+            // Its frames look at every side of the planet, which no set of
+            // tiles covers evenly.
+            self.preview_renderer.set_detail(None);
+            return;
+        }
+        let uniforms = self.build_uniforms();
+        let hidden = uniforms.giant.envelope >= 1.0;
+        if !hidden
+            && self
+                .draft_view
+                .settles_in(web_time::Instant::now())
+                .is_none()
+            && !self.terrain_is_eroding()
+        {
+            let view = DetailView::new(&uniforms, self.viewport_render_size);
+            if self.terrain_detail.update(&self.gpu, view) {
+                self.needs_render = true;
+            }
+        }
+        self.preview_renderer
+            .set_detail(self.terrain_detail.bindings());
+        if self.needs_render || self.terrain_detail.is_busy() {
             ctx.request_repaint();
         }
     }
@@ -1233,6 +1281,8 @@ impl PlanetGenApp {
         // view, wind dynamics, and weather cubemaps. The CPU terrain stays;
         // restore_preview_after_export rebuilds these when the export finishes.
         self.cached_cubemap_view = None;
+        self.terrain_detail.release(&self.gpu);
+        self.preview_renderer.set_detail(None);
         self.weather = None;
         self.dynamics = None;
         self.export_status = format!(
