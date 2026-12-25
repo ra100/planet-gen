@@ -19,7 +19,7 @@ belt, which holds for Venus only because Venus turns slowly.
 
 One set of functions in `src/shaders/climate.wgsl` feeds the wind field, the
 weather spin-up, the cloud synthesis and the preview's rain belts.
-`src/cloud_synthesis.rs` mirrors the latitudes for the storm catalogue. Every
+`src/climate.rs` mirrors the latitudes for the storm catalogue. Every
 term is exactly 1 at 1 bar, and pressure counts between 0.1 and 100 bar.
 
 | What | Scaling with pressure | From |
@@ -57,8 +57,8 @@ is rounding.
 
 ## Limits
 
-- The ground does not feel the smaller contrast yet: snow, sea ice and biomes
-  still use Earth's temperature drop from equator to pole at any pressure.
+- The ground followed later, see
+  [Snow, sea ice and plants](2026-12-25-006-feat-ground-pressure-plan.md).
 - The solver moves cloud in one layer. It has no upper winds of its own, so
   superrotation stays part of the cloud synthesis.
 - Above about 40 bar the runs behind these scalings are idealized, and the wind

@@ -1108,7 +1108,8 @@ fn composite_haze(background: vec3<f32>, ndc: vec2<f32>, sun: vec3<f32>, s_color
 fn compute_temperature(sphere_pos: vec3<f32>, height: f32, season: f32) -> f32 {
     let effective_lat = climate_latitude(sphere_pos, uniforms.axial_tilt_rad);
     let lat_normalized = min(abs(climate_thermal_latitude(sphere_pos, uniforms.axial_tilt_rad, season)) / 1.5707963, 1.0);
-    let baseline = climate_temperature(sphere_pos, height, uniforms.ocean_level, uniforms.base_temp_c, uniforms.axial_tilt_rad, season);
+    let baseline = climate_temperature(sphere_pos, height, uniforms.ocean_level, uniforms.base_temp_c, uniforms.axial_tilt_rad, season,
+        uniforms.atm_pressure);
 
     // Preview-only diagnostic ocean-current anomaly, separate from shared baseline.
     // === Ocean current approximation ===
@@ -1165,12 +1166,14 @@ fn thermal_latitude(sphere_pos: vec3<f32>, season: f32) -> f32 {
 }
 
 fn compute_sea_level_temperature(sphere_pos: vec3<f32>, season: f32) -> f32 {
-    return climate_sea_level_temperature(sphere_pos, uniforms.base_temp_c, uniforms.axial_tilt_rad, season);
+    return climate_sea_level_temperature(sphere_pos, uniforms.base_temp_c, uniforms.axial_tilt_rad, season,
+        uniforms.atm_pressure);
 }
 
 fn preview_ice(p: vec3<f32>, bed: f32) -> IceSurface {
     return climate_ice_surface(p, bed, uniforms.ocean_level, uniforms.base_temp_c,
-        uniforms.axial_tilt_rad, uniforms.season, uniforms.surface_seed, uniforms.ocean_fraction);
+        uniforms.axial_tilt_rad, uniforms.season, uniforms.surface_seed, uniforms.ocean_fraction,
+        uniforms.atm_pressure);
 }
 
 fn sample_frozen_surface(direction: vec3<f32>) -> f32 {
@@ -1180,7 +1183,8 @@ fn sample_frozen_surface(direction: vec3<f32>) -> f32 {
         return bed;
     }
     return climate_frozen_height(p, bed, uniforms.ocean_level, uniforms.base_temp_c,
-        uniforms.axial_tilt_rad, uniforms.season, uniforms.surface_seed, uniforms.ocean_fraction);
+        uniforms.axial_tilt_rad, uniforms.season, uniforms.surface_seed, uniforms.ocean_fraction,
+        uniforms.atm_pressure);
 }
 
 fn wind_height_sample(direction: vec3<f32>) -> f32 {
@@ -1284,8 +1288,7 @@ fn compute_moisture(sphere_pos: vec3<f32>, height: f32, season: f32) -> f32 {
     // Pressure-dependent precipitation scaling (ExoPlaSim: precip ~ P^(-0.5))
     // Thinner atmospheres cycle water faster → more precipitation per unit moisture
     // Thicker atmospheres suppress evaporation → less precipitation
-    let atm_p = max(uniforms.atm_pressure, 0.05);
-    moisture *= pow(atm_p, -0.5);
+    moisture *= climate_water_cycle(uniforms.atm_pressure);
 
     return clamp(moisture, 0.0, 400.0);
 }

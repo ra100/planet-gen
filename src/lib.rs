@@ -1,5 +1,6 @@
 pub mod app;
 pub mod atmosphere;
+pub mod climate;
 pub mod cloud_synthesis;
 pub mod cube_sphere;
 pub mod draft_view;

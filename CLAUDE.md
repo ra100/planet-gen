@@ -29,6 +29,7 @@ src/
   gullies.rs      — Fine ridges and gullies on an export's terrain, the same as on the preview's close-up tiles
   gases.rs        — Gas mix of the air: greenhouse, scale height, scattering, ozone, smog
   mantle.rs       — Convection pattern below the plates: cuts plates from its flow, places plumes
+  climate.rs      — Pressure scalings of circulation, temperature contrast and rain; mirrors climate.wgsl
   weather.rs      — Revisioned front/back cloud mass and geometry cubemaps
   cloud_synthesis.rs — Weather-system catalogue (cyclones, ridges, tropical cyclones) for cloud synthesis
   export.rs       — Tiled EXR export, including six-channel cloud reconstruction output
@@ -82,7 +83,7 @@ Cloud synthesis (`cloud_synthesis` strength, Clouds > Structure) rebuilds each c
 - Atmosphere strength from escape velocity + greenhouse feedback
 - MMSN isolation mass for plausibility warnings
 - Bimodal elevation (continental +0.3, oceanic -0.4)
-- Circulation follows air pressure (`climate_*` in `climate.wgsl`, neutral at 1 bar): cell width, jets, contrast, rain
+- Circulation follows air pressure (`climate_*` in `climate.wgsl`, neutral at 1 bar): cell width, jets, contrast, rain; the ground (snow, ice, biomes, erosion, rivers) uses the same functions
 - Cosmic shoreline atmospheric escape; no liquid water below the triple point (6.1 mbar)
 - Stagnant-lid worlds: Pike crater morphometry, Neukum chronology, basins, maria, shields (`rocky.wgsl`)
 

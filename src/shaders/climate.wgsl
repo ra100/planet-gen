@@ -18,11 +18,14 @@ fn climate_elevation_km(height: f32, ocean_level: f32) -> f32 {
 }
 
 fn climate_sea_level_temperature(
-    pos: vec3<f32>, base_temp_c: f32, axial_tilt_rad: f32, season: f32,
+    pos: vec3<f32>, base_temp_c: f32, axial_tilt_rad: f32, season: f32, pressure: f32,
 ) -> f32 {
     let thermal_latitude = climate_thermal_latitude(pos, axial_tilt_rad, season);
     let latitude_fraction = min(abs(thermal_latitude) / 1.57079632679, 1.0);
-    let drop = 50.0 * (0.4 * latitude_fraction + 0.6 * latitude_fraction * latitude_fraction);
+    var drop = 50.0 * (0.4 * latitude_fraction + 0.6 * latitude_fraction * latitude_fraction);
+    // Heavy air evens the drop out around its mean over the sphere, 12.95 C, so
+    // the global mean does not move.
+    drop += (1.0 - climate_contrast(pressure)) * (12.95 - drop);
     // These stationary regional anomalies are shared with weather/export;
     // they do not change when the viewing direction or cloud seed changes.
     let local_anomaly = snoise(pos * 2.0) * 2.0;
@@ -32,9 +35,9 @@ fn climate_sea_level_temperature(
 
 fn climate_temperature(
     pos: vec3<f32>, height: f32, ocean_level: f32,
-    base_temp_c: f32, axial_tilt_rad: f32, season: f32,
+    base_temp_c: f32, axial_tilt_rad: f32, season: f32, pressure: f32,
 ) -> f32 {
-    return climate_sea_level_temperature(pos, base_temp_c, axial_tilt_rad, season)
+    return climate_sea_level_temperature(pos, base_temp_c, axial_tilt_rad, season, pressure)
         - 6.5 * climate_elevation_km(height, ocean_level);
 }
 
@@ -98,20 +101,6 @@ fn climate_contrast(pressure: f32) -> f32 {
     return pow(climate_air_mass(pressure), -0.26);
 }
 
-// Air temperature with that contrast; the global mean does not move.
-fn climate_air_temperature(
-    pos: vec3<f32>, height: f32, ocean_level: f32,
-    base_temp_c: f32, axial_tilt_rad: f32, season: f32, pressure: f32,
-) -> f32 {
-    let thermal_latitude = climate_thermal_latitude(pos, axial_tilt_rad, season);
-    let latitude_fraction = min(abs(thermal_latitude) / 1.57079632679, 1.0);
-    // The drop below the equator, less its mean over the sphere (12.95 C).
-    let departure = 50.0 * (0.4 * latitude_fraction + 0.6 * latitude_fraction * latitude_fraction)
-        - 12.95;
-    return climate_temperature(pos, height, ocean_level, base_temp_c, axial_tilt_rad, season)
-        + (1.0 - climate_contrast(pressure)) * departure;
-}
-
 // Rain relative to 1 bar: thin air cycles its water faster, heavy air holds
 // on to its cloud (ExoPlaSim precipitation ~ pressure^-0.5).
 fn climate_water_cycle(pressure: f32) -> f32 {
@@ -127,8 +116,11 @@ fn climate_convection(pressure: f32) -> f32 {
 fn climate_hadley_moisture(latitude_rad: f32, hadley_lat: f32, polar_lat: f32) -> f32 {
     let lat_deg = abs(latitude_rad) * 180.0 / 3.14159;
     let itcz = 200.0 * exp(-lat_deg * lat_deg / 200.0);
-    let subtropical = -80.0 * exp(-pow(lat_deg - hadley_lat, 2.0) / 60.0);
-    let midlatitude = 90.0 * exp(-pow(lat_deg - (hadley_lat + polar_lat) * 0.5, 2.0) / 200.0);
+    // Squared by hand: pow() is undefined for a negative base.
+    let from_dry = lat_deg - hadley_lat;
+    let from_middle = lat_deg - (hadley_lat + polar_lat) * 0.5;
+    let subtropical = -80.0 * exp(-from_dry * from_dry / 60.0);
+    let midlatitude = 90.0 * exp(-from_middle * from_middle / 200.0);
     let polar = -60.0 * smoothstep(polar_lat + 5.0, polar_lat + 25.0, lat_deg);
     return max(itcz + subtropical + midlatitude + polar + 90.0, 10.0);
 }
@@ -174,7 +166,7 @@ struct IceMapClimate {
     season: f32,
     seed: u32,
     face: u32,
-    padding: u32,
+    surface_pressure_bar: f32,
 }
 
 // Equilibrium envelope, not a time-integrated ice-flow solver. Land ice uses
@@ -182,18 +174,19 @@ struct IceMapClimate {
 // point. Heights retain the climate convention of one terrain unit = 5 km.
 fn climate_ice_surface(
     p: vec3<f32>, bed: f32, sea: f32, base_temp: f32,
-    tilt: f32, season: f32, seed: u32, ocean_fraction: f32,
+    tilt: f32, season: f32, seed: u32, ocean_fraction: f32, pressure: f32,
 ) -> IceSurface {
     let elevation_cooling = 6.5 * climate_elevation_km(bed, sea);
-    let annual = climate_sea_level_temperature(p, base_temp, tilt, 0.5) - elevation_cooling;
-    let winter = min(climate_sea_level_temperature(p, base_temp, tilt, 0.0),
-        climate_sea_level_temperature(p, base_temp, tilt, 1.0)) - elevation_cooling;
-    let summer = max(climate_sea_level_temperature(p, base_temp, tilt, 0.0),
-        climate_sea_level_temperature(p, base_temp, tilt, 1.0)) - elevation_cooling;
-    let current = climate_sea_level_temperature(p, base_temp, tilt, season);
+    let annual = climate_sea_level_temperature(p, base_temp, tilt, 0.5, pressure) - elevation_cooling;
+    let winter = min(climate_sea_level_temperature(p, base_temp, tilt, 0.0, pressure),
+        climate_sea_level_temperature(p, base_temp, tilt, 1.0, pressure)) - elevation_cooling;
+    let summer = max(climate_sea_level_temperature(p, base_temp, tilt, 0.0, pressure),
+        climate_sea_level_temperature(p, base_temp, tilt, 1.0, pressure)) - elevation_cooling;
+    let current = climate_sea_level_temperature(p, base_temp, tilt, season, pressure);
     let latitude = climate_latitude(p, tilt);
-    let moisture = climate_regional_moisture(p, latitude, 30.0, 60.0, seed,
-        clamp(ocean_fraction, 0.0, 1.0));
+    let moisture = climate_regional_moisture(p, latitude,
+        climate_hadley_edge(1.0, 15.0, pressure), climate_subpolar_low(1.0, pressure), seed,
+        clamp(ocean_fraction, 0.0, 1.0)) * climate_water_cycle(pressure);
     let water = ice_ramp(0.01, 0.18, ocean_fraction);
     let glaciation = climate_glaciation(base_temp, ocean_fraction);
     // The tropics of a frozen planet lose more to sublimation than they get as
@@ -237,9 +230,9 @@ fn climate_ice_surface(
 
 fn climate_frozen_height(
     p: vec3<f32>, bed: f32, sea: f32, base_temp: f32,
-    tilt: f32, season: f32, seed: u32, ocean_fraction: f32,
+    tilt: f32, season: f32, seed: u32, ocean_fraction: f32, pressure: f32,
 ) -> f32 {
     // Height exports retain bathymetry; floating sea ice is a surface material.
     if (bed < sea) { return bed; }
-    return climate_ice_surface(p, bed, sea, base_temp, tilt, season, seed, ocean_fraction).height;
+    return climate_ice_surface(p, bed, sea, base_temp, tilt, season, seed, ocean_fraction, pressure).height;
 }

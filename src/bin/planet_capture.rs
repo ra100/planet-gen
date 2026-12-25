@@ -196,6 +196,7 @@ fn capture(
                     axial_tilt_rad: file.axial_tilt_deg.to_radians(),
                     moisture: file.climate_moisture,
                     ocean_fraction: derived.ocean_fraction,
+                    surface_pressure_bar: derived.surface_pressure_bar,
                 },
             )
             .expect("erosion");

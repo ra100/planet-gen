@@ -82,6 +82,7 @@ fn main() {
         axial_tilt_rad: params.axial_tilt_deg.to_radians(),
         moisture,
         ocean_fraction: effective_ocean,
+        surface_pressure_bar: derived.surface_pressure_bar,
     };
 
     let plates = generate_plates(&PlateGenParams {

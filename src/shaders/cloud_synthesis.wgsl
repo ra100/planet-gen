@@ -953,7 +953,7 @@ fn cs_synthesize(p: vec3<f32>, footprint: f32, solver: vec4<f32>, solver_geometr
         street_axis = flow / flow_speed;
         street = 1.0 + 1.2 * smooth_step(0.1, 0.8, flow_speed) * min(cs_wind(), 2.5);
     }
-    let temperature = climate_air_temperature(p, height, uniforms.ocean_level, uniforms.base_temp_c,
+    let temperature = climate_temperature(p, height, uniforms.ocean_level, uniforms.base_temp_c,
         uniforms.axial_tilt_rad, uniforms.season, uniforms.atm_pressure);
     let season_sign = clamp((uniforms.season - 0.5) * 2.0, -1.0, 1.0);
     let local_summer = season_sign * sign(lat + 1.0e-4) * clamp(uniforms.axial_tilt_rad / 0.4091, 0.0, 1.5);

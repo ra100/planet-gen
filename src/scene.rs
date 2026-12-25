@@ -55,6 +55,7 @@ pub fn rivers(
         base_temp_c: derived.base_temperature_c,
         axial_tilt_rad: params.axial_tilt_deg.to_radians(),
         ocean_fraction: derived.ocean_fraction,
+        surface_pressure_bar: derived.surface_pressure_bar,
     }
 }
 

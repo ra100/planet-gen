@@ -22,7 +22,7 @@ struct EmissionMapParams {
     rocky_insolation: f32,
     rocky_regolith: f32,
     solid: f32,          // 0 under a giant's cloud deck
-    _pad0: f32,
+    surface_pressure_bar: f32,
     _pad1: f32,
 }
 
@@ -44,7 +44,8 @@ fn sample_height(gx: i32, gy: i32) -> f32 {
 
 // Simplified temperature from latitude + altitude
 fn compute_temp(sphere_pos: vec3<f32>, height: f32) -> f32 {
-    return climate_temperature(sphere_pos, height, params.ocean_level, params.base_temp_c, params.axial_tilt_rad, 0.5);
+    return climate_temperature(sphere_pos, height, params.ocean_level, params.base_temp_c, params.axial_tilt_rad, 0.5,
+        params.surface_pressure_bar);
 }
 
 fn urban_density(id: vec2<u32>, sphere_pos: vec3<f32>, height: f32) -> f32 {

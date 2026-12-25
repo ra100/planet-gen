@@ -26,7 +26,7 @@ fn read_height(lx: u32, ly: u32) -> f32 {
         / f32(params.full_resolution - 1u);
     let c = params.ice;
     return climate_frozen_height(cube_to_sphere(c.face, uv), bed, c.ocean_level,
-        c.base_temp_c, c.axial_tilt_rad, c.season, c.seed, c.ocean_fraction);
+        c.base_temp_c, c.axial_tilt_rad, c.season, c.seed, c.ocean_fraction, c.surface_pressure_bar);
 }
 
 @compute @workgroup_size(16, 16)

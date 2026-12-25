@@ -661,6 +661,7 @@ impl PlanetGenApp {
             axial_tilt_rad: self.params.axial_tilt_deg.to_radians(),
             moisture: self.climate_moisture,
             ocean_fraction: self.derived.ocean_fraction,
+            surface_pressure_bar: self.derived.surface_pressure_bar,
         };
 
         if let Some(mut terrain) = self.erosion_terrain.take() {

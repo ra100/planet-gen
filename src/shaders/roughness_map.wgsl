@@ -18,7 +18,7 @@ struct RoughnessParams {
     regolith: f32, // bare regolith share: rough and matte
     airless: f32,
     water_ice: f32,
-    _pad0: f32,
+    surface_pressure_bar: f32,
 }
 
 @group(0) @binding(0) var<storage, read> heightmap: array<f32>;
@@ -56,11 +56,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let sphere_pos = cube_to_sphere(params.face, uv);
 
     // Compute temperature/moisture (simplified version of preview shader)
-    let temp = climate_temperature(sphere_pos, height, params.ocean_level, params.base_temp_c, params.axial_tilt_rad, params.season);
+    let temp = climate_temperature(sphere_pos, height, params.ocean_level, params.base_temp_c, params.axial_tilt_rad, params.season,
+        params.surface_pressure_bar);
 
     let seed_offset = vec3<f32>(f32(params.seed % 1000u) * 0.1, f32((params.seed / 1000u) % 1000u) * 0.1, 0.0);
     let moisture_noise = snoise(sphere_pos * 2.5 + seed_offset);
-    let moisture = clamp((moisture_noise * 0.5 + 0.5) * 200.0 * (0.5 + params.ocean_fraction), 0.0, 400.0);
+    let moisture = clamp((moisture_noise * 0.5 + 0.5) * 200.0 * (0.5 + params.ocean_fraction)
+        * climate_water_cycle(params.surface_pressure_bar), 0.0, 400.0);
 
     var r = biome_roughness_value(temp, moisture, is_ocean);
 
@@ -101,7 +103,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // Write to tile-local index
     let idx = id.y * res + id.x;
     let cap = climate_ice_surface(sphere_pos, height, params.ocean_level, params.base_temp_c,
-        params.axial_tilt_rad, params.season, params.seed, params.ocean_fraction);
+        params.axial_tilt_rad, params.season, params.seed, params.ocean_fraction,
+        params.surface_pressure_bar);
     if (params.regolith > 0.0) {
         // Dry worlds, as in the preview: polar frost instead of the
         // hydrological ice sheets, and matte regolith around it.

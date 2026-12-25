@@ -37,8 +37,8 @@ struct AlbedoParams {
     giant_haze: f32,
     giant_storms: f32,
     giant_equator: f32,
-    _pad0: f32,
-    _pad1: f32,
+    surface_pressure_bar: f32,
+    rotation_rate: f32, // relative to Earth
     _pad2: f32,
 }
 
@@ -69,16 +69,15 @@ fn sample_river(uv: vec2<f32>) -> vec3<f32> {
 
 // ---- Temperature (matches preview shader) ----
 fn compute_temperature(sphere_pos: vec3<f32>, height: f32) -> f32 {
-    return climate_temperature(sphere_pos, height, params.ocean_level, params.base_temp_c, params.axial_tilt_rad, params.season);
+    return climate_temperature(sphere_pos, height, params.ocean_level, params.base_temp_c, params.axial_tilt_rad, params.season,
+        params.surface_pressure_bar);
 }
 
 // ---- Hadley cell moisture ----
 fn hadley_cell_moisture(lat_rad: f32) -> f32 {
-    let lat = abs(lat_rad) * 180.0 / 3.14159;
-    let tropical = 200.0 * exp(-lat * lat / 200.0);
-    let dry = -80.0 * exp(-(lat - 30.0) * (lat - 30.0) / 60.0);
-    let temperate = 90.0 * exp(-(lat - 45.0) * (lat - 45.0) / 200.0);
-    return max(10.0, tropical + dry + temperate + 90.0 - 60.0 * smooth_step(65.0, 85.0, lat));
+    return climate_hadley_moisture(lat_rad,
+        climate_hadley_edge(params.rotation_rate, params.base_temp_c, params.surface_pressure_bar),
+        climate_subpolar_low(params.rotation_rate, params.surface_pressure_bar));
 }
 
 fn compute_moisture(sphere_pos: vec3<f32>, height: f32) -> f32 {
@@ -114,6 +113,7 @@ fn compute_moisture(sphere_pos: vec3<f32>, height: f32) -> f32 {
     }
 
     moisture *= 1.0 + snoise(sphere_pos * 0.7 + noise_seed_offset(params.seed, 74u)) * 0.25;
+    moisture *= climate_water_cycle(params.surface_pressure_bar);
     return clamp(moisture * (0.5 + params.ocean_fraction), 0.0, 400.0);
 }
 
@@ -197,7 +197,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let color_var = snoise(sphere_pos * 8.0 + noise_seed_offset(params.seed, 72u));
     let temp = compute_temperature(sphere_pos, height);
     let cap = climate_ice_surface(sphere_pos, height, params.ocean_level, params.base_temp_c,
-        params.axial_tilt_rad, params.season, params.seed, params.ocean_fraction);
+        params.axial_tilt_rad, params.season, params.seed, params.ocean_fraction,
+        params.surface_pressure_bar);
     var surface_color: vec3<f32>;
     if (is_ocean) {
         let depth = clamp((params.ocean_level - height) / max(params.ocean_level + 1.0, 0.5), 0.0, 1.0);
@@ -205,7 +206,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         surface_color = ocean_color;
     } else {
         let mean_temp = climate_temperature(sphere_pos, height, params.ocean_level,
-            params.base_temp_c, params.axial_tilt_rad, 0.5);
+            params.base_temp_c, params.axial_tilt_rad, 0.5, params.surface_pressure_bar);
         let moisture = compute_moisture(sphere_pos, height);
         let land_height = clamp((height - params.ocean_level) / max(1.0 - params.ocean_level, 0.01), 0.0, 1.0);
         let relief = albedo_relief(id.x, id.y, height, uv);

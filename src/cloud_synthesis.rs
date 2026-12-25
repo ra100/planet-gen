@@ -18,6 +18,9 @@
 //! The catalogue is a pure function of the weather snapshot, so preview and
 //! export build the same systems from the same snapshot.
 
+use crate::climate::{
+    cell_scale, hadley_edge_deg, storm_track_deg, subpolar_low_deg, temperature_contrast,
+};
 use crate::weather::WeatherSnapshot;
 use bytemuck::{Pod, Zeroable};
 
@@ -132,57 +135,6 @@ impl Rng {
     fn range(&mut self, low: f32, high: f32) -> f32 {
         low + (high - low) * self.unit()
     }
-}
-
-/// Rotation relative to Earth, raised by the weight of the air: Hadley width
-/// goes with rotation^-0.3 and pressure^-0.16 (Chemke & Kaspi 2017). Mirrors
-/// `climate_effective_rotation` in `climate.wgsl`, as the three latitudes
-/// below mirror the wind field's cells.
-fn effective_rotation(rotation_relative: f32, pressure_bar: f32) -> f32 {
-    (rotation_relative * pressure_bar.clamp(0.1, 100.0).powf(0.16 / 0.3)).max(0.1)
-}
-
-/// Width of the jets relative to 1 bar; mirrors `climate_cell_scale`.
-fn cell_scale(rotation_relative: f32, pressure_bar: f32) -> f32 {
-    let jets = smooth_step(
-        0.1,
-        0.3,
-        effective_rotation(rotation_relative, pressure_bar),
-    );
-    1.0 + (pressure_bar.clamp(0.1, 100.0).powf(-0.2) - 1.0) * jets
-}
-
-/// Hadley cell edge latitude in degrees; mirrors `climate_hadley_edge`
-/// (Kaspi & Showman rotation scaling, temperature widening).
-pub fn hadley_edge_deg(rotation_relative: f32, base_temp_c: f32, pressure_bar: f32) -> f32 {
-    let omega = effective_rotation(rotation_relative, pressure_bar);
-    let mut edge = (30.0 / omega.powf(0.3)).min(70.0);
-    if base_temp_c <= 21.0 {
-        edge += (base_temp_c - 15.0).clamp(-20.0, 6.0) * 0.25;
-    } else {
-        edge += 1.5 - (base_temp_c - 21.0).clamp(0.0, 14.0) * 0.25;
-    }
-    edge.clamp(10.0, 70.0)
-}
-
-/// Subpolar low latitude in degrees; mirrors `climate_subpolar_low`.
-pub fn subpolar_low_deg(rotation_relative: f32, pressure_bar: f32) -> f32 {
-    let omega = rotation_relative.max(0.1);
-    let at_one_bar = (60.0 / omega.powf(0.2)).min(80.0);
-    if pressure_bar == 1.0 {
-        return at_one_bar;
-    }
-    let hadley = (30.0 / effective_rotation(rotation_relative, pressure_bar).powf(0.3)).min(70.0);
-    let jet = at_one_bar - (30.0 / omega.powf(0.3)).min(70.0);
-    (hadley + jet * cell_scale(rotation_relative, pressure_bar)).min(80.0)
-}
-
-/// Storm-track latitude: cyclones form on the poleward side of the Hadley
-/// edge and occlude toward the subpolar low (about 46 degrees on Earth).
-pub fn storm_track_deg(rotation_relative: f32, base_temp_c: f32, pressure_bar: f32) -> f32 {
-    let hadley = hadley_edge_deg(rotation_relative, base_temp_c, pressure_bar);
-    let subpolar = subpolar_low_deg(rotation_relative, pressure_bar).max(hadley + 10.0);
-    hadley + 0.55 * (subpolar - hadley)
 }
 
 /// How far the weather has left Earth's regime for that of a thick
@@ -320,7 +272,7 @@ pub fn weather_systems_with_storms(
     // feed on the temperature contrast (`climate_contrast`).
     let vigor = (snapshot.moisture.clamp(0.0, 1.0) * 0.6 + 0.4)
         * ((snapshot.base_temp_c + 40.0) / 55.0).clamp(0.2, 1.0)
-        * pressure.clamp(0.1, 100.0).powf(-0.26).min(1.2)
+        * temperature_contrast(pressure).min(1.2)
         * (1.0 - 0.8 * dense);
     for hemisphere in [1.0_f32, -1.0] {
         let mut rng = Rng::new(snapshot.seed, if hemisphere > 0.0 { 11 } else { 12 });
