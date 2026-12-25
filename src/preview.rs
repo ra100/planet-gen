@@ -24,7 +24,7 @@ pub struct PreviewUniforms {
     pub season: f32,             // 0=winter, 0.5=equinox, 1=summer
     pub atmosphere_density: f32, // 0.0 = none, 1.0 = Earth-like (reserved for future)
     pub atmosphere_height: f32,  // shell cutoff in planet radii (12 Rayleigh scale heights)
-    pub height_scale: f32,       // normal map height exaggeration (1.0 = subtle, 5.0 = dramatic)
+    pub height_scale: f32,       // normal map height exaggeration (1.0 = subtle, 10.0 = dramatic)
     pub zoom: f32,               // viewport zoom (1.0 = default, >1 = zoomed in)
     pub pan_x: f32,              // viewport pan in NDC units
     pub pan_y: f32,
