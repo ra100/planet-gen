@@ -50,9 +50,10 @@ const GG_PI: f32 = 3.14159265;
 const GG_HALF_PI: f32 = 1.5707963;
 const GG_MAX_VORTICES: u32 = 28u;
 // Shear of the turbulence by the jets, radians of longitude per unit jet.
-const GG_SHEAR: f32 = 2.2;
+// Eddies live a few turnover times: more shear drew them into hairlines.
+const GG_SHEAR: f32 = 0.2;
 // Eddies are this many times longer along longitude than across.
-const GG_STRETCH: f32 = 3.2;
+const GG_STRETCH: f32 = 2.6;
 
 // Planet frame to spin frame (x, north, z) and back.
 fn gg_to_spin(p: vec3<f32>, tilt: f32) -> vec3<f32> {
@@ -107,6 +108,22 @@ fn gg_fbm(q: vec3<f32>, octaves: u32) -> f32 {
         sum += amplitude * snoise(q * frequency);
         frequency *= 2.03;
         amplitude *= 0.52;
+    }
+    return sum;
+}
+
+// The same with octaves faded out as the pixel (`footprint`, domain units)
+// stops resolving them, so distant belts blur instead of crackling.
+fn gg_fbm_filtered(q: vec3<f32>, octaves: u32, footprint: f32) -> f32 {
+    var sum = 0.0;
+    var amplitude = 0.5;
+    var frequency = 1.0;
+    for (var i = 0u; i < octaves; i++) {
+        let resolved = 1.0 - smoothstep(0.15, 0.5, footprint * frequency);
+        if (resolved <= 0.0) { break; }
+        sum += amplitude * resolved * snoise(q * frequency);
+        frequency *= 2.03;
+        amplitude *= 0.55;
     }
     return sum;
 }
@@ -212,7 +229,8 @@ fn gg_swirl(q: vec3<f32>, prm: GiantParams) -> GiantSample {
         // which left straight seams at the vortex's cut-off.
         out.q = normalize(out.q + east * ((e2.x - e.x) * v.a) + north * ((e2.y - e.y) * v.b));
         let r = sqrt(r2);
-        let inside = 1.0 - smoothstep(0.55, 0.95, r);
+        // Dark spots are holes in the haze: their edges are soft.
+        let inside = 1.0 - smoothstep(select(0.55, 0.25, v.kind == 2u), select(0.95, 1.1, v.kind == 2u), r);
         if (inside > out.inside) {
             out.inside = inside;
             out.kind = v.kind;
@@ -230,8 +248,8 @@ fn gg_zone_belt(prm: GiantParams) -> array<vec3<f32>, 2> {
     let w4 = smoothstep(800.0, 950.0, t);
     let w5 = smoothstep(1400.0, 1650.0, t);
     // Class I: ammonia ice zones, chromophore-stained belts (Jupiter).
-    var zone = vec3<f32>(0.86, 0.89, 0.80);
-    var belt = vec3<f32>(0.69, 0.68, 0.55);
+    var zone = vec3<f32>(0.86, 0.95, 0.88);
+    var belt = vec3<f32>(0.69, 0.72, 0.60);
     // Upper haze absorbs blue and hides the deck contrast (Saturn).
     zone = mix(zone, vec3<f32>(0.80, 0.71, 0.50), prm.haze);
     belt = mix(belt, vec3<f32>(0.70, 0.59, 0.40), prm.haze);
@@ -260,7 +278,7 @@ fn gg_zone_belt(prm: GiantParams) -> array<vec3<f32>, 2> {
 fn gg_contrast(prm: GiantParams) -> f32 {
     let methane = prm.ice * (1.0 - smoothstep(90.0, 160.0, prm.temperature));
     let warm = smoothstep(150.0, 210.0, prm.temperature);
-    return (1.0 - 0.65 * prm.haze) * (1.0 - 0.8 * methane) * (1.0 - 0.35 * warm);
+    return (1.0 - 0.65 * prm.haze) * (1.0 - 0.65 * methane) * (1.0 - 0.35 * warm);
 }
 
 // Cloud-deck albedo (linear RGB) at planet-frame direction p.
@@ -279,57 +297,107 @@ fn gg_albedo(p: vec3<f32>, prm: GiantParams, footprint: f32) -> vec3<f32> {
     let cs = cos(shear);
     let sn = sin(shear);
     let sheared = vec3<f32>(cs * q.x - sn * q.z, q.y, sn * q.x + cs * q.z);
-    let frequency = 1.6 * prm.bands + 3.0;
-    let octaves = u32(clamp(log2(0.5 / max(footprint * frequency, 1.0e-5)), 3.0, 8.0));
+    let frequency = 0.8 * prm.bands + 2.0;
+    let aniso_footprint = footprint * frequency * GG_STRETCH;
     let aniso = vec3<f32>(sheared.x, sheared.y * GG_STRETCH, sheared.z) * frequency + seed_offset;
-    // Two-level domain warp folds the bands into filaments.
+    // Domain warp folds the bands into filaments and hooks.
     let warp = vec3<f32>(
-        gg_fbm(aniso + vec3<f32>(17.1, 0.0, 3.7), 4u),
-        0.0,
-        gg_fbm(aniso + vec3<f32>(-5.3, 9.2, 0.0), 4u)
+        gg_fbm_filtered(aniso * 0.8 + vec3<f32>(17.1, 0.0, 3.7), 3u, aniso_footprint),
+        gg_fbm_filtered(aniso * 0.8 + vec3<f32>(2.9, -11.3, 8.1), 3u, aniso_footprint),
+        gg_fbm_filtered(aniso * 0.8 + vec3<f32>(-5.3, 9.2, 0.0), 3u, aniso_footprint)
     );
-    let turbulence = gg_fbm(aniso + warp * 0.9, octaves);
+    let turbulence = gg_fbm_filtered(aniso + warp * 1.6, 8u, aniso_footprint);
     let belt_weight = 0.5 - 0.5 * cos(6.2831853 * phase0);
     let flank = abs(sin(6.2831853 * phase0));
-    let amplitude = (0.07 + 0.12 * belt_weight + 0.06 * flank) * (1.0 - 0.55 * prm.haze)
-        * (1.0 - 0.5 * prm.ice);
-    let phase = phase0 + amplitude * turbulence * max(prm.bands, 1.0) * 0.6;
+    // The jets meander: planetary waves bend every band edge.
+    let meander = snoise(vec3<f32>(q.x, q.y * 7.0, q.z) * 2.3 + seed_offset * 0.7)
+        + 0.6 * snoise(vec3<f32>(q.x, q.y * 5.0, q.z) * 6.1 - seed_offset);
+    let calm = (1.0 - 0.75 * prm.haze) * (1.0 - 0.6 * prm.ice);
+    // The turbulent wake of a great red spot, on the side its belt's
+    // retrograde jet comes from.
+    var wake = 0.0;
+    if (prm.ice < 0.5 && prm.haze < 0.5 && prm.storms > 0.0) {
+        let spot = gg_vortex(prm, 0u);
+        let spot_lat = asin(clamp(spot.center.y, -1.0, 1.0));
+        let across = (lat0 - spot_lat - 0.9 * spot.b) / (1.1 * spot.b);
+        let spot_lon = atan2(spot.center.z, spot.center.x);
+        let behind = fract((atan2(q.z, q.x) - spot_lon) / 6.2831853) * 6.2831853;
+        wake = exp(-across * across) * smoothstep(0.5 * spot.a, 1.4 * spot.a, behind)
+            * (1.0 - smoothstep(4.0 * spot.a, 9.0 * spot.a, behind));
+    }
+    let bent = phase0 + 0.05 * meander * calm * smoothstep(0.05, 0.3, phase0);
+    let phase = max(bent + (0.05 + 0.20 * belt_weight + 0.12 * flank + 0.35 * wake) * calm * turbulence, 0.0);
 
-    // Belt/zone profile with per-band character.
-    let index = floor(phase + 0.5);
+    // Belt/zone profile with per-band character. Zones sit at integers and
+    // belts between them, so each is numbered over its own width.
+    let zone_index = u32(floor(phase + 0.5));
+    let belt_index = u32(floor(phase));
     let hemi = select(0u, 1u, q.y < 0.0);
-    let band_seed = prm.seed * 31u + hemi * 977u + u32(index) * 7u;
-    let zone_var = rk_rand(band_seed, 11u);
-    let belt_var = rk_rand(band_seed, 12u);
-    let zoneness = smoothstep(-0.45, 0.45, cos(6.2831853 * phase));
+    let band_seed = prm.seed * 31u + hemi * 977u;
+    let zone_var = rk_rand(band_seed + zone_index * 7u, 11u);
+    let belt_var = rk_rand(band_seed + belt_index * 7u, 12u);
+    // The two belts beside the equator are the darkest and widest; the
+    // temperate ones are pale, broken strips.
+    let belt_strength = select(0.35 + 0.5 * belt_var, 1.0 - 0.1 * belt_var, belt_index == 0u);
+    // Bandlets: every zone and belt is itself striped by thin, nearly
+    // zonal lanes of thicker and thinner cloud.
+    let bandlets = snoise(vec3<f32>(sheared.x * 0.7, sheared.y * 17.0 + 0.5 * turbulence, sheared.z * 0.7) + seed_offset)
+        + 0.6 * snoise(vec3<f32>(sheared.x, sheared.y * 39.0 + 0.8 * turbulence, sheared.z) - seed_offset);
+    var zoneness = smoothstep(-0.75, 0.65, cos(6.2831853 * phase) + 0.30 * bandlets * calm);
+    // Bright plumes and rifts inside belts, thin dusky veils over zones.
+    let plume = gg_fbm_filtered(aniso * 1.7 + warp * 2.4 + vec3<f32>(7.7), 6u, aniso_footprint * 1.7);
+    zoneness = clamp(zoneness + calm * ((1.0 - zoneness) * (0.9 + 0.6 * wake) * plume - zoneness * 0.35 * max(plume - 0.05, 0.0)), 0.0, 1.0);
     let colors = gg_zone_belt(prm);
     var zone = colors[0] * (0.94 + 0.12 * zone_var);
-    var belt = colors[1] * (0.82 + 0.3 * belt_var);
+    var belt = colors[1] * (0.90 + 0.2 * belt_var);
     // Some belts are redder or paler than others; the equatorial zone
     // carries an ochre tint at times.
     belt *= mix(vec3<f32>(1.0), vec3<f32>(1.06, 0.97, 0.88), belt_var * (1.0 - prm.ice));
-    zone = mix(zone, zone * vec3<f32>(1.02, 0.96, 0.86), select(0.0, zone_var * 0.6, index == 0.0) * (1.0 - prm.ice));
+    zone = mix(zone, zone * vec3<f32>(1.02, 0.96, 0.86), select(0.0, zone_var * 0.6, zone_index == 0u) * (1.0 - prm.ice));
     let mean = 0.5 * (colors[0] + colors[1]);
     let contrast = gg_contrast(prm);
-    var color = mix(mean, mix(belt, zone, zoneness), contrast);
+    // Chromophores pile up in the belts' cores: the ramp runs from a dark
+    // red-brown through tan to white rather than between two tones.
+    let stained = 1.0 - smoothstep(0.0, 0.55, zoneness);
+    let chromophore = (1.0 - prm.ice) * (1.0 - smoothstep(150.0, 210.0, prm.temperature));
+    belt *= mix(vec3<f32>(1.0), vec3<f32>(0.80, 0.66, 0.52), stained * belt_strength * chromophore);
+    // Belts between water clouds look down into deeper, dimmer air.
+    let water_clouds = (1.0 - prm.ice) * smoothstep(150.0, 210.0, prm.temperature)
+        * (1.0 - smoothstep(330.0, 420.0, prm.temperature));
+    belt *= mix(vec3<f32>(1.0), vec3<f32>(0.76, 0.74, 0.72), stained * belt_strength * water_clouds);
+    var color = mix(mean, mix(mix(zone, belt, belt_strength), zone, zoneness), contrast);
+    // Thin veils of stained haze lie over the zones along the bandlets.
+    let veil = smoothstep(-0.3, 1.1, 0.8 * bandlets + 0.9 * plume) * zoneness * (1.0 - 0.6 * prm.haze);
+    color *= mix(vec3<f32>(1.0), vec3<f32>(0.90, 0.80, 0.66), veil * chromophore);
     // Fine streaks: brighter where turbulence lifts fresh ice.
-    color *= 1.0 + 0.10 * turbulence * contrast;
+    color *= 1.0 + 0.14 * turbulence * contrast;
 
     let lat = abs(lat0);
     let lon = atan2(q.z, q.x);
     // Hot spots on the equatorward edge of the north equatorial belt:
-    // ~11 dark, cloud-free projections between bright plumes (Jupiter).
-    let hot_band = exp(-pow((phase - 0.27) / 0.06, 2.0)) * select(0.0, 1.0, q.y > 0.0);
-    let hot = hot_band * smoothstep(0.55, 0.9, cos(11.0 * lon + 2.0 * turbulence))
-        * (1.0 - prm.haze) * (1.0 - prm.ice) * contrast;
-    color = mix(color, color * vec3<f32>(0.55, 0.6, 0.72), hot);
+    // ~11 dark, cloud-free openings between bright plumes, each trailing a
+    // blue-grey festoon into the equatorial zone (Jupiter).
+    if (q.y > 0.0 && phase0 < 0.5) {
+        let depth = clamp((0.25 - bent) / 0.25, -0.4, 1.0);
+        let wave = cos(11.0 * lon + 3.0 * max(depth, 0.0) + 1.3 * meander + 1.2 * turbulence);
+        let spots = smoothstep(0.45, 0.95, wave) * exp(-pow(depth / 0.22, 2.0));
+        let festoons = 0.5 * smoothstep(0.55, 1.0, wave) * smoothstep(0.0, 0.2, depth) * (1.0 - smoothstep(0.3, 0.85, depth));
+        let hot = clamp(spots + festoons, 0.0, 1.0) * (1.0 - prm.haze) * chromophore * contrast;
+        color = mix(color, color * vec3<f32>(0.50, 0.58, 0.74), hot);
+    }
 
     // Bright methane-ice clouds above the deck on ice giants, strung along
     // the mid-latitude jets.
     if (prm.ice > 0.0) {
-        let streak = gg_fbm(vec3<f32>(sheared.x, sheared.y * 4.0, sheared.z) * 3.5 + seed_offset * 1.7, 5u);
+        // Clouds gather in groups of parallel filaments over a disturbance
+        // rather than lie scattered as single strokes.
+        let group = snoise(vec3<f32>(q.x, q.y * 2.2, q.z) * 1.9 + seed_offset * 1.7);
+        let filaments = gg_fbm_filtered(
+            vec3<f32>(sheared.x, sheared.y * 6.0, sheared.z) * 4.0 + 0.7 * warp + seed_offset * 1.7, 6u,
+            footprint * 24.0);
+        let streak = 0.75 * filaments + 0.45 * group;
         let latitudes = smoothstep(0.35, 0.55, lat) * (1.0 - smoothstep(1.0, 1.2, lat));
-        let bright = smoothstep(0.42, 0.62, streak) * latitudes * prm.ice * clamp(prm.storms * 1.5, 0.0, 1.0);
+        let bright = smoothstep(0.32, 0.75, streak) * latitudes * prm.ice * clamp(prm.storms * 1.5, 0.0, 1.0);
         color = mix(color, vec3<f32>(0.90, 0.93, 0.95), bright * 0.8);
         // Methane-depleted poles and the sunlit polar hood (Uranus).
         let summer = select(prm.season - 0.5, 0.5 - prm.season, q.y < 0.0) * 2.0;
@@ -342,9 +410,11 @@ fn gg_albedo(p: vec3<f32>, prm: GiantParams, footprint: f32) -> vec3<f32> {
     if (swirl.inside > 0.0 || swirl.collar > 0.0) {
         var core = colors[0] * 1.06;
         if (swirl.kind == 1u) {
-            core = vec3<f32>(0.72, 0.38, 0.24) * (0.8 + 0.2 * contrast);
+            // Stained haze wound into the spot, deepest at its centre.
+            core = mix(vec3<f32>(0.80, 0.50, 0.33), vec3<f32>(0.66, 0.30, 0.17), swirl.inside)
+                * (0.8 + 0.2 * contrast) * (1.0 + 0.35 * turbulence);
         } else if (swirl.kind == 2u) {
-            core = colors[1] * vec3<f32>(0.45, 0.5, 0.62);
+            core = colors[1] * vec3<f32>(0.5, 0.6, 0.74);
         } else if (swirl.kind == 3u) {
             core = colors[1] * vec3<f32>(0.72, 0.58, 0.48);
         }
@@ -352,7 +422,9 @@ fn gg_albedo(p: vec3<f32>, prm: GiantParams, footprint: f32) -> vec3<f32> {
         color = mix(color, core, clamp(interior, 0.0, 1.0) * mix(0.35, 1.0, contrast + prm.ice));
         // White collars (and Neptune's companion clouds) edge the ovals.
         let rim = select(colors[0] * 1.1, vec3<f32>(0.92, 0.94, 0.96), swirl.kind == 2u);
-        color = mix(color, rim, swirl.collar * 0.35 * (1.0 - swirl.inside));
+        // Around a dark spot they break into arcs instead of a drawn ring.
+        let broken = select(1.0, 0.8 * smoothstep(0.0, 0.5, plume + 0.3 * meander), swirl.kind == 2u);
+        color = mix(color, rim, swirl.collar * 0.35 * broken * (1.0 - swirl.inside));
     }
 
     // Polar region: no bands, a mottled, bluish-grey haze with cyclones

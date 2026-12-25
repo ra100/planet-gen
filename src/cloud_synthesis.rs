@@ -72,6 +72,8 @@ pub struct CloudSynthesisGpu {
     /// Hadley edge, subpolar low and storm-track latitudes (degrees), and the
     /// relative rotation rate.
     pub climate: [f32; 4],
+    /// Dense-air share (see [`dense_air`]); the rest is unused.
+    pub air: [f32; 4],
     pub systems: [CloudSystemGpu; MAX_CLOUD_SYSTEMS],
 }
 
@@ -155,6 +157,20 @@ pub fn storm_track_deg(rotation_relative: f32, base_temp_c: f32) -> f32 {
     let hadley = hadley_edge_deg(rotation_relative, base_temp_c);
     let subpolar = subpolar_low_deg(rotation_relative).max(hadley + 10.0);
     hadley + 0.55 * (subpolar - hadley)
+}
+
+/// How far the weather has left Earth's regime for that of a thick
+/// atmosphere: 0 up to 1.5 bar, 1 from 40 bar (Venus), in the logarithm of
+/// the pressure. A heavy column holds its heat for years and carries it
+/// poleward with little wind, so the contrast that feeds fronts and
+/// hurricanes fades, the Hadley cells reach high latitudes, the upper winds
+/// superrotate, and broken cloud closes into a deep, streaked deck.
+pub fn dense_air(surface_pressure_bar: f32) -> f32 {
+    smooth_step(
+        1.5_f32.ln(),
+        40.0_f32.ln(),
+        surface_pressure_bar.max(1.0e-3).ln(),
+    )
 }
 
 /// Unit vector from latitude/longitude in the circulation (tilted) frame.
@@ -241,9 +257,12 @@ pub fn weather_systems_with_storms(
         0.0
     };
     let rotation = (snapshot.rotation_rate_rad_s.abs() / EARTH_ROTATION_RAD_S).max(0.05);
-    let hadley = hadley_edge_deg(rotation, snapshot.base_temp_c);
-    let subpolar = subpolar_low_deg(rotation);
-    let track = storm_track_deg(rotation, snapshot.base_temp_c);
+    let dense = dense_air(snapshot.surface_pressure_bar);
+    let widen =
+        |latitude: f32, dense_limit: f32| latitude + (dense_limit - latitude).max(0.0) * dense;
+    let hadley = widen(hadley_edge_deg(rotation, snapshot.base_temp_c), 55.0);
+    let subpolar = widen(subpolar_low_deg(rotation), 72.0);
+    let track = widen(storm_track_deg(rotation, snapshot.base_temp_c), 64.0);
     data.control = [
         strength,
         0.0,
@@ -251,6 +270,7 @@ pub fn weather_systems_with_storms(
         snapshot.wind_scale.clamp(0.0, 4.0),
     ];
     data.climate = [hadley, subpolar, track, rotation];
+    data.air = [dense, 0.0, 0.0, 0.0];
     if strength <= 0.0 || snapshot.coverage <= 0.0 || snapshot.moisture <= 0.0 {
         return data;
     }
@@ -270,7 +290,8 @@ pub fn weather_systems_with_storms(
     .clamp(600.0, 12_000.0);
     // Cold, dry planets have weak baroclinic storms; hot ones keep them.
     let vigor = (snapshot.moisture.clamp(0.0, 1.0) * 0.6 + 0.4)
-        * ((snapshot.base_temp_c + 40.0) / 55.0).clamp(0.2, 1.0);
+        * ((snapshot.base_temp_c + 40.0) / 55.0).clamp(0.2, 1.0)
+        * (1.0 - 0.8 * dense);
     for hemisphere in [1.0_f32, -1.0] {
         let mut rng = Rng::new(snapshot.seed, if hemisphere > 0.0 { 11 } else { 12 });
         // Winter hemisphere: stronger, more numerous, further equatorward.
@@ -406,8 +427,9 @@ pub fn weather_systems_with_storms(
     // puts them near the 26 C sea-surface threshold for genesis; cooler
     // planets get fewer of the requested storms and none below ~22 C.
     let tropical_sst = snapshot.base_temp_c + 12.0;
-    let eligible =
-        smooth_step(22.0, 26.5, tropical_sst) * smooth_step(0.15, 0.35, snapshot.moisture);
+    let eligible = smooth_step(22.0, 26.5, tropical_sst)
+        * smooth_step(0.15, 0.35, snapshot.moisture)
+        * (1.0 - smooth_step(0.0, 0.4, dense));
     let wanted =
         (snapshot.storm_count.min(MAX_TROPICAL_CYCLONES) as f32 * eligible).round() as usize;
     if wanted > 0 {
@@ -572,7 +594,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<CloudSystemGpu>(), 64);
         assert_eq!(
             std::mem::size_of::<CloudSynthesisGpu>(),
-            32 + 64 * MAX_CLOUD_SYSTEMS
+            48 + 64 * MAX_CLOUD_SYSTEMS
         );
     }
 
@@ -699,6 +721,43 @@ mod tests {
             .filter(|s| s.frame[3] == SYSTEM_TROPICAL)
             .copied()
             .collect()
+    }
+
+    #[test]
+    fn thick_air_quiets_the_storms_and_widens_the_hadley_cells() {
+        let under = |surface_pressure_bar: f32| {
+            weather_systems(
+                &WeatherSnapshot {
+                    surface_pressure_bar,
+                    base_temp_c: 16.0,
+                    storm_count: 4,
+                    ..earth()
+                },
+                1.0,
+                |_| true,
+            )
+        };
+        let (earth, thick, venus) = (under(1.0), under(8.0), under(92.0));
+        // Earth's air, and any thinner, keeps the regime the look is tuned on.
+        assert_eq!(earth.air[0], 0.0);
+        assert_eq!(dense_air(1.5), 0.0);
+        assert!((0.3..0.8).contains(&thick.air[0]), "8 bar {}", thick.air[0]);
+        assert_eq!(venus.air[0], 1.0);
+        assert!(earth.climate[0] < thick.climate[0] && thick.climate[0] < venus.climate[0]);
+        // The belts keep their order however wide the cells grow.
+        for data in [&earth, &thick, &venus] {
+            assert!(data.climate[0] < data.climate[2] && data.climate[2] < data.climate[1]);
+        }
+        let vigor = |data: &CloudSynthesisGpu| {
+            data.systems[..data.system_count()]
+                .iter()
+                .filter(|system| system.frame[3] == SYSTEM_EXTRATROPICAL)
+                .map(|system| system.shape[1])
+                .fold(0.0, f32::max)
+        };
+        assert!(vigor(&venus) < 0.4 * vigor(&earth));
+        assert!(!tropical(&earth).is_empty());
+        assert!(tropical(&thick).is_empty() && tropical(&venus).is_empty());
     }
 
     #[test]

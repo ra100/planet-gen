@@ -221,8 +221,9 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             // Hothouse: close-in, heavy atmosphere, overcast.
             file.star_distance_au = 0.72;
             file.mass_earth = 1.6;
+            file.pressure_override = Some(8.0);
             file.climate_moisture = 0.95;
-            file.cloud_coverage = 0.85;
+            file.cloud_coverage = 0.6;
             file.water_loss = 0.35;
             file.erosion_iterations = 40;
             file.season = 0.85;

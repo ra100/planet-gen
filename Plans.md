@@ -526,3 +526,13 @@ Small, independent improvements before the next long feature, in order of effort
 | 22.16 | Small: the emission map holds magma and the lava glow of plate boundaries, lit from the star's direction in the view | `exported_magma_glows_below_the_star`, `the_star_stands_over_the_point_that_faces_the_light`, `tile_local_gpu_maps_match_monolithic_output` | 22.15 | cc:完了 |
 | 22.17 | Medium: VOLCANIC lights up whole continents, because its glow follows any steep ground; follow the real plate boundaries instead | Glow only along boundaries, preview and export alike | - | cc:完了 |
 | 22.14 | Large: mantle convection (9c, `mantle.rs`), [plan](docs/plans/2026-12-25-001-feat-mantle-convection-plan.md) | `plates_open_over_hot_rock_and_close_over_cold_rock`, `plume_volcanoes_trail_along_the_motion_of_their_plate`, `continents_drift_over_a_living_mantle`, `without_mantle_flow_plates_are_as_before` | - | cc:完了 |
+
+## Phase 23: Clouds Closer to Real Planets
+
+A review of the cloud layers against photographs and measurements, from Earth to dense atmospheres to giants. Findings, sources and numbers: [docs/cloud-planets-review.md](docs/cloud-planets-review.md).
+
+| Task | 内容 | DoD | Depends | Status |
+|------|------|-----|---------|--------|
+| 23.1 | Earth-like: fronts looked up at a displaced point (230/110/40 km), broken tails, optical depth of layered cloud varies within the deck | Cloud cover of seeds 42 and 7 within 0.01 of before; no straight bars | - | cc:完了 |
+| 23.2 | Dense air: `dense_air` (1.5 to 40 bar) weakens storms, widens the cells, closes and streaks the decks; HOTHOUSE at 8 bar; Venus's Y | `thick_air_quiets_the_storms_and_widens_the_hadley_cells` | - | cc:完了 |
+| 23.3 | Giants: filtered, folded belts, bandlets, festoons, spot wake, grouped methane clouds | Geometric albedos of Jupiter, Saturn, Uranus and Neptune within 0.04 of Mallama 2017 | - | cc:完了 |
