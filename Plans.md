@@ -539,6 +539,7 @@ A review of the cloud layers against photographs and measurements, from Earth to
 | 23.4 | Winds and weather solver follow the air pressure: cell width, jets, contrast, rain and cloud, [plan](docs/plans/2026-12-25-005-feat-wind-pressure-plan.md) | `heavy_air_slows_the_wind_and_breaks_it_into_narrower_belts`; Earth at 1 bar unchanged | 23.2 | cc:完了 |
 | 23.5 | Snow, sea ice, plants, erosion, rivers and glaciers follow the air pressure, in the preview and in exports, [plan](docs/plans/2026-12-25-006-feat-ground-pressure-plan.md) | `ground_climate_follows_the_air_pressure`; EARTH, MARS and MOON unchanged | 23.4 | cc:完了 |
 | 23.6 | Rivers and glaciers get their rain from the simulated winds: rain shadows, wet windward coasts, dry interiors (`rivers/rain.rs`), [plan](docs/plans/2026-12-25-007-feat-river-rain-plan.md) | `mountains_are_wet_before_the_wind_and_dry_behind_it`, `rain_fades_with_the_distance_from_the_windward_coast` | 23.5 | cc:完了 |
+| 23.7 | Glacier lakes are fewer and larger: at least four cells, near mountains or the old ice edge, on thawed and rainy ground, [plan](docs/plans/2026-12-25-007-feat-river-rain-plan.md) | EARTH 1437 to 130 lakes, PANGEA 2139 to 8; `lakes_are_never_tiny_nor_on_frozen_or_dry_ground` passes | 23.5 | cc:完了 [9ae220a] |
 
 ## Phase 24: Ice and Air
 
