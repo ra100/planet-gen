@@ -44,6 +44,9 @@ behaviour).
 - Gas giants: folded, turbulent belts, blue-grey festoons, striped zones and a
   churned wake beside the great spot; methane clouds on ice giants gather in
   groups. Preview and exported albedo.
+- Clouds appear sooner: at full Structure the weather moves on a coarser grid,
+  about 18 times less work with a software GPU, and the clouds look the same.
+  Below full Structure, and for `cloud_drivers.exr`, it keeps the fine grid.
 - Shield volcanoes no longer rise from a crust with a crater age near zero.
 
 ## [0.6.0] - 2026-12-25

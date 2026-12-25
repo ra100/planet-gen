@@ -6,7 +6,7 @@ use planet_gen::{
     plates::{PlateGenParams, generate_plates},
     preview::{PreviewRenderer, PreviewUniforms},
     terrain_compute::{TerrainComputePipeline, WindFieldPipeline, earth_relative_rotation_rate},
-    weather::{WeatherFieldPipeline, WeatherSnapshot},
+    weather::{WeatherFieldPipeline, WeatherSnapshot, transport_resolution},
 };
 
 // Lit preview close-ups of the clouds at chosen places, as the app shows them
@@ -129,6 +129,7 @@ fn main() {
         storm_size: setting("storm_size", 1.0),
         radius_km: derived.radius_km,
         rotation_rate_rad_s: derived.rotation_rate_rad_s,
+        transport_resolution: transport_resolution(setting("cloud_synthesis", 1.0)),
         wind_scale: if let Some(value) = wind_override {
             value
         } else if cloud_settings["show_wind_effects"].as_bool() == Some(false) {

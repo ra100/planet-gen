@@ -556,3 +556,13 @@ R's order of 2026-12-25: glaciers and fjords, then the composition of the atmosp
 | 25.1 | Lighter drawing while the view moves (`draft_view.rs`): half size on a GPU slower than 25 frames a second, full size once settled | `a_slow_gpu_draws_drafts_until_the_view_settles`, `a_fast_gpu_never_draws_drafts`; dragged and zoomed in the app | - | cc:完了 |
 | 25.2 | Sharp terrain on zoom: a cache of fine tiles over the coarse planet, only where visible | No seams between detail levels; Chrome compiles the shader | - | cc:TODO |
 | 25.3 | Perspective camera for animations, using the tile cache | - | 25.2 | cc:TODO |
+
+## Phase 26: Speed
+
+Heavy steps made faster, by less work first and by small learned models where that is not enough. The result may differ from the full computation but must look as believable.
+
+| Task | 内容 | DoD | Depends | Status |
+|------|------|-----|---------|--------|
+| 26.1 | At full Structure the weather solver moves the air on a 128 px grid (`weather::transport_resolution`); the published fields stay at 384 px | 15 presets look alike at 96, 128 and 256 px, EARTH also at 384 px; 154 s to 8.3 s on lavapipe | - | cc:完了 |
+| 26.2 | Experiment: a small network adds erosion detail, taught by an offline simulation too slow for the app; weights run in WGSL | Before/after pictures for R's review, no app change | - | cc:TODO |
+| 26.3 | Idea (R, 2026-12-25): render animations here at high resolution from a camera imported from Blender, or linked live to its camera | Requirements first | 25.3 | cc:TODO |

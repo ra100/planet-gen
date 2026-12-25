@@ -10,7 +10,10 @@ use planet_gen::{
         DynamicsTextures, ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline,
         WindFieldPipeline, earth_relative_rotation_rate,
     },
-    weather::{DEFAULT_WEATHER_RESOLUTION, WeatherFieldPipeline, WeatherSnapshot, WeatherTextures},
+    weather::{
+        DEFAULT_WEATHER_RESOLUTION, WeatherFieldPipeline, WeatherSnapshot, WeatherTextures,
+        transport_resolution,
+    },
 };
 
 // Equirectangular maps of the exported cloud column, without a full export.
@@ -211,6 +214,7 @@ fn default_planet(gpu: &GpuContext, seed: u32, cloud_settings: &serde_json::Valu
         radius_km: derived.radius_km,
         rotation_rate_rad_s: derived.rotation_rate_rad_s,
         wind_scale: setting("wind_scale", 1.0),
+        transport_resolution: transport_resolution(setting("cloud_synthesis", 1.0)),
         face: 0,
     };
     wind.generate_gpu(

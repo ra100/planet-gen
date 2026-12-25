@@ -8,7 +8,7 @@ use crate::plates::PlateGenParams;
 use crate::preview::{GiantUniforms, PreviewUniforms, RockyUniforms};
 use crate::rivers::Rivers;
 use crate::terrain_compute::{RockyTerrainParams, TerrainGenerationParams};
-use crate::weather::WeatherSnapshot;
+use crate::weather::{WeatherSnapshot, transport_resolution};
 
 pub fn planet_params(file: &PlanetFile) -> PlanetParams {
     PlanetParams {
@@ -257,6 +257,7 @@ pub fn weather_snapshot(
         } else {
             0.0
         },
+        transport_resolution: transport_resolution(file.cloud_synthesis),
     }
 }
 

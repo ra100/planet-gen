@@ -222,7 +222,7 @@ Pick a folder (Choose…), a resolution, and layers, then press EXPORT TEXTURES.
 
 The magma ocean lies below the star, where the star stands in the current view.
 
-Export resolution denotes image height: **16K** writes 32,768 × 16,384 pixels. 8K and 16K run a bounded 2,048px erosion pass whose delta is reconstructed onto the full-resolution terrain. GPU tiles and row workers stay bounded, and 16K PNG layers stream directly to scanlines; 16K allows up to 12 GiB of owned working memory, including the 6 GiB terrain. Weather simulation stays capped at 384px per face.
+Export resolution denotes image height: **16K** writes 32,768 × 16,384 pixels. 8K and 16K run a bounded 2,048px erosion pass whose delta is reconstructed onto the full-resolution terrain. GPU tiles and row workers stay bounded, and 16K PNG layers stream directly to scanlines; 16K allows up to 12 GiB of owned working memory, including the 6 GiB terrain. Weather fields stay capped at 384px per face; at full Structure the air moves on a 128px grid.
 
 ### Blender add-on
 
