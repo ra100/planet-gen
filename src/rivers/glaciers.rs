@@ -21,6 +21,12 @@ const FJORD_LENGTH: f32 = 11.0;
 const LAKE_FLUX: f32 = 3.0;
 /// Hollows shallower than this (40 m) silt up instead of holding a lake.
 const LAKE_DEPTH: f32 = 0.008;
+/// Cells of the smallest lakes, in the best places for them. Rubble that the
+/// ice leaves behind fills smaller hollows.
+const SMALLEST_LAKE: f32 = 4.0;
+/// Share of a hollow's greatest depth that its outlet has cut down since, which
+/// leaves water in the deep parts and none in every side valley.
+const DRAINED: f32 = 0.35;
 
 /// What the ice did to the land, cell by cell.
 pub(super) struct Glaciers {
@@ -115,7 +121,7 @@ impl Glaciers {
             }
         }
 
-        let bed: Vec<f32> = heights.iter().zip(&cut).map(|(h, cut)| h - cut).collect();
+        let mut bed: Vec<f32> = heights.iter().zip(&cut).map(|(h, cut)| h - cut).collect();
         let sea = flood(mesh, heights, &bed, sea_level);
         // Hollows below sea level that the sea does not reach are lakes too.
         let dammed: Vec<f32> = bed
@@ -130,16 +136,58 @@ impl Glaciers {
             })
             .collect();
         let surface = route(mesh, &dammed, sea_level).surface;
-        let lakes = (0..heights.len())
-            .map(|cell| {
-                let scoured = !sea[cell] && cut[cell] > LAKE_DEPTH && flux[cell] > LAKE_FLUX;
-                if scoured && surface[cell] - bed[cell] > LAKE_DEPTH {
-                    surface[cell]
-                } else {
-                    f32::NEG_INFINITY
+        let hollow = |cell: usize| {
+            !sea[cell] && cut[cell] > LAKE_DEPTH && surface[cell] - bed[cell] > LAKE_DEPTH
+        };
+        let mut water = vec![f32::NEG_INFINITY; heights.len()];
+        for basin in basins(mesh, hollow) {
+            let depth = |cell: usize| surface[cell] - bed[cell];
+            let deepest = basin
+                .iter()
+                .fold(0.0, |deepest, &cell| depth(cell).max(deepest));
+            for cell in basin {
+                water[cell] = (surface[cell] - DRAINED * deepest).max(sea_level + 1.0e-4);
+            }
+        }
+        let wet = |cell: usize| water[cell] - bed[cell] > LAKE_DEPTH;
+        let from_edge = steps_from_ice_edge(mesh, heights, &flux, sea_level);
+        let lake_country = |cell: usize| {
+            // Moraines dam lakes where the ice ended, and steep valleys hold
+            // them anywhere. Open ground under the middle of an ice sheet was
+            // only scraped.
+            let margin = 1.0 - smoothstep(5.0, 14.0, from_edge[cell]);
+            let mountains = smoothstep(0.08, 0.18, walls[cell]);
+            // Water that never thaws is part of the frozen ground, and little rain
+            // leaves a dry hollow.
+            let today = climate(
+                mesh.points[cell],
+                heights[cell],
+                sea_level,
+                wetness[cell],
+                rivers,
+            );
+            margin.max(mountains)
+                * smoothstep(-14.0, -7.0, today.temperature)
+                * smoothstep(100.0, 300.0, today.rain)
+        };
+        let mut lakes = vec![f32::NEG_INFINITY; heights.len()];
+        let mut filled = Vec::new();
+        for basin in basins(mesh, wet) {
+            let good: f32 = basin.iter().map(|&cell| lake_country(cell)).sum();
+            // The worse the place, the larger a hollow has to be to last.
+            let lasts = good * good >= SMALLEST_LAKE * basin.len() as f32;
+            if lasts && basin.iter().any(|&cell| flux[cell] > LAKE_FLUX) {
+                for cell in basin {
+                    lakes[cell] = water[cell];
                 }
-            })
-            .collect();
+            } else {
+                filled.extend(basin);
+            }
+        }
+        for cell in filled {
+            bed[cell] = water[cell].min(heights[cell]);
+            cut[cell] = heights[cell] - bed[cell];
+        }
         // Today's ice shows as valley glaciers between mountains; the ice caps of
         // climate.wgsl cover open ground.
         let flow = flux_after(0.0, 8.0, &|cell| smoothstep(0.10, 0.25, walls[cell]));
@@ -211,6 +259,53 @@ fn cells_to_sea(drainage: &Drainage) -> Vec<f32> {
         }
     }
     steps
+}
+
+/// Steps from every cell to the nearest place where the ice of the ice age ended
+/// on land.
+fn steps_from_ice_edge(mesh: &Mesh, heights: &[f32], flux: &[f32], sea_level: f32) -> Vec<f32> {
+    let bare = |cell: usize| heights[cell] > sea_level && flux[cell] <= 0.0;
+    let mut steps = vec![f32::INFINITY; heights.len()];
+    let mut queue: std::collections::VecDeque<usize> = (0..heights.len())
+        .filter(|&cell| flux[cell] > 0.0 && mesh.around(cell).any(bare))
+        .collect();
+    for &cell in &queue {
+        steps[cell] = 0.0;
+    }
+    while let Some(cell) = queue.pop_front() {
+        for neighbor in mesh.around(cell) {
+            if steps[neighbor].is_infinite() {
+                steps[neighbor] = steps[cell] + 1.0;
+                queue.push_back(neighbor);
+            }
+        }
+    }
+    steps
+}
+
+/// Groups of neighbouring cells that are all `inside`.
+fn basins(mesh: &Mesh, inside: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
+    let mut seen = vec![false; mesh.len()];
+    let mut basins = Vec::new();
+    for start in 0..mesh.len() {
+        if seen[start] || !inside(start) {
+            continue;
+        }
+        seen[start] = true;
+        let mut basin = vec![start];
+        let mut next = 0;
+        while let Some(&cell) = basin.get(next) {
+            next += 1;
+            for neighbor in mesh.around(cell) {
+                if !seen[neighbor] && inside(neighbor) {
+                    seen[neighbor] = true;
+                    basin.push(neighbor);
+                }
+            }
+        }
+        basins.push(basin);
+    }
+    basins
 }
 
 /// How far the highest ground within two cells stands above each cell.
@@ -294,6 +389,30 @@ mod tests {
         };
         assert!(balance(&at(10.0), 85.0, 0.5, 0.0) < 0.0);
         assert!(balance(&at(0.25), 60.0, 0.5, 0.0) > balance(&tilted, 60.0, 0.5, 0.0));
+    }
+
+    #[test]
+    fn lakes_are_never_tiny_nor_on_frozen_or_dry_ground() {
+        let (_, mesh) = mesh(65);
+        let heights = heights(&mesh);
+        let even = vec![1.0; heights.len()];
+        let lakes_of = |rivers: &Rivers, wetness: &[f32]| {
+            let glaciers =
+                Glaciers::new(&mesh, &heights, 0.0, wetness, rivers).expect("an ice age");
+            let lakes = glaciers.lakes;
+            basins(&mesh, |cell| lakes[cell].is_finite())
+        };
+        let lakes = lakes_of(&COOL, &even);
+        assert!(!lakes.is_empty());
+        for lake in &lakes {
+            assert!(lake.len() as f32 >= SMALLEST_LAKE, "{} cells", lake.len());
+            let warmest = lake.iter().map(|&cell| {
+                climate(mesh.points[cell], heights[cell], 0.0, 1.0, &COOL).temperature
+            });
+            assert!(warmest.fold(f32::NEG_INFINITY, f32::max) > -14.0);
+        }
+        let dry = vec![0.1; heights.len()];
+        assert!(lakes_of(&COOL, &dry).is_empty(), "no water, no lakes");
     }
 
     #[test]
