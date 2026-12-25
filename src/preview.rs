@@ -1,6 +1,6 @@
 use crate::atmosphere::{Atmosphere, Table, Tables};
 use crate::cloud_synthesis::CloudSynthesisGpu;
-use crate::gpu::GpuContext;
+use crate::gpu::{GpuContext, PassTimer};
 use crate::plates::PlateGpu;
 use crate::rivers::RiverMap;
 use crate::terrain_compute::TectonicTerrain;
@@ -748,6 +748,7 @@ impl PreviewRenderer {
         self.size = size;
     }
 
+    /// Draws into [`Self::target_view`]. `timer` measures the drawing.
     pub fn render_interactive(
         &self,
         gpu: &GpuContext,
@@ -755,6 +756,7 @@ impl PreviewRenderer {
         cubemap_view: &wgpu::TextureView,
         cloud_view: Option<&wgpu::TextureView>,
         weather_views: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+        timer: Option<&PassTimer>,
     ) {
         let mut encoder = gpu
             .device
@@ -770,7 +772,11 @@ impl PreviewRenderer {
             cloud_view,
             weather_views,
             &self.target_view,
+            timer,
         );
+        if let Some(timer) = timer {
+            timer.resolve(&mut encoder);
+        }
         gpu.queue.submit(Some(encoder.finish()));
     }
 
@@ -788,6 +794,7 @@ impl PreviewRenderer {
         cloud_view: Option<&wgpu::TextureView>,
         weather_views: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
         render_view: &wgpu::TextureView,
+        timer: Option<&PassTimer>,
     ) {
         let uniform_buffer = gpu
             .device
@@ -946,7 +953,7 @@ impl PreviewRenderer {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: timer.map(PassTimer::writes),
             occlusion_query_set: None,
         });
         pass.set_pipeline(pipeline);
@@ -1164,6 +1171,7 @@ impl PreviewRenderer {
             cloud_view,
             weather_views,
             &render_view,
+            None,
         );
 
         let readback = encode_readback(gpu, &mut encoder, &render_target, size);
@@ -1206,6 +1214,7 @@ impl PreviewRenderer {
             cloud_view,
             weather_views,
             &target_view,
+            None,
         );
         let readback = encode_readback(gpu, &mut encoder, &target, size);
         gpu.queue.submit(Some(encoder.finish()));
@@ -5425,6 +5434,7 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
                     &terrain_view,
                     Some(&dynamics.wind_continentality),
                     Some((&weather.mass, &weather.geometry)),
+                    None,
                 );
                 let _ = gpu.device.poll(wgpu::PollType::Wait {
                     submission_index: None,
@@ -5440,6 +5450,7 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
                     &terrain_view,
                     Some(&dynamics.wind_continentality),
                     Some((&weather.mass, &weather.geometry)),
+                    None,
                 );
                 let _ = gpu.device.poll(wgpu::PollType::Wait {
                     submission_index: None,
@@ -5708,7 +5719,14 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
             },
         ] {
             let saved = render(&settings);
-            renderer.render_interactive(&gpu, &settings, &height, None, Some((&mass, &geometry)));
+            renderer.render_interactive(
+                &gpu,
+                &settings,
+                &height,
+                None,
+                Some((&mass, &geometry)),
+                None,
+            );
             let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("live color parity"),
                 size: (size * size * 4) as u64,

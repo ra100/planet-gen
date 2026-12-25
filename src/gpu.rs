@@ -1,5 +1,5 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 #[cfg(test)]
@@ -34,6 +34,23 @@ impl Drop for GpuTestPermit {
         *in_use = false;
         available.notify_one();
     }
+}
+
+/// What [`PassTimer`] needs, requested wherever the adapter has it.
+const TIMING: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY;
+
+/// eframe's `setup` with a device that can time its render passes, where the
+/// adapter allows it.
+pub fn with_pass_timing(
+    mut setup: eframe::egui_wgpu::WgpuSetupCreateNew,
+) -> eframe::egui_wgpu::WgpuSetupCreateNew {
+    let describe = setup.device_descriptor;
+    setup.device_descriptor = Arc::new(move |adapter| {
+        let mut descriptor = describe(adapter);
+        descriptor.required_features |= adapter.features() & TIMING;
+        descriptor
+    });
+    setup
 }
 
 /// Holds the wgpu device, queue, and adapter info for the application lifetime.
@@ -76,8 +93,8 @@ impl GpuContext {
             adapter_info.backend
         );
 
-        let required_features =
-            adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        let required_features = adapter.features()
+            & (wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | TIMING);
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("planet-gen"),
@@ -235,53 +252,180 @@ pub async fn submit_and_wait(
     wait_for_callback(gpu, receiver, cancel).await
 }
 
+/// What is known about finished GPU work.
+#[derive(Debug, Clone, Copy)]
+struct Finished {
+    /// From handing the work over until its end was noticed. Ends are only
+    /// noticed once per screen refresh, up to three refreshes late.
+    noticed_after: Duration,
+    /// From the GPU's own clock.
+    gpu_time: Option<Duration>,
+}
+
 /// Work handed to the GPU, timed until it is done. Natively the completion
 /// only arrives while something polls the device.
 pub struct SubmittedWork {
     submitted: web_time::Instant,
-    /// Milliseconds the GPU took, or [`Self::RUNNING`].
-    elapsed_ms: Arc<AtomicU32>,
+    finished: Arc<OnceLock<Finished>>,
 }
 
 impl SubmittedWork {
-    const RUNNING: u32 = u32::MAX;
-
     /// Watches everything submitted to `queue` so far.
     pub fn new(queue: &wgpu::Queue) -> Self {
+        let (work, finish) = Self::start();
+        queue.on_submitted_work_done(move || finish(None));
+        work
+    }
+
+    /// Watches submitted work whose commands included `timer`.
+    pub fn timed(timer: PassTimer) -> Self {
+        let (work, finish) = Self::start();
+        timer.read(finish);
+        work
+    }
+
+    /// The work, and what to call with its GPU time once it is done.
+    fn start() -> (Self, impl FnOnce(Option<Duration>) + Send + 'static) {
         let submitted = web_time::Instant::now();
-        let elapsed_ms = Arc::new(AtomicU32::new(Self::RUNNING));
-        let result = Arc::clone(&elapsed_ms);
-        queue.on_submitted_work_done(move || {
-            let elapsed = u32::try_from(submitted.elapsed().as_millis()).unwrap_or(Self::RUNNING);
-            result.store(elapsed.min(Self::RUNNING - 1), Ordering::Relaxed);
-        });
-        Self {
+        let finished = Arc::new(OnceLock::new());
+        let result = Arc::clone(&finished);
+        let finish = move |gpu_time| {
+            let _ = result.set(Finished {
+                noticed_after: submitted.elapsed(),
+                gpu_time,
+            });
+        };
+        let work = Self {
             submitted,
-            elapsed_ms,
-        }
+            finished,
+        };
+        (work, finish)
     }
 
     pub fn submitted(&self) -> web_time::Instant {
         self.submitted
     }
 
-    /// How long the work took, `None` while it runs.
+    /// How long it took until the work was seen to be done, `None` while it
+    /// runs. Longer than the work itself: see [`Self::gpu_time`].
     pub fn elapsed(&self) -> Option<Duration> {
-        match self.elapsed_ms.load(Ordering::Relaxed) {
-            Self::RUNNING => None,
-            elapsed => Some(Duration::from_millis(u64::from(elapsed))),
+        self.finished.get().map(|finished| finished.noticed_after)
+    }
+
+    /// How long the GPU was busy with the timed pass, `None` while it runs and
+    /// for work without a [`PassTimer`].
+    pub fn gpu_time(&self) -> Option<Duration> {
+        self.finished.get().and_then(|finished| finished.gpu_time)
+    }
+
+    /// Work seen to be done after `elapsed`, or still running.
+    #[cfg(test)]
+    pub(crate) fn fake(
+        submitted: web_time::Instant,
+        elapsed: Option<Duration>,
+        gpu_time: Option<Duration>,
+    ) -> Self {
+        let finished = elapsed.map(|noticed_after| Finished {
+            noticed_after,
+            gpu_time,
+        });
+        Self {
+            submitted,
+            finished: Arc::new(finished.map_or_else(OnceLock::new, OnceLock::from)),
+        }
+    }
+}
+
+/// Measures one render pass with the GPU's own clock.
+pub struct PassTimer {
+    queries: wgpu::QuerySet,
+    resolved: wgpu::Buffer,
+    readback: wgpu::Buffer,
+    /// Nanoseconds per tick.
+    period: f32,
+}
+
+impl PassTimer {
+    /// Bytes of the two timestamps, at the beginning and the end of the pass.
+    const SIZE: u64 = 2 * wgpu::QUERY_SIZE as u64;
+
+    /// `None` on a device without timestamp queries.
+    pub fn new(gpu: &GpuContext) -> Option<Self> {
+        if !gpu
+            .device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY)
+        {
+            return None;
+        }
+        let buffer = |label, usage| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: Self::SIZE,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        Some(Self {
+            queries: gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("pass timer"),
+                ty: wgpu::QueryType::Timestamp,
+                count: 2,
+            }),
+            resolved: buffer(
+                "pass timer timestamps",
+                wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            ),
+            readback: buffer(
+                "pass timer readback",
+                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            ),
+            period: gpu.queue.get_timestamp_period(),
+        })
+    }
+
+    /// For the descriptor of the pass to measure.
+    pub fn writes(&self) -> wgpu::RenderPassTimestampWrites<'_> {
+        wgpu::RenderPassTimestampWrites {
+            query_set: &self.queries,
+            beginning_of_pass_write_index: Some(0),
+            end_of_pass_write_index: Some(1),
         }
     }
 
-    /// Work that finished after `elapsed`, or still runs.
-    #[cfg(test)]
-    pub(crate) fn fake(submitted: web_time::Instant, elapsed: Option<Duration>) -> Self {
-        let elapsed = elapsed.map_or(Self::RUNNING, |elapsed| elapsed.as_millis() as u32);
-        Self {
-            submitted,
-            elapsed_ms: Arc::new(AtomicU32::new(elapsed)),
-        }
+    /// Fetches the timestamps, after the pass and before the submit.
+    pub fn resolve(&self, encoder: &mut wgpu::CommandEncoder) {
+        encoder.resolve_query_set(&self.queries, 0..2, &self.resolved, 0);
+        encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.readback, 0, Self::SIZE);
     }
+
+    /// Calls `finish` with the time of the pass once the GPU is done, or with
+    /// `None` if the timestamps make no sense.
+    fn read(self, finish: impl FnOnce(Option<Duration>) + Send + 'static) {
+        let Self {
+            readback, period, ..
+        } = self;
+        let mapped = readback.clone();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let gpu_time = result.ok().and_then(|()| {
+                    let bytes = mapped.slice(..).get_mapped_range();
+                    let ticks: [u64; 2] = bytemuck::pod_read_unaligned(&bytes);
+                    ticks_to_time(ticks, period)
+                });
+                finish(gpu_time);
+            });
+    }
+}
+
+/// Time between two timestamps. `None` when the clock did not advance: WebGPU
+/// allows it to restart, and some drivers only report zeros.
+fn ticks_to_time([begin, end]: [u64; 2], period: f32) -> Option<Duration> {
+    let ticks = end.checked_sub(begin).filter(|&ticks| ticks > 0)?;
+    Some(Duration::from_nanos(
+        (ticks as f64 * f64::from(period)) as u64,
+    ))
 }
 
 /// Shared GPU context wrapped in Arc for use across the app.
@@ -305,5 +449,59 @@ mod tests {
         let name = ctx.adapter_name();
         assert!(!name.is_empty(), "adapter name should not be empty");
         println!("GPU adapter: {name}");
+    }
+
+    #[test]
+    fn timestamps_become_time_unless_the_clock_stood_still_or_restarted() {
+        let time = |ticks| ticks_to_time(ticks, 32.0);
+        assert_eq!(time([1_000, 501_000]), Some(Duration::from_millis(16)));
+        assert_eq!(time([7, 7]), None);
+        assert_eq!(time([9, 3]), None);
+    }
+
+    #[test]
+    fn a_timed_pass_reports_less_time_than_until_it_was_noticed() {
+        let gpu = GpuContext::new().expect("GPU context should initialize");
+        let Some(timer) = PassTimer::new(&gpu) else {
+            println!("no timestamp queries here");
+            return;
+        };
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("timed target"),
+            size: wgpu::Extent3d {
+                width: 1024,
+                height: 1024,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("timed pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations::default(),
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: Some(timer.writes()),
+            occlusion_query_set: None,
+        }));
+        timer.resolve(&mut encoder);
+        gpu.queue.submit(Some(encoder.finish()));
+        let work = SubmittedWork::timed(timer);
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("device should finish the pass");
+        let noticed_after = work.elapsed().expect("the pass is done");
+        let gpu_time = work.gpu_time().expect("the pass was timed");
+        assert!(gpu_time <= noticed_after, "{gpu_time:?} {noticed_after:?}");
     }
 }

@@ -29,7 +29,7 @@ pub fn wgpu_configuration() -> WgpuConfiguration {
         ..Default::default()
     };
     WgpuConfiguration {
-        wgpu_setup: WgpuSetup::CreateNew(create_new),
+        wgpu_setup: WgpuSetup::CreateNew(crate::gpu::with_pass_timing(create_new)),
         ..Default::default()
     }
 }
