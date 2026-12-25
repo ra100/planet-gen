@@ -5,6 +5,8 @@ use planet_gen::app::PlanetGenApp;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetupCreateNew};
+
     // `--version` lets packaging smoke-test a bundled binary without a GPU.
     let argument = std::env::args_os().nth(1);
     if let Some(arg) = &argument {
@@ -43,6 +45,10 @@ fn main() -> eframe::Result {
                 height: icon_height,
             }),
         renderer: eframe::Renderer::Wgpu,
+        wgpu_options: WgpuConfiguration {
+            wgpu_setup: planet_gen::gpu::with_pass_timing(WgpuSetupCreateNew::default()).into(),
+            ..Default::default()
+        },
         // Persistence only stores app settings (export folder); keep window
         // geometry behaving as before.
         persist_window: false,

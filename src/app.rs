@@ -8,7 +8,7 @@ use crate::cloud_synthesis::{
 use crate::draft_view::{DraftView, Drawing};
 use crate::export::{self, ExportConfig, ExportHandle, ExportLayers, ExportProgress};
 use crate::gases::{self, Composition, Gas};
-use crate::gpu::GpuContext;
+use crate::gpu::{GpuContext, PassTimer, SubmittedWork};
 use crate::history::{History, Rebuild, rebuild_between, same_planet};
 use crate::planet::{DerivedProperties, PlanetParams, SurfaceOverrides};
 use crate::planet_file::{self, PlanetFile};
@@ -873,15 +873,22 @@ impl PlanetGenApp {
                 });
         }
         if let Some(inputs) = self.preview_inputs() {
+            let measure = !self.draft_view.is_timing();
+            let timer = measure.then(|| PassTimer::new(&self.gpu)).flatten();
             self.preview_renderer.render_interactive(
                 &self.gpu,
                 &inputs.uniforms,
                 inputs.cubemap,
                 inputs.clouds,
                 inputs.weather,
+                timer.as_ref(),
             );
-            if drawing == Drawing::Full {
-                self.draft_view.time_full_frame(&self.gpu.queue);
+            if measure {
+                let frame = match timer {
+                    Some(timer) => SubmittedWork::timed(timer),
+                    None => SubmittedWork::new(&self.gpu.queue),
+                };
+                self.draft_view.frame_submitted(drawing, frame);
             }
             #[cfg(target_arch = "wasm32")]
             self.gpu

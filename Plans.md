@@ -558,6 +558,7 @@ R's order of 2026-12-25: glaciers and fjords, then the composition of the atmosp
 |------|------|-----|---------|--------|
 | 25.1 | Lighter drawing while the view moves (`draft_view.rs`): half size on a GPU slower than 25 frames a second, full size once settled | `a_slow_gpu_draws_drafts_until_the_view_settles`, `a_fast_gpu_never_draws_drafts`; dragged and zoomed in the app | - | cc:完了 |
 | 25.2 | Sharp terrain on zoom (`terrain_detail.rs`): a cache of fine tiles over the coarse planet, only where visible | `preview_gpu_tiles_sharpen_a_closeup_across_a_cube_edge_and_keep_its_shape`, `the_atlas_holds_every_view_it_is_asked_for`; zoomed-out captures identical to the byte; Chrome compiles the shader | 25.1 | cc:完了 |
+| 25.4 | Frames are timed by the GPU's own clock (`gpu::PassTimer`), because the app notices a finished frame up to three screen refreshes late and took an RTX 4090 for a slow GPU; drafts that turn out quick bring full size back during the drag | `a_fast_gpu_never_draws_drafts` with the times measured on the 4090, `quick_drafts_bring_full_frames_back_during_the_drag`; dragged in the app on lavapipe | 25.1 | cc:完了 |
 | 25.3 | Perspective camera for animations, using the tile cache | - | 25.2 | cc:TODO |
 
 ## Phase 26: Speed

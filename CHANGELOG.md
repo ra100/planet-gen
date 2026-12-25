@@ -33,7 +33,8 @@ behaviour).
 - Zooming in sharpens the terrain to the pixels of the screen, up to 16,320 points
   along a cube face, only for the part in view. Turntables keep the coarse terrain.
 - On a slow GPU the viewport draws at half size while you drag, zoom or move a
-  slider, and at full size as soon as the view settles.
+  slider, and at full size as soon as the view settles. The GPU's own clock decides
+  what is slow, so a fast GPU stays sharp.
 - Lava glow follows the volcanoes of the plates: rifts, chains above sinking
   plates and plumes. Before, every steep slope on land glowed.
 - Winds and weather follow the air pressure. Thick air blows slower, in more and

@@ -548,6 +548,7 @@ fn main() {
                 &terrain_view,
                 Some(&dynamics.wind_continentality),
                 Some((&weather.mass, &weather.geometry)),
+                None,
             );
             let interactive = read_interactive(&gpu, &renderer, size);
             save(out, size, &format!("{name}-interactive"), &interactive);
