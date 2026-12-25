@@ -40,6 +40,9 @@ pub struct WeatherSnapshot {
     pub surface_seed: u32,
     /// Ocean factor used by the surface's regional moisture model.
     pub ocean_fraction: f32,
+    /// Cells along a face edge that the air moves on; the published fields
+    /// keep `resolution`. The shaders do not read it.
+    pub transport_resolution: u32,
 }
 
 impl Default for WeatherSnapshot {
@@ -62,11 +65,25 @@ impl Default for WeatherSnapshot {
             wind_scale: 1.0,
             surface_seed: 0,
             ocean_fraction: 0.7,
+            transport_resolution: SPINUP_RESOLUTION,
         }
     }
 }
 
+impl WeatherSnapshot {
+    /// The air never moves on a finer grid than the published fields.
+    fn spin_resolution(&self) -> u32 {
+        self.resolution
+            .min(self.transport_resolution)
+            .clamp(2, SPINUP_RESOLUTION)
+    }
+}
+
 const SPINUP_RESOLUTION: u32 = 384;
+/// Grid the air moves on when the synthesized cloud covers the solver's.
+const COARSE_TRANSPORT_RESOLUTION: u32 = 128;
+/// Structure from which the solver's own detail no longer shows.
+const COARSE_TRANSPORT_STRUCTURE: f32 = 1.0;
 // Keep the 25,600 s spin-up horizon while giving transport more bounded steps.
 const SPINUP_ITERATIONS: usize = 20;
 const PHYSICAL_INTERVAL_SECONDS: f32 = 1280.0;
@@ -79,6 +96,16 @@ const WEATHER_DIAGNOSTIC_ALL_OCEAN_COMPAT: u32 = 32;
 const TRANSPORT_PASSES_PER_SUBMISSION: usize = 8;
 const MAX_WIND_MPS: f32 = 50.0;
 const MAX_SUBSTEP_TEXELS: f32 = 0.85;
+
+/// Grid the air moves on for a Structure strength. Work grows with the cube
+/// of it: finer cells also need shorter steps.
+pub fn transport_resolution(structure: f32) -> u32 {
+    if structure >= COARSE_TRANSPORT_STRUCTURE {
+        COARSE_TRANSPORT_RESOLUTION
+    } else {
+        SPINUP_RESOLUTION
+    }
+}
 
 #[derive(Clone, Copy)]
 struct SpinupSchedule {
@@ -889,7 +916,7 @@ impl WeatherFieldPipeline {
         diagnostic_flags: u32,
         provenance_enabled: bool,
     ) -> TracerValidationTrace {
-        let spin_resolution = weather.resolution.clamp(2, SPINUP_RESOLUTION);
+        let spin_resolution = snapshot.spin_resolution();
         let (provenance, state, aux, provenance_tail) = self.generate_with_provenance_mode(
             gpu,
             snapshot,
@@ -1032,7 +1059,7 @@ impl WeatherFieldPipeline {
         } else {
             self.spinup_iterations
         };
-        let spin_resolution = weather.resolution.clamp(2, SPINUP_RESOLUTION);
+        let spin_resolution = snapshot.spin_resolution();
         let spinup_params = SpinupParams {
             spin_resolution,
             output_resolution: weather.resolution,
@@ -1638,7 +1665,7 @@ impl WeatherFieldPipeline {
     ) -> (Vec<f32>, Vec<f32>) {
         assert_eq!(snapshot.resolution, terrain.resolution);
         let output = self.create_textures(gpu, snapshot.resolution);
-        let spin_resolution = snapshot.resolution.clamp(2, SPINUP_RESOLUTION);
+        let spin_resolution = snapshot.spin_resolution();
         let expected_state_values = spin_resolution as usize * spin_resolution as usize * 6 * 4;
         if let Some(state) = initial_state {
             assert_eq!(state.len(), expected_state_values);
@@ -1977,6 +2004,7 @@ mod tests {
             storm_count: 2,
             surface_seed: 42,
             ocean_fraction: 0.7,
+            transport_resolution: SPINUP_RESOLUTION,
             coverage: 0.5,
             moisture: 1.0,
             surface_pressure_bar: 1.0,
@@ -2077,7 +2105,7 @@ mod tests {
     fn weather_snapshot_and_spinup_params_preserve_wgsl_layout() {
         use std::mem::{offset_of, size_of};
 
-        assert_eq!(size_of::<WeatherSnapshot>(), 68);
+        assert_eq!(size_of::<WeatherSnapshot>(), 72);
         assert_eq!(offset_of!(WeatherSnapshot, wind_scale), 56);
         assert_eq!(offset_of!(WeatherSnapshot, surface_seed), 60);
         assert_eq!(offset_of!(WeatherSnapshot, ocean_fraction), 64);
@@ -2215,7 +2243,7 @@ mod tests {
         config: SpinupTestConfig,
     ) -> SpinupPass {
         assert_eq!(snapshot.resolution, weather.resolution);
-        let spin_resolution = weather.resolution.clamp(2, SPINUP_RESOLUTION);
+        let spin_resolution = snapshot.spin_resolution();
         let spinup_params = SpinupParams {
             spin_resolution,
             output_resolution: weather.resolution,
@@ -2749,6 +2777,21 @@ mod tests {
             assert!(mass.iter().all(|v| v.is_finite()));
             assert!(mass.iter().any(|v| *v != 0.0));
         }
+    }
+
+    #[test]
+    fn air_moves_on_a_coarse_grid_only_where_synthesis_hides_it() {
+        let grid = |structure, resolution| {
+            WeatherSnapshot {
+                resolution,
+                transport_resolution: transport_resolution(structure),
+                ..Default::default()
+            }
+            .spin_resolution()
+        };
+        assert_eq!(grid(1.0, 384), COARSE_TRANSPORT_RESOLUTION);
+        assert_eq!(grid(0.9, 384), SPINUP_RESOLUTION);
+        assert_eq!(grid(1.0, 64), 64);
     }
 
     #[test]

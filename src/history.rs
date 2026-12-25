@@ -5,6 +5,7 @@
 //! step: undoing a slider must not turn the planet back.
 
 use crate::planet_file::PlanetFile;
+use crate::weather::transport_resolution;
 
 /// Steps kept; one is under a kilobyte.
 const MAX_STEPS: usize = 200;
@@ -37,7 +38,6 @@ pub fn rebuild_between(before: &PlanetFile, after: &PlanetFile) -> Rebuild {
         cloud_opacity: after.cloud_opacity,
         cloud_detail: after.cloud_detail,
         cloud_thin_lift: after.cloud_thin_lift,
-        cloud_synthesis: after.cloud_synthesis,
         storm_intensity: after.storm_intensity,
         lava_glow: after.lava_glow,
         ring_inner: after.ring_inner,
@@ -52,6 +52,10 @@ pub fn rebuild_between(before: &PlanetFile, after: &PlanetFile) -> Rebuild {
         planet_name: after.planet_name.clone(),
         ..before.clone()
     };
+    // Structure only needs new weather where the solver changes its grid.
+    if transport_resolution(before.cloud_synthesis) == transport_resolution(after.cloud_synthesis) {
+        view.cloud_synthesis = after.cloud_synthesis;
+    }
     copy_viewport(after, &mut view);
     if view == *after {
         return Rebuild::View;
@@ -63,6 +67,7 @@ pub fn rebuild_between(before: &PlanetFile, after: &PlanetFile) -> Rebuild {
         show_wind_effects: after.show_wind_effects,
         storm_count: after.storm_count,
         storm_size: after.storm_size,
+        cloud_synthesis: after.cloud_synthesis,
         ..view
     };
     if weather == *after {
@@ -234,7 +239,19 @@ mod tests {
             water_loss: 0.1,
             ..cover.clone()
         };
+        let structure = |cloud_synthesis| PlanetFile {
+            cloud_synthesis,
+            ..base.clone()
+        };
         assert_eq!(rebuild_between(&base, &light), Rebuild::View);
+        assert_eq!(
+            rebuild_between(&structure(0.2), &structure(0.3)),
+            Rebuild::View
+        );
+        assert_eq!(
+            rebuild_between(&structure(0.2), &structure(1.0)),
+            Rebuild::Weather
+        );
         assert_eq!(rebuild_between(&base, &cover), Rebuild::Weather);
         assert_eq!(rebuild_between(&base, &water), Rebuild::Terrain);
     }

@@ -24,6 +24,7 @@ use crate::terrain_compute::{
 use crate::turntable::{self, Turntable};
 use crate::weather::{
     DEFAULT_WEATHER_RESOLUTION, WeatherFieldPipeline, WeatherLifecycle, WeatherSnapshot,
+    transport_resolution,
 };
 
 /// A terrain readback and the inputs needed to finish it.
@@ -3052,6 +3053,7 @@ impl PlanetGenApp {
         ) {
             self.needs_render = true;
         }
+        let grid = transport_resolution(self.cloud_synthesis);
         if widgets::slider_row(
             ui,
             &mut self.cloud_synthesis,
@@ -3064,6 +3066,10 @@ impl PlanetGenApp {
             .with(2, ""),
         ) {
             self.needs_render = true;
+            // The solver's own detail shows again below full Structure.
+            if transport_resolution(self.cloud_synthesis) != grid {
+                self.invalidate_weather();
+            }
         }
         egui::CollapsingHeader::new("Advanced")
             .id_salt("clouds_advanced")

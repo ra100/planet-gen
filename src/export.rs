@@ -32,7 +32,9 @@ use crate::terrain_compute::{
     ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline, TerrainGenParams,
     TerrainGenerationParams, WindFieldPipeline, earth_relative_rotation_rate,
 };
-use crate::weather::{WeatherFieldPipeline, WeatherSnapshot, WeatherTextures};
+use crate::weather::{
+    WeatherFieldPipeline, WeatherSnapshot, WeatherTextures, transport_resolution,
+};
 
 // ============ Constants ============
 
@@ -4841,6 +4843,12 @@ async fn export_planet(
             WeatherSnapshot {
                 surface_seed: params.seed,
                 ocean_fraction: derived.ocean_fraction * config.weather.moisture,
+                // The driver maps show the solver's own field at any Structure.
+                transport_resolution: if layers.cloud_drivers {
+                    transport_resolution(0.0)
+                } else {
+                    config.weather.transport_resolution
+                },
                 ..config.weather
             },
             weather_resolution,
@@ -5269,6 +5277,7 @@ mod tests {
             seed: 0xDEAD_BEEF,
             surface_seed: 42,
             ocean_fraction: 0.7,
+            transport_resolution: 192,
             storm_count: 7,
             coverage: 0.72,
             moisture: 0.34,
@@ -5287,6 +5296,7 @@ mod tests {
 
         assert_eq!(first, second);
         assert_eq!(first.resolution, 384);
+        assert_eq!(first.transport_resolution, 192);
         assert_eq!(first.seed, source.seed);
         assert_eq!(first.wind_scale, 0.0);
         assert_eq!(first.surface_pressure_bar, source.surface_pressure_bar);
