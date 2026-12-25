@@ -1857,9 +1857,10 @@ impl WindFieldPipeline {
             ));
         }
         let src = format!(
-            "{}\n{}\n{}",
+            "{}\n{}\n{}\n{}",
             include_str!("shaders/cube_sphere.wgsl"),
             include_str!("shaders/noise.wgsl"),
+            include_str!("shaders/climate.wgsl"),
             include_str!("shaders/wind_field.wgsl"),
         );
         let shader = gpu
@@ -2808,6 +2809,82 @@ mod tests {
     }
 
     #[test]
+    fn heavy_air_slows_the_wind_and_breaks_it_into_narrower_belts() {
+        let gpu = GpuContext::new().expect("GPU init failed");
+        let pipeline = WindFieldPipeline::new(&gpu).expect("Rgba16Float dynamics unsupported");
+        let resolution = 48;
+        let terrain = flat_terrain(resolution);
+        // Mean speed, and the eastward wind averaged over 5-degree belts of a
+        // planet without tilt or land.
+        let circulation = |rotation: f32, pressure_bar: f32| {
+            let field = pipeline.generate(
+                &gpu,
+                &terrain,
+                resolution,
+                42,
+                1.0,
+                0.0,
+                0.5,
+                rotation,
+                15.0,
+                pressure_bar,
+                1.0,
+            );
+            let mut speed = 0.0;
+            let mut belts = vec![(0.0_f32, 0_u32); 36];
+            for (texel, wind) in field.wind.chunks_exact(3).enumerate() {
+                let face = texel as u32 / (resolution * resolution);
+                let within = texel as u32 % (resolution * resolution);
+                let last = (resolution - 1) as f32;
+                let pos = crate::cube_sphere::cube_to_sphere(
+                    face,
+                    (within % resolution) as f32 / last,
+                    (within / resolution) as f32 / last,
+                );
+                speed += wind.iter().map(|v| v * v).sum::<f32>().sqrt();
+                let zonal = pos[0].hypot(pos[2]).max(1.0e-4);
+                let belt = ((pos[1].asin().to_degrees() + 90.0) / 5.0).min(35.0) as usize;
+                belts[belt].0 += (wind[0] * pos[2] - wind[2] * pos[0]) / zonal;
+                belts[belt].1 += 1;
+            }
+            let belts: Vec<f32> = belts
+                .iter()
+                .map(|(sum, count)| sum / (*count).max(1) as f32)
+                .collect();
+            let reversals = belts.windows(2).filter(|w| w[0] * w[1] < 0.0).count();
+            // Belts around the equator that blow westward: the trades.
+            let trades = belts[18..].iter().take_while(|&&wind| wind < 0.0).count()
+                + belts[..18]
+                    .iter()
+                    .rev()
+                    .take_while(|&&wind| wind < 0.0)
+                    .count();
+            (speed / (field.wind.len() / 3) as f32, reversals, trades)
+        };
+        let (thin, earth, heavy) = (
+            circulation(1.0, 0.25),
+            circulation(1.0, 1.0),
+            circulation(1.0, 10.0),
+        );
+        assert!(
+            thin.0 > earth.0 && earth.0 > 1.2 * heavy.0,
+            "speeds {thin:?} {earth:?} {heavy:?}"
+        );
+        assert!(
+            thin.2 > earth.2 && earth.2 > heavy.2,
+            "trades {thin:?} {earth:?} {heavy:?}"
+        );
+        assert!(
+            heavy.1 > earth.1,
+            "wind reversals pole to pole {earth:?} {heavy:?}"
+        );
+        // Venus turns too slowly for its weight to break the cells.
+        let (slow, venus) = (circulation(0.004, 1.0), circulation(0.004, 92.0));
+        assert_eq!(slow.1, venus.1, "{slow:?} {venus:?}");
+        assert_eq!(slow.2, venus.2, "{slow:?} {venus:?}");
+    }
+
+    #[test]
     fn test_tectonic_terrain_generates() {
         let gpu = GpuContext::new().expect("GPU init failed");
         let pipeline = TerrainComputePipeline::new(&gpu);
@@ -3150,9 +3227,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     fn wind_steering_preserves_weak_eddies_and_thermal_trough_meanders() {
         let gpu = GpuContext::new().unwrap();
         let source = format!(
-            "{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}",
             include_str!("shaders/cube_sphere.wgsl"),
             include_str!("shaders/noise.wgsl"),
+            include_str!("shaders/climate.wgsl"),
             include_str!("shaders/wind_field.wgsl"),
             r#"
 @compute @workgroup_size(64)
@@ -3196,6 +3274,7 @@ fn circulation_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
                 seed: 1042,
                 axial_tilt_rad: 23.4_f32.to_radians(),
                 season,
+                atm_pressure: 1.0,
                 ..WindFieldParams::zeroed()
             };
             let uniform = gpu

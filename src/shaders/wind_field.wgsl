@@ -1,6 +1,6 @@
 // Wind field compute shader: analytical circulation from terrain + continentality.
 // Pressure and circulation share a longitude-varying thermal trough.
-// Includes cube_sphere.wgsl and noise.wgsl (concatenated at load time).
+// Includes cube_sphere.wgsl, noise.wgsl and climate.wgsl (concatenated at load time).
 //
 // Mode 0: Init continentality (ocean=0, land=1)
 // Mode 1: Smooth continentality (diffuse, ocean stays 0)
@@ -108,8 +108,10 @@ fn streamfunction(pos: vec3<f32>) -> f32 {
     // Strong advection stretches the smallest resolved eddies into sub-texel
     // folds. Retain broad curls while reducing that unresolved steering.
     let fine = mix(1.0, 0.70, smooth_step(1.25, 3.75, params.wind_scale));
-    return snoise(pos * 3.2 + noise_seed_offset(params.seed, 18u)) * 0.65
-        + snoise(pos * 6.7 + noise_seed_offset(params.seed, 19u)) * 0.35
+    // The large eddies shrink with the jets that carry them.
+    let large = pos / cell_scale();
+    return snoise(large * 3.2 + noise_seed_offset(params.seed, 18u)) * 0.65
+        + snoise(large * 6.7 + noise_seed_offset(params.seed, 19u)) * 0.35
         + snoise(pos * 18.0 + noise_seed_offset(params.seed, 20u)) * 0.06
         + snoise(pos * 46.0 + noise_seed_offset(params.seed, 21u)) * (0.028 * fine)
         + snoise(pos * 85.0 + noise_seed_offset(params.seed, 24u))
@@ -135,8 +137,10 @@ fn bounded_stream_steering(curl: vec3<f32>) -> vec3<f32> {
 fn thermal_trough_latitude(pos: vec3<f32>, continentality: f32) -> f32 {
     let season_sign = clamp((params.season - 0.5) * 2.0, -1.0, 1.0);
     let meander = snoise(pos * 1.5 + noise_seed_offset(params.seed, 10u)) * 5.0;
-    return 5.0 * season_sign * (params.axial_tilt_rad / (23.4 * DEG))
-        + meander + continentality * 15.0 * season_sign;
+    // Thin air follows the sun far into the summer hemisphere; heavy air lags.
+    let swing = climate_contrast(params.atm_pressure);
+    return 5.0 * season_sign * swing * (params.axial_tilt_rad / (23.4 * DEG))
+        + meander * cell_scale() + continentality * 15.0 * season_sign * swing;
 }
 
 // === Mode 0: Initialize continentality ===
@@ -184,30 +188,24 @@ fn smooth_continentality(pos: vec3<f32>, idx: u32) {
 // Temperature-dependent Hadley width (+1° per 4°C, reverses at 21°C).
 // Pressure-dependent wind scaling from ExoPlaSim data.
 
-// Compute Hadley cell top latitude from rotation rate and temperature.
-// Kaspi & Showman: Earth (Omega=1) → 30°; slow rotation → wider cells.
-// Temperature: widens 1° per 4°C warming up to 21°C global mean.
+// Cell boundaries from rotation, temperature and the weight of the air
+// (climate.wgsl), shared with the preview and the spin-up.
 fn hadley_top_lat() -> f32 {
-    let omega = max(params.rotation_rate, 0.1);
-    // Base from rotation: 30°/Omega^0.3, capped at 70°
-    var base = min(30.0 / pow(omega, 0.3), 70.0);
-    // Temperature adjustment: +1° per 4°C above 15°C, reverses above 21°C
-    // (melting ice caps reduce pole-equator ΔT → Hadley cell shrinks back)
-    let temp_c = params.base_temp_c;
-    if (temp_c <= 21.0) {
-        let temp_excess = clamp(temp_c - 15.0, -20.0, 6.0);
-        base += temp_excess * 0.25;
-    } else {
-        let overshoot = clamp(temp_c - 21.0, 0.0, 14.0);
-        base += 1.5 - overshoot * 0.25; // peaks at 21°C (+1.5°), shrinks above
-    }
-    return clamp(base, 15.0, 70.0);
+    return climate_hadley_edge(params.rotation_rate, params.base_temp_c, params.atm_pressure);
 }
 
-// Subpolar low latitude from rotation rate
 fn subpolar_lat() -> f32 {
-    let omega = max(params.rotation_rate, 0.1);
-    return min(60.0 / pow(omega, 0.2), 80.0);
+    return climate_subpolar_low(params.rotation_rate, params.atm_pressure);
+}
+
+fn cell_scale() -> f32 {
+    return climate_cell_scale(params.rotation_rate, params.atm_pressure);
+}
+
+// Heavy air breaks the polar cap into more, narrower jets. 0 up to 1.5 bar.
+fn extra_jets() -> f32 {
+    return smooth_step(1.5, 5.0, params.atm_pressure)
+        * climate_jet_regime(params.rotation_rate, params.atm_pressure);
 }
 
 fn compute_pressure(pos: vec3<f32>, idx: u32) {
@@ -225,6 +223,8 @@ fn compute_pressure(pos: vec3<f32>, idx: u32) {
     // Rotation-dependent cell boundaries
     let hadley_lat = hadley_top_lat();
     let polar_lat = subpolar_lat();
+    let scale = cell_scale();
+    let belt = 14.0 * scale;
 
     var pressure = 1013.0;
 
@@ -232,7 +232,7 @@ fn compute_pressure(pos: vec3<f32>, idx: u32) {
     // Monsoon: ITCZ shifts 15-20° poleward over large continents in summer
     let itcz_lat = thermal_trough_latitude(pos, continentality);
     let d_itcz = lat_deg - itcz_lat;
-    pressure -= 15.0 * exp(-0.5 * pow(d_itcz / 8.0, 2.0));
+    pressure -= 15.0 * exp(-0.5 * pow(d_itcz / (8.0 * scale), 2.0));
 
     // (b) Subtropical highs at ±hadley_lat — weakened over hot land
     // Wide Gaussians (sigma 14°) for smooth pressure transitions → no sharp wind lines
@@ -240,16 +240,22 @@ fn compute_pressure(pos: vec3<f32>, idx: u32) {
     let nh_sub = hadley_lat + season_shift;
     let sh_sub = -(hadley_lat - season_shift);
     let high_intensity = 12.0 * (1.0 - 0.35 * continentality);
-    pressure += high_intensity * exp(-0.5 * pow((lat_deg - nh_sub) / 14.0, 2.0));
-    pressure += high_intensity * exp(-0.5 * pow((lat_deg - sh_sub) / 14.0, 2.0));
+    pressure += high_intensity * exp(-0.5 * pow((lat_deg - nh_sub) / belt, 2.0));
+    pressure += high_intensity * exp(-0.5 * pow((lat_deg - sh_sub) / belt, 2.0));
 
     // (c) Subpolar lows at ±polar_lat — wide Gaussians
-    pressure -= 10.0 * exp(-0.5 * pow((lat_deg - polar_lat) / 14.0, 2.0));
-    pressure -= 10.0 * exp(-0.5 * pow((lat_deg + polar_lat) / 14.0, 2.0));
+    pressure -= 10.0 * exp(-0.5 * pow((lat_deg - polar_lat) / belt, 2.0));
+    pressure -= 10.0 * exp(-0.5 * pow((lat_deg + polar_lat) / belt, 2.0));
 
     // (d) Polar highs at ±85°
     pressure += 8.0 * exp(-0.5 * pow((lat_deg - 85.0) / 8.0, 2.0));
     pressure += 8.0 * exp(-0.5 * pow((lat_deg + 85.0) / 8.0, 2.0));
+
+    let outer_jets = extra_jets();
+    if (outer_jets > 0.0) {
+        let beyond = max((abs_lat_deg - polar_lat) / max(polar_lat - hadley_lat, 5.0), 0.0);
+        pressure += outer_jets * 8.0 * (0.5 - 0.5 * cos(PI * beyond));
+    }
 
     // (e) Continental thermal modifier (monsoon driver)
     let continental_scale = smooth_step(0.2, 0.5, continentality);
@@ -257,7 +263,8 @@ fn compute_pressure(pos: vec3<f32>, idx: u32) {
         let lat_factor = smooth_step(15.0, 30.0, abs_lat_deg)
                        * smooth_step(90.0, 60.0, abs_lat_deg);
         let local_summer = season_sign * sign(lat) * 0.5 + 0.5;
-        pressure += mix(14.0, -10.0, local_summer) * lat_factor * continental_scale;
+        pressure += climate_contrast(params.atm_pressure)
+            * mix(14.0, -10.0, local_summer) * lat_factor * continental_scale;
     }
 
     // (f) Semi-permanent ocean pressure cells — breaks latitude bands over water.
@@ -268,14 +275,14 @@ fn compute_pressure(pos: vec3<f32>, idx: u32) {
         // Subtropical cell splitting: noise modulates high intensity by longitude
         let cell_noise = snoise(pos * 2.5 + noise_seed_offset(params.seed, 11u)) * 0.5
                        + snoise(pos * 1.2 + noise_seed_offset(params.seed, 12u)) * 0.3;
-        let sub_belt = smooth_step(hadley_lat - 12.0, hadley_lat, abs_lat_deg)
-                     * smooth_step(hadley_lat + 15.0, hadley_lat + 5.0, abs_lat_deg);
+        let sub_belt = smooth_step(hadley_lat - 12.0 * scale, hadley_lat, abs_lat_deg)
+                     * smooth_step(hadley_lat + 15.0 * scale, hadley_lat + 5.0 * scale, abs_lat_deg);
         // Cells: ±5 hPa variation within subtropical belt
         pressure += cell_noise * 5.0 * sub_belt;
 
         // Mid-latitude storm track undulation: subpolar lows meander
-        let storm_track = smooth_step(polar_lat - 15.0, polar_lat - 5.0, abs_lat_deg)
-                        * smooth_step(polar_lat + 10.0, polar_lat, abs_lat_deg);
+        let storm_track = smooth_step(polar_lat - 15.0 * scale, polar_lat - 5.0 * scale, abs_lat_deg)
+                        * smooth_step(polar_lat + 10.0 * scale, polar_lat, abs_lat_deg);
         let meander = snoise(pos * 3.0 + noise_seed_offset(params.seed, 13u));
         pressure += meander * 4.0 * storm_track;
     }
@@ -328,6 +335,7 @@ fn compute_wind(pos: vec3<f32>, idx: u32) {
     // Rotation-dependent cell boundaries (same as preview shader)
     let hadley = hadley_top_lat();
     let polar = subpolar_lat();
+    let scale = cell_scale();
 
     // Seasonal shift
     let season_shift = params.axial_tilt_rad * ((params.season - 0.5) * 2.0) * 0.4;
@@ -354,7 +362,7 @@ fn compute_wind(pos: vec3<f32>, idx: u32) {
     let elevation = max(height - params.ocean_level, 0.0);
     let mountain_wobble = smooth_step(0.06, 0.20, elevation) * 5.0;
 
-    let lat_deg = abs(shifted_lat) / DEG + noise_wobble + continental_wobble + mountain_wobble;
+    let lat_deg = abs(shifted_lat) / DEG + (noise_wobble + continental_wobble + mountain_wobble) * scale;
 
     // === Three-cell zonal wind (WIDE smooth_step for gentle transitions) ===
     // Wide transitions (15-20°) prevent sharp rings visible from pole view.
@@ -365,19 +373,30 @@ fn compute_wind(pos: vec3<f32>, idx: u32) {
     let polar_start = polar * 0.8;
 
     let trade = (1.0 - smooth_step(trade_top, trade_full, lat_deg)) * -0.8;
-    let westerly = smooth_step(west_start, west_start + 15.0, lat_deg)
-                 * (1.0 - smooth_step(west_end - 8.0, west_end + 12.0, lat_deg)) * 0.85;
-    let polar_east = smooth_step(polar_start, polar_start + 15.0, lat_deg) * -0.45;
+    let westerly = smooth_step(west_start, west_start + 15.0 * scale, lat_deg)
+                 * (1.0 - smooth_step(west_end - 8.0 * scale, west_end + 12.0 * scale, lat_deg)) * 0.85;
+    let polar_east = smooth_step(polar_start, polar_start + 15.0 * scale, lat_deg) * -0.45;
     var wind_e = trade + westerly + polar_east;
+    let outer_jets = extra_jets();
+    if (outer_jets > 0.0) {
+        // Westerly jets return one cell width apart, fading at the pole.
+        let beyond = max((lat_deg - polar) / max(polar - hadley, 5.0) - 0.5, 0.0);
+        wind_e += outer_jets * 0.80 * (0.5 - 0.5 * cos(PI * beyond))
+            * (1.0 - smooth_step(78.0, 88.0, lat_deg));
+    }
 
     // Surface convergence follows the same meandering/seasonal trough as
     // pressure, rather than collecting moisture on a separate latitude ring.
     let thermal_lat_deg = lat / DEG - thermal_trough_latitude(pos, continentality);
+    // Overturning weakens as pressure^-0.41, of which the speed scale below
+    // already carries 0.15.
+    let overturning = climate_contrast(params.atm_pressure);
     let hadley_m = -thermal_lat_deg / max(hadley, 1.0)
-        * exp(-pow(abs(thermal_lat_deg) / max(hadley * 0.72, 1.0), 2.0)) * 0.62;
+        * exp(-pow(abs(thermal_lat_deg) / max(hadley * 0.72, 1.0), 2.0)) * 0.62
+        * overturning;
     let ferrel_center = (hadley + polar) * 0.5;
-    let ferrel_m = smooth_step(ferrel_center - 15.0, ferrel_center, lat_deg)
-                   * (1.0 - smooth_step(ferrel_center, ferrel_center + 15.0, lat_deg)) * 0.25;
+    let ferrel_m = smooth_step(ferrel_center - 15.0 * scale, ferrel_center, lat_deg)
+                   * (1.0 - smooth_step(ferrel_center, ferrel_center + 15.0 * scale, lat_deg)) * 0.25;
     var wind_n = hadley_m + ferrel_m * sign(thermal_lat_deg + 0.0001);
 
     // === Longitude variation (gentle speed noise, boundary wobble handles ring-breaking) ===
@@ -403,7 +422,7 @@ fn compute_wind(pos: vec3<f32>, idx: u32) {
     // Synoptic eddies continue across weak zonal flow, where tying their speed
     // to base_speed alone left long, stationary cloud bands.
     let eddy_speed = max(base_speed, 0.25) * polar_fade;
-    let combined_wind = base_wind + steering * eddy_speed * 0.50;
+    let combined_wind = base_wind + steering * eddy_speed * 0.50 * overturning;
     let wind_3d = combined_wind / max(length(combined_wind), 1.0);
 
     let base = idx * 3u;

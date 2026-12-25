@@ -1,19 +1,11 @@
 // Shared zero-wind cloud-detail fallback. `wind_height_sample` is supplied by
 // each stage: fragment preview uses implicit LOD, compute export uses LOD 0.
 fn preview_hadley_top() -> f32 {
-    let omega = max(uniforms.rotation_rate, 0.1);
-    var base = min(30.0 / pow(omega, 0.3), 70.0);
-    let temp_c = uniforms.base_temp_c;
-    if (temp_c <= 21.0) {
-        base += clamp(temp_c - 15.0, -20.0, 6.0) * 0.25;
-    } else {
-        base += 1.5 - clamp(temp_c - 21.0, 0.0, 14.0) * 0.25;
-    }
-    return clamp(base, 15.0, 70.0);
+    return climate_hadley_edge(uniforms.rotation_rate, uniforms.base_temp_c, uniforms.atm_pressure);
 }
 
 fn preview_subpolar_lat() -> f32 {
-    return min(60.0 / pow(max(uniforms.rotation_rate, 0.1), 0.2), 80.0);
+    return climate_subpolar_low(uniforms.rotation_rate, uniforms.atm_pressure);
 }
 
 fn wind_direction_vec(latitude_rad: f32) -> vec3<f32> {

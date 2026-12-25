@@ -38,6 +38,92 @@ fn climate_temperature(
         - 6.5 * climate_elevation_km(height, ocean_level);
 }
 
+// ---- Circulation under the weight of the air ----
+// Every term is exactly neutral at Earth's 1 bar. The scalings come from
+// Chemke & Kaspi (2017), idealized GCM runs from 0.5 to 100 bar, and agree
+// with the ExoPlaSim runs from 0.1 to 10 bar in docs/research: a heavier
+// column holds more heat, so the equator-to-pole contrast shrinks and with it
+// the Hadley cells, the eddies and the jets. `pressure` is in bar.
+fn climate_air_mass(pressure: f32) -> f32 {
+    return clamp(pressure, 0.1, 100.0);
+}
+
+// Hadley width scales with rotation^-0.3 here and with pressure^-0.16, so the
+// weight of the air acts like a faster rotation. Slow rotators such as Venus
+// stay below the floor, where one wide cell fills each hemisphere.
+fn climate_effective_rotation(rotation: f32, pressure: f32) -> f32 {
+    return max(rotation * pow(climate_air_mass(pressure), 0.16 / 0.3), 0.1);
+}
+
+// 0 where one cell spans the hemisphere, 1 where rotation breaks it into jets.
+fn climate_jet_regime(rotation: f32, pressure: f32) -> f32 {
+    return smoothstep(0.1, 0.3, climate_effective_rotation(rotation, pressure));
+}
+
+// Width of jets, eddies and cell edges relative to 1 bar: pressure^-0.2.
+fn climate_cell_scale(rotation: f32, pressure: f32) -> f32 {
+    return mix(1.0, pow(climate_air_mass(pressure), -0.2), climate_jet_regime(rotation, pressure));
+}
+
+// Hadley cell edge in degrees: 30 on Earth, wider on slow rotators, +1 per
+// 4 C of warming up to a global mean of 21 C, then narrowing again.
+fn climate_hadley_edge(rotation: f32, base_temp_c: f32, pressure: f32) -> f32 {
+    var edge = min(30.0 / pow(climate_effective_rotation(rotation, pressure), 0.3), 70.0);
+    if (base_temp_c <= 21.0) {
+        edge += clamp(base_temp_c - 15.0, -20.0, 6.0) * 0.25;
+    } else {
+        edge += 1.5 - clamp(base_temp_c - 21.0, 0.0, 14.0) * 0.25;
+    }
+    return clamp(edge, 10.0, 70.0);
+}
+
+// Subpolar low in degrees: the first jet's width beyond the Hadley edge.
+fn climate_subpolar_low(rotation: f32, pressure: f32) -> f32 {
+    let omega = max(rotation, 0.1);
+    let at_one_bar = min(60.0 / pow(omega, 0.2), 80.0);
+    if (pressure == 1.0) { return at_one_bar; }
+    let hadley = min(30.0 / pow(climate_effective_rotation(rotation, pressure), 0.3), 70.0);
+    let jet = at_one_bar - min(30.0 / pow(omega, 0.3), 70.0);
+    return min(hadley + jet * climate_cell_scale(rotation, pressure), 80.0);
+}
+
+// Speed of the Hadley overturning relative to 1 bar.
+fn climate_overturning(pressure: f32) -> f32 {
+    return pow(climate_air_mass(pressure), -0.41);
+}
+
+// Equator-to-pole and seasonal temperature contrast relative to 1 bar. Four
+// fifths of the Hadley narrowing comes from the contrast (width ~ contrast^0.5).
+fn climate_contrast(pressure: f32) -> f32 {
+    return pow(climate_air_mass(pressure), -0.26);
+}
+
+// Air temperature with that contrast; the global mean does not move.
+fn climate_air_temperature(
+    pos: vec3<f32>, height: f32, ocean_level: f32,
+    base_temp_c: f32, axial_tilt_rad: f32, season: f32, pressure: f32,
+) -> f32 {
+    let thermal_latitude = climate_thermal_latitude(pos, axial_tilt_rad, season);
+    let latitude_fraction = min(abs(thermal_latitude) / 1.57079632679, 1.0);
+    // The drop below the equator, less its mean over the sphere (12.95 C).
+    let departure = 50.0 * (0.4 * latitude_fraction + 0.6 * latitude_fraction * latitude_fraction)
+        - 12.95;
+    return climate_temperature(pos, height, ocean_level, base_temp_c, axial_tilt_rad, season)
+        + (1.0 - climate_contrast(pressure)) * departure;
+}
+
+// Rain relative to 1 bar: thin air cycles its water faster, heavy air holds
+// on to its cloud (ExoPlaSim precipitation ~ pressure^-0.5).
+fn climate_water_cycle(pressure: f32) -> f32 {
+    return pow(climate_air_mass(pressure), -0.5);
+}
+
+// Vigor of deep convection relative to 1 bar. The same vapor is a smaller
+// share of a heavier column, so its latent heat lifts the air less.
+fn climate_convection(pressure: f32) -> f32 {
+    return pow(climate_air_mass(pressure), -0.4);
+}
+
 fn climate_hadley_moisture(latitude_rad: f32, hadley_lat: f32, polar_lat: f32) -> f32 {
     let lat_deg = abs(latitude_rad) * 180.0 / 3.14159;
     let itcz = 200.0 * exp(-lat_deg * lat_deg / 200.0);

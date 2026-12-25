@@ -45,8 +45,8 @@ fn drivers(@builtin(global_invocation_id) id: vec3<u32>) {
     let height = textureSampleLevel(height_tex, height_sampler, direction, 0.0).r;
     // One height unit is 5 km; a 25 m band keeps the coastline soft at map resolution.
     let land = smooth_step(uniforms.ocean_level - 0.005, uniforms.ocean_level + 0.005, height);
-    let temperature = climate_temperature(direction, height, uniforms.ocean_level,
-        uniforms.base_temp_c, uniforms.axial_tilt_rad, uniforms.season);
+    let temperature = climate_air_temperature(direction, height, uniforms.ocean_level,
+        uniforms.base_temp_c, uniforms.axial_tilt_rad, uniforms.season, uniforms.atm_pressure);
     let thermal = smooth_step(-25.0, 30.0, temperature);
 
     let wind = textureSampleLevel(cloud_tex, height_sampler, direction, 0.0);

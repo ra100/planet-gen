@@ -6363,6 +6363,10 @@ mod tests {
         let gpu = GpuContext::new().expect("GPU init failed");
         let snapshot = WeatherSnapshot {
             resolution: 64,
+            // The limits below are for one scene, and how many towers meet
+            // cirrus varies up to tenfold between scenes. At 1 bar no pressure
+            // scaling moves its weather.
+            surface_pressure_bar: 1.0,
             ..u5_validation_snapshot()
         };
         let terrain = directional_terrain(snapshot.resolution);

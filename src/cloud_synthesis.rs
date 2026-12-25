@@ -72,7 +72,8 @@ pub struct CloudSynthesisGpu {
     /// Hadley edge, subpolar low and storm-track latitudes (degrees), and the
     /// relative rotation rate.
     pub climate: [f32; 4],
-    /// Dense-air share (see [`dense_air`]); the rest is unused.
+    /// Dense-air share (see [`dense_air`]) and the share of it that
+    /// superrotates (slow rotators only); the rest is unused.
     pub air: [f32; 4],
     pub systems: [CloudSystemGpu; MAX_CLOUD_SYSTEMS],
 }
@@ -133,29 +134,54 @@ impl Rng {
     }
 }
 
-/// Hadley cell edge latitude in degrees; mirrors `hadley_top_lat` in
-/// `wind_field.wgsl` (Kaspi & Showman rotation scaling, temperature widening).
-pub fn hadley_edge_deg(rotation_relative: f32, base_temp_c: f32) -> f32 {
-    let omega = rotation_relative.max(0.1);
+/// Rotation relative to Earth, raised by the weight of the air: Hadley width
+/// goes with rotation^-0.3 and pressure^-0.16 (Chemke & Kaspi 2017). Mirrors
+/// `climate_effective_rotation` in `climate.wgsl`, as the three latitudes
+/// below mirror the wind field's cells.
+fn effective_rotation(rotation_relative: f32, pressure_bar: f32) -> f32 {
+    (rotation_relative * pressure_bar.clamp(0.1, 100.0).powf(0.16 / 0.3)).max(0.1)
+}
+
+/// Width of the jets relative to 1 bar; mirrors `climate_cell_scale`.
+fn cell_scale(rotation_relative: f32, pressure_bar: f32) -> f32 {
+    let jets = smooth_step(
+        0.1,
+        0.3,
+        effective_rotation(rotation_relative, pressure_bar),
+    );
+    1.0 + (pressure_bar.clamp(0.1, 100.0).powf(-0.2) - 1.0) * jets
+}
+
+/// Hadley cell edge latitude in degrees; mirrors `climate_hadley_edge`
+/// (Kaspi & Showman rotation scaling, temperature widening).
+pub fn hadley_edge_deg(rotation_relative: f32, base_temp_c: f32, pressure_bar: f32) -> f32 {
+    let omega = effective_rotation(rotation_relative, pressure_bar);
     let mut edge = (30.0 / omega.powf(0.3)).min(70.0);
     if base_temp_c <= 21.0 {
         edge += (base_temp_c - 15.0).clamp(-20.0, 6.0) * 0.25;
     } else {
         edge += 1.5 - (base_temp_c - 21.0).clamp(0.0, 14.0) * 0.25;
     }
-    edge.clamp(15.0, 70.0)
+    edge.clamp(10.0, 70.0)
 }
 
-/// Subpolar low latitude in degrees; mirrors `subpolar_lat` in `wind_field.wgsl`.
-pub fn subpolar_low_deg(rotation_relative: f32) -> f32 {
-    (60.0 / rotation_relative.max(0.1).powf(0.2)).min(80.0)
+/// Subpolar low latitude in degrees; mirrors `climate_subpolar_low`.
+pub fn subpolar_low_deg(rotation_relative: f32, pressure_bar: f32) -> f32 {
+    let omega = rotation_relative.max(0.1);
+    let at_one_bar = (60.0 / omega.powf(0.2)).min(80.0);
+    if pressure_bar == 1.0 {
+        return at_one_bar;
+    }
+    let hadley = (30.0 / effective_rotation(rotation_relative, pressure_bar).powf(0.3)).min(70.0);
+    let jet = at_one_bar - (30.0 / omega.powf(0.3)).min(70.0);
+    (hadley + jet * cell_scale(rotation_relative, pressure_bar)).min(80.0)
 }
 
 /// Storm-track latitude: cyclones form on the poleward side of the Hadley
 /// edge and occlude toward the subpolar low (about 46 degrees on Earth).
-pub fn storm_track_deg(rotation_relative: f32, base_temp_c: f32) -> f32 {
-    let hadley = hadley_edge_deg(rotation_relative, base_temp_c);
-    let subpolar = subpolar_low_deg(rotation_relative).max(hadley + 10.0);
+pub fn storm_track_deg(rotation_relative: f32, base_temp_c: f32, pressure_bar: f32) -> f32 {
+    let hadley = hadley_edge_deg(rotation_relative, base_temp_c, pressure_bar);
+    let subpolar = subpolar_low_deg(rotation_relative, pressure_bar).max(hadley + 10.0);
     hadley + 0.55 * (subpolar - hadley)
 }
 
@@ -163,8 +189,7 @@ pub fn storm_track_deg(rotation_relative: f32, base_temp_c: f32) -> f32 {
 /// atmosphere: 0 up to 1.5 bar, 1 from 40 bar (Venus), in the logarithm of
 /// the pressure. A heavy column holds its heat for years and carries it
 /// poleward with little wind, so the contrast that feeds fronts and
-/// hurricanes fades, the Hadley cells reach high latitudes, the upper winds
-/// superrotate, and broken cloud closes into a deep, streaked deck.
+/// hurricanes fades and broken cloud closes into a deep, streaked deck.
 pub fn dense_air(surface_pressure_bar: f32) -> f32 {
     smooth_step(
         1.5_f32.ln(),
@@ -258,11 +283,10 @@ pub fn weather_systems_with_storms(
     };
     let rotation = (snapshot.rotation_rate_rad_s.abs() / EARTH_ROTATION_RAD_S).max(0.05);
     let dense = dense_air(snapshot.surface_pressure_bar);
-    let widen =
-        |latitude: f32, dense_limit: f32| latitude + (dense_limit - latitude).max(0.0) * dense;
-    let hadley = widen(hadley_edge_deg(rotation, snapshot.base_temp_c), 55.0);
-    let subpolar = widen(subpolar_low_deg(rotation), 72.0);
-    let track = widen(storm_track_deg(rotation, snapshot.base_temp_c), 64.0);
+    let pressure = snapshot.surface_pressure_bar;
+    let hadley = hadley_edge_deg(rotation, snapshot.base_temp_c, pressure);
+    let subpolar = subpolar_low_deg(rotation, pressure);
+    let track = storm_track_deg(rotation, snapshot.base_temp_c, pressure);
     data.control = [
         strength,
         0.0,
@@ -270,7 +294,8 @@ pub fn weather_systems_with_storms(
         snapshot.wind_scale.clamp(0.0, 4.0),
     ];
     data.climate = [hadley, subpolar, track, rotation];
-    data.air = [dense, 0.0, 0.0, 0.0];
+    let superrotation = dense * (1.0 - smooth_step(0.05, 0.3, rotation));
+    data.air = [dense, superrotation, 0.0, 0.0];
     if strength <= 0.0 || snapshot.coverage <= 0.0 || snapshot.moisture <= 0.0 {
         return data;
     }
@@ -284,13 +309,18 @@ pub fn weather_systems_with_storms(
 
     // Baroclinic cyclones. The Coriolis parameter at the track latitude sets
     // the Rossby radius, so the wavelength follows 1 / (Omega sin(lat)).
-    let track_rad = track.to_radians();
+    // Heavier air shrinks the eddies with the jets, not with the latitude the
+    // track moves to.
+    let track_rad = storm_track_deg(rotation, snapshot.base_temp_c, 1.0).to_radians();
     let wavelength_km = (EARTH_EADY_WAVELENGTH_KM / rotation
+        * cell_scale(rotation, pressure)
         * (45.0_f32.to_radians().sin() / track_rad.sin().max(0.2)))
     .clamp(600.0, 12_000.0);
-    // Cold, dry planets have weak baroclinic storms; hot ones keep them.
+    // Cold, dry planets have weak baroclinic storms; hot ones keep them. They
+    // feed on the temperature contrast (`climate_contrast`).
     let vigor = (snapshot.moisture.clamp(0.0, 1.0) * 0.6 + 0.4)
         * ((snapshot.base_temp_c + 40.0) / 55.0).clamp(0.2, 1.0)
+        * pressure.clamp(0.1, 100.0).powf(-0.26).min(1.2)
         * (1.0 - 0.8 * dense);
     for hemisphere in [1.0_f32, -1.0] {
         let mut rng = Rng::new(snapshot.seed, if hemisphere > 0.0 { 11 } else { 12 });
@@ -724,7 +754,7 @@ mod tests {
     }
 
     #[test]
-    fn thick_air_quiets_the_storms_and_widens_the_hadley_cells() {
+    fn thick_air_quiets_the_storms_and_narrows_the_hadley_cells() {
         let under = |surface_pressure_bar: f32| {
             weather_systems(
                 &WeatherSnapshot {
@@ -743,7 +773,14 @@ mod tests {
         assert_eq!(dense_air(1.5), 0.0);
         assert!((0.3..0.8).contains(&thick.air[0]), "8 bar {}", thick.air[0]);
         assert_eq!(venus.air[0], 1.0);
-        assert!(earth.climate[0] < thick.climate[0] && thick.climate[0] < venus.climate[0]);
+        // Heavier air narrows the cells at Earth's rotation; thin air widens
+        // them, and Venus's slow rotation keeps one wide cell under 92 bar.
+        assert!(earth.climate[0] > thick.climate[0] && thick.climate[0] > venus.climate[0]);
+        assert_eq!(hadley_edge_deg(1.0, 15.0, 1.0), 30.0);
+        assert_eq!(subpolar_low_deg(1.0, 1.0), 60.0);
+        assert!((hadley_edge_deg(1.0, 15.0, 10.0) - 20.8).abs() < 0.1);
+        assert!(hadley_edge_deg(1.0, 15.0, 0.25) > 35.0);
+        assert!(hadley_edge_deg(24.0 / 5832.5, 15.0, 92.0) > 55.0);
         // The belts keep their order however wide the cells grow.
         for data in [&earth, &thick, &venus] {
             assert!(data.climate[0] < data.climate[2] && data.climate[2] < data.climate[1]);
