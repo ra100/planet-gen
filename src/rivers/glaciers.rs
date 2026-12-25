@@ -35,9 +35,18 @@ pub(super) struct Glaciers {
     pub receiver: Vec<u32>,
 }
 
+/// Most snow that the winds bring to a place, relative to its latitude's mean.
+const WETTEST_SNOW: f32 = 1.2;
+
 impl Glaciers {
     /// `None` on worlds that are too warm even for ice-age glaciers.
-    pub fn new(mesh: &Mesh, heights: &[f32], sea_level: f32, rivers: &Rivers) -> Option<Self> {
+    pub fn new(
+        mesh: &Mesh,
+        heights: &[f32],
+        sea_level: f32,
+        wetness: &[f32],
+        rivers: &Rivers,
+    ) -> Option<Self> {
         if rivers.glaciers <= 0.0 {
             return None;
         }
@@ -52,7 +61,8 @@ impl Glaciers {
                     if height <= sea_level {
                         return 0.0;
                     }
-                    match mass_balance(direction, height, sea_level, rivers, cooling) {
+                    match mass_balance(direction, height, sea_level, wetness[cell], rivers, cooling)
+                    {
                         gain if gain > 0.0 => gain * valley(cell),
                         loss => loss * tongue_melt,
                     }
@@ -72,8 +82,14 @@ impl Glaciers {
                 if above_sea <= 0.0 || flux[cell] <= 0.0 {
                     return 0.0;
                 }
-                let annual = climate(mesh.points[cell], heights[cell], sea_level, rivers)
-                    .temperature
+                let annual = climate(
+                    mesh.points[cell],
+                    heights[cell],
+                    sea_level,
+                    wetness[cell],
+                    rivers,
+                )
+                .temperature
                     - ICE_AGE_COOLING;
                 // Ice frozen to its bed does not slide, and cuts nothing. On
                 // open plains it spreads out and only scrapes the ground.
@@ -156,10 +172,14 @@ fn mass_balance(
     direction: [f32; 3],
     height: f32,
     sea_level: f32,
+    wetness: f32,
     rivers: &Rivers,
     cooling: f32,
 ) -> f32 {
-    let here = climate(direction, height, sea_level, rivers);
+    // Without a limit, every short slope on a wet coast gets a fjord of its own,
+    // which turns the shore into a comb.
+    let wetness = wetness.min(WETTEST_SNOW);
+    let here = climate(direction, height, sea_level, wetness, rivers);
     let at_equator = here.temperature + thermal_drop(here.latitude, rivers) - cooling;
     let summer = at_equator - thermal_drop((here.latitude - rivers.axial_tilt_rad).abs(), rivers);
     let winter = at_equator - thermal_drop(here.latitude + rivers.axial_tilt_rad, rivers);
@@ -260,7 +280,7 @@ mod tests {
             // The pole leans toward +Z.
             let along = degrees.to_radians() + std::f32::consts::FRAC_PI_2 - rivers.axial_tilt_rad;
             let direction = [0.0, -along.cos(), along.sin()];
-            mass_balance(direction, km / 5.0, 0.0, rivers, cooling)
+            mass_balance(direction, km / 5.0, 0.0, 1.0, rivers, cooling)
         };
         assert!(balance(&tilted, 85.0, 0.5, 0.0) > 0.0);
         assert!(balance(&tilted, 60.0, 0.1, 0.0) < 0.0, "Scotland today");
@@ -291,7 +311,8 @@ mod tests {
     fn ice_opens_fjords_and_leaves_lakes_above_the_sea() {
         let (_, mesh) = mesh(65);
         let heights = heights(&mesh);
-        let glaciers = Glaciers::new(&mesh, &heights, 0.0, &COOL).expect("an ice age");
+        let glaciers = Glaciers::new(&mesh, &heights, 0.0, &vec![1.0; heights.len()], &COOL)
+            .expect("an ice age");
         let land = |cell: &usize| heights[*cell] > 0.0;
         let fjords = (0..heights.len())
             .filter(land)
@@ -350,7 +371,7 @@ mod tests {
             ..ice_only
         };
         let dry = terrain(33);
-        let network = RiverNetwork::trace(&dry, 0.0, &nothing);
+        let network = RiverNetwork::trace(&dry, 0.0, &nothing, None);
         assert!(pollster::block_on(network).is_none());
     }
 }

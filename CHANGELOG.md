@@ -40,6 +40,9 @@ behaviour).
   narrower belts, with less contrast between equator and poles, smaller storms,
   less rain and longer-lived cloud. Thin air has fewer, wider belts, stronger
   seasons and clearer skies. Earth's weather at 1 bar stays the same.
+- Rivers follow the rain that the simulated winds bring: many on wet windward coasts
+  and slopes, few behind mountains and far from the sea. Planets with river valleys get
+  new river courses.
 - Snow, sea ice, plants, erosion, rivers and glaciers follow the air pressure too, in
   the preview and in exported maps. Thick air warms the poles and rains less, thin air
   lets the ice spread. Existing planets away from 1 bar change; Earth does not.

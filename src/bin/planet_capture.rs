@@ -177,7 +177,12 @@ fn capture(
     let relief = (rivers.flow() && res != RiverNetwork::RELIEF_RESOLUTION)
         .then(|| compute.generate_params(gpu, &plates, RiverNetwork::RELIEF_RESOLUTION, &tp));
     let relief = relief.as_ref().unwrap_or(&terrain);
-    let network = RiverNetwork::trace(relief, terrain_ocean_level, &rivers);
+    let winds = rivers.flow().then(|| {
+        let pipeline = WindFieldPipeline::new(gpu).expect("wind pipeline");
+        pollster::block_on(pipeline.prevailing_winds(gpu, relief, terrain_ocean_level, &rivers))
+            .expect("prevailing winds")
+    });
+    let network = RiverNetwork::trace(relief, terrain_ocean_level, &rivers, winds.as_ref());
     let river_map = pollster::block_on(network).map(|network| {
         network.carve(&mut terrain);
         network.map()

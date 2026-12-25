@@ -14,7 +14,7 @@ use crate::planet::{DerivedProperties, PlanetParams, SurfaceOverrides};
 use crate::planet_file::{self, PlanetFile};
 use crate::presets;
 use crate::preview::{PreviewRenderer, PreviewUniforms};
-use crate::rivers::{RiverMap, RiverNetwork, Rivers};
+use crate::rivers::{RiverMap, RiverNetwork, Rivers, Winds};
 use crate::scene;
 use crate::task::Pending;
 use crate::terrain_compute::{
@@ -33,6 +33,8 @@ struct TerrainJob {
     terrain: Result<TectonicTerrain, String>,
     /// What rivers are traced on, unless `terrain` has that resolution.
     relief: Option<TectonicTerrain>,
+    /// What carries rain to the rivers.
+    winds: Option<Winds>,
     plates: Vec<crate::plates::PlateGpu>,
     terrain_params: TerrainGenerationParams,
     started: web_time::Instant,
@@ -175,6 +177,7 @@ pub struct PlanetGenApp {
     planet_file_pick: Option<Pending<Option<PickedFile>>>,
     erosion_job: Option<Pending<ErosionJob>>,
     river_relief: Option<TectonicTerrain>, // see `TerrainJob::relief`
+    river_winds: Option<Winds>,            // see `TerrainJob::winds`
     rivers_due: bool,                      // valleys still have to be carved into erosion_terrain
     rivers_job: Option<Pending<(TectonicTerrain, Option<RiverMap>)>>,
     image_job: Option<ImageJob>,
@@ -395,6 +398,7 @@ impl PlanetGenApp {
             planet_file_pick: None,
             erosion_job: None,
             river_relief: None,
+            river_winds: None,
             rivers_due: false,
             rivers_job: None,
             image_job: None,
@@ -485,7 +489,10 @@ impl PlanetGenApp {
         let resolution = self.preview_resolution;
         self.rivers_due = false;
         self.rivers_job = None;
-        let needs_relief = self.rivers().flow() && resolution != RiverNetwork::RELIEF_RESOLUTION;
+        let rivers = self.rivers();
+        let sea_level = scene::terrain_sea_level(&self.derived, self.water_loss);
+        let wind_pipeline = self.wind_pipeline.clone();
+        let needs_relief = rivers.flow() && resolution != RiverNetwork::RELIEF_RESOLUTION;
         self.terrain_job = Some(Pending::spawn(&self.egui_ctx, async move {
             let generate = |resolution| {
                 pipeline.generate_params_async(&gpu, &plates, resolution, &terrain_params)
@@ -496,9 +503,18 @@ impl PlanetGenApp {
             } else {
                 None
             };
+            let winds = match relief.as_ref().or(terrain.as_ref().ok()) {
+                Some(relief) if rivers.flow() => wind_pipeline
+                    .prevailing_winds(&gpu, relief, sea_level, &rivers)
+                    .await
+                    .inspect_err(|error| log::warn!("rivers get no winds: {error}"))
+                    .ok(),
+                _ => None,
+            };
             TerrainJob {
                 terrain,
                 relief,
+                winds,
                 plates,
                 terrain_params,
                 started: t0,
@@ -517,6 +533,7 @@ impl PlanetGenApp {
         let TerrainJob {
             terrain,
             relief,
+            winds,
             plates,
             terrain_params,
             started: t0,
@@ -569,6 +586,7 @@ impl PlanetGenApp {
         // Rivers and then progressive erosion follow on later frames.
         self.erosion_ocean_level = ocean_level;
         self.river_relief = relief;
+        self.river_winds = winds;
         self.rivers_due = self.rivers().flow();
         self.erosion_remaining = if self.show_erosion {
             scene::preview_erosion_iterations(self.preview_resolution, self.erosion_iterations)
@@ -615,9 +633,10 @@ impl PlanetGenApp {
         let sea_level = self.erosion_ocean_level;
         let rivers = self.rivers();
         let relief = self.river_relief.take();
+        let winds = self.river_winds.take();
         self.rivers_job = Some(Pending::compute(&self.egui_ctx, async move {
             let relief = relief.as_ref().unwrap_or(&terrain);
-            let network = RiverNetwork::trace(relief, sea_level, &rivers).await;
+            let network = RiverNetwork::trace(relief, sea_level, &rivers, winds.as_ref()).await;
             let map = network.map(|network| {
                 network.carve(&mut terrain);
                 network.map()
