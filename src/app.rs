@@ -912,6 +912,12 @@ impl PlanetGenApp {
         }
         if compiled != Compiled::Everything {
             ctx.request_repaint_after(COMPILE_POLL);
+            // The app says itself what compiles, once the browser has caught up
+            // with the smaller shaders and shows its frames.
+            #[cfg(target_arch = "wasm32")]
+            self.gpu
+                .queue
+                .on_submitted_work_done(crate::web::hide_loading);
         }
         compiled != Compiled::Nothing
     }
