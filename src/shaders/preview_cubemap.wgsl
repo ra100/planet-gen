@@ -94,7 +94,7 @@ const VIEW: u32 = 0u;
 @group(0) @binding(8) var air_transmittance_tex: texture_2d<f32>;
 @group(0) @binding(9) var air_multiple_scattering_tex: texture_2d<f32>;
 @group(0) @binding(10) var air_skylight_tex: texture_2d<f32>;
-// Banks and open water of the rivers (rivers.rs).
+// Banks, open water and glacier ice (rivers.rs).
 @group(0) @binding(11) var river_tex: texture_cube<f32>;
 
 // Plates of the terrain (plate_motion.wgsl).
@@ -1895,14 +1895,14 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
         let mean_moisture_local = compute_moisture(rotated, height, 0.5);
         terrain_land_height = clamp(
             (height - uniforms.ocean_level) / max(1.0 - uniforms.ocean_level, 0.01), 0.0, 1.0);
+        let river = textureSampleLevel(river_tex, height_sampler, rotated, 0.0).rgb;
         let relief = surface_relief(rotated, height);
         terrain_slope_value = relief.x;
         if (uniforms.show_biomes > 0.5) {
             if (uniforms.rocky_regolith < 1.0) {
                 surface_color = surface_land_albedo(rotated, uniforms.surface_seed, mean_temp,
                     mean_moisture_local, seasonal_temp_local, terrain_land_height,
-                    relief.x, relief.y, uniforms.ocean_fraction,
-                    textureSampleLevel(river_tex, height_sampler, rotated, 0.0).rg);
+                    relief.x, relief.y, uniforms.ocean_fraction, river.rg);
                 surface_color = surface_sand_seas(surface_color, rotated, uniforms.surface_seed,
                     terrain_land_height, relief.x, uniforms.ocean_fraction, uniforms.rocky_dust);
             }
@@ -1934,6 +1934,10 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
             let glacier_blue = vec3<f32>(0.78, 0.86, 0.93);
             let snow_color = mix(fresh_snow, glacier_blue, terrain_land_height * mountain_snow);
             surface_color = mix(surface_color, snow_color, mountain_snow);
+        }
+        if (river.b > 0.0 && uniforms.show_ice > 0.5) {
+            surface_color = mix(surface_color,
+                surface_glacier_albedo(seasonal_temp_local, color_var), river.b);
         }
 
     }

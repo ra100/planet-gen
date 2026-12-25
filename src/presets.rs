@@ -62,6 +62,7 @@ fn preset_base(file: &mut PlanetFile) {
     file.continent_size_variety = 0.35;
     file.geologic_time_myr = 0.0;
     file.river_valleys = 1.0;
+    file.glaciers = 1.0;
     file.mantle_flow = false;
     file.pressure_override = None;
     file.tectonics_override = None;

@@ -536,3 +536,13 @@ A review of the cloud layers against photographs and measurements, from Earth to
 | 23.1 | Earth-like: fronts looked up at a displaced point (230/110/40 km), broken tails, optical depth of layered cloud varies within the deck | Cloud cover of seeds 42 and 7 within 0.01 of before; no straight bars | - | cc:完了 [dd7cf50] |
 | 23.2 | Dense air: `dense_air` (1.5 to 40 bar) weakens storms, widens the cells, closes and streaks the decks; HOTHOUSE at 8 bar; Venus's Y | `thick_air_quiets_the_storms_and_widens_the_hadley_cells` | - | cc:完了 [dd7cf50] |
 | 23.3 | Giants: filtered, folded belts, bandlets, festoons, spot wake, grouped methane clouds | Geometric albedos of Jupiter, Saturn, Uranus and Neptune within 0.04 of Mallama 2017 | - | cc:完了 [dd7cf50] |
+
+## Phase 24: Ice and Air
+
+R's order of 2026-12-25: glaciers and fjords, then the composition of the atmosphere.
+
+| Task | 内容 | DoD | Depends | Status |
+|------|------|-----|---------|--------|
+| 24.1 | Glaciers, fjords and lakes (`rivers/glaciers.rs`), [plan](docs/plans/2026-12-25-002-feat-glaciers-plan.md) | `ice_opens_fjords_and_leaves_lakes_above_the_sea`, `snow_outlasts_the_summer_near_the_poles_and_on_high_ground`, `hot_worlds_have_no_ice_age`; EARTH with Glaciers 0 identical to the byte | 22.12 | cc:完了 |
+| 24.2 | Atmosphere composition: choose gases and their concentrations | Gases set temperature, sky colour and pressure | 24.1 | cc:TODO |
+| 24.3 | Rivers wind instead of following the grid's squares (R's feedback) | `a_bent_grid_finds_its_own_cells` | 22.12 | cc:完了 |

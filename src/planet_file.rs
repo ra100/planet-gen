@@ -72,6 +72,10 @@ pub struct PlanetFile {
     /// rivers existed load without them, so they keep their terrain.
     #[serde(default)]
     pub river_valleys: f32,
+    /// Depth of the troughs, fjords and lakes that ice ages leave (0 = none).
+    /// Older planets load without them.
+    #[serde(default)]
+    pub glaciers: f32,
     /// Plates and hotspots follow a convecting mantle (`mantle.rs`).
     #[serde(default)]
     pub mantle_flow: bool,
@@ -179,6 +183,7 @@ impl Default for PlanetFile {
             continent_size_variety: 0.35,
             geologic_time_myr: 0.0,
             river_valleys: 1.0,
+            glaciers: 1.0,
             mantle_flow: false,
             pressure_override: None,
             tectonics_override: None,
@@ -281,6 +286,7 @@ pub fn checked_load(json: &str) -> Result<PlanetFile, String> {
     finite("continent_size_variety", file.continent_size_variety)?;
     finite("geologic_time_myr", file.geologic_time_myr)?;
     finite("river_valleys", file.river_valleys)?;
+    finite("glaciers", file.glaciers)?;
     for (name, value) in [
         ("pressure_override", file.pressure_override),
         ("tectonics_override", file.tectonics_override),
@@ -529,6 +535,7 @@ mod tests {
         assert_eq!(file.pan, [0.0, 0.0]);
         assert_eq!(file.geologic_time_myr, 0.0);
         assert_eq!(file.river_valleys, 0.0, "saved planets keep their terrain");
+        assert_eq!(file.glaciers, 0.0, "saved planets keep their terrain");
         // Files from before the rocky-surface model keep the physics model.
         assert_eq!(file.pressure_override, None);
         assert_eq!(file.crater_age_override, None);

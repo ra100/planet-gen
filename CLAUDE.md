@@ -22,6 +22,7 @@ src/
   preview.rs      — Preview renderer, uniforms, persistent-GPU field bindings
   atmosphere.rs   — Sky tables: sunlight, multiple scattering and skylight for the preview shader
   rivers.rs       — Drainage network of the whole planet: carves valleys, draws the river map
+  rivers/glaciers.rs — Ice-age glaciers on that network: troughs, fjords, lakes, today's valley glaciers
   mantle.rs       — Convection pattern below the plates: cuts plates from its flow, places plumes
   weather.rs      — Revisioned front/back cloud mass and geometry cubemaps
   cloud_synthesis.rs — Weather-system catalogue (cyclones, ridges, tropical cyclones) for cloud synthesis
@@ -80,7 +81,7 @@ Cloud synthesis (`cloud_synthesis` strength, Clouds > Structure) rebuilds each c
 ### User Parameters
 
 **Physics:** star distance (AU), mass (M_Earth), metallicity, axial tilt, rotation period, seed
-**Visual overrides:** continental scale, water loss, river valleys
+**Visual overrides:** continental scale, water loss, river valleys, glaciers
 **Surface history (AUTO = physics):** pressure, plate activity, crater age, maria, volcanoes, dust; dichotomy slider
 
 ## Workflow

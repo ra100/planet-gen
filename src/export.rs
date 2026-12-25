@@ -160,6 +160,8 @@ pub struct ExportConfig {
     pub erosion_iterations: u32,
     /// Depth of river valleys, as in the preview (0 = none).
     pub river_valleys: f32,
+    /// Depth of glacier troughs, fjords and lakes (0 = none).
+    pub glaciers: f32,
     pub layers: ExportLayers,
     /// Copied at export start so UI changes cannot alter the queued weather inputs.
     pub weather: WeatherSnapshot,
@@ -1632,13 +1634,7 @@ impl MapPipeline {
 
     /// Gives the shader a planet's rivers.
     fn with_rivers(mut self, gpu: &GpuContext, rivers: &RiverMap) -> Self {
-        let texels: Vec<[u8; 4]> = rivers
-            .faces
-            .iter()
-            .flatten()
-            .map(|&[banks, water]| [banks, water, 0, 0])
-            .collect();
-        self.extra = river_buffer(gpu, &texels);
+        self.extra = river_buffer(gpu, &rivers.faces.concat());
         self
     }
 
@@ -4389,7 +4385,7 @@ async fn export_planet(
         cancel,
     )
     .await?;
-    let rivers = crate::scene::rivers(params, derived, config.river_valleys);
+    let rivers = crate::scene::rivers(params, derived, config.river_valleys, config.glaciers);
     let river_map = crate::rivers::carve_valleys(&mut terrain, ocean_level, &rivers).await;
     timings.terrain_tiles_wall_ms = generation_started.elapsed().as_secs_f64() * 1000.0;
     timings.generation_inclusive_ms = generation_started.elapsed().as_secs_f64() * 1000.0;
@@ -5124,6 +5120,7 @@ mod tests {
             planet_name: "progress".into(),
             erosion_iterations,
             river_valleys: 0.0,
+            glaciers: 0.0,
             layers: ExportLayers::default(),
             weather: WeatherSnapshot::default(),
             night_lights: 0.0,
@@ -5239,6 +5236,7 @@ mod tests {
             planet_name: "snapshot".into(),
             erosion_iterations: 0,
             river_valleys: 0.0,
+            glaciers: 0.0,
             layers: ExportLayers::default(),
             weather: source,
             night_lights: 0.0,
@@ -8337,6 +8335,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             planet_name: "test_planet".into(),
             erosion_iterations: 2,
             river_valleys: 0.0,
+            glaciers: 0.0,
             // clouds.exr is opt-in; turn it on to check its channels.
             layers: ExportLayers {
                 cloud_reconstruction: true,
@@ -8440,6 +8439,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             planet_name: "cancel_test".into(),
             erosion_iterations: 2,
             river_valleys: 0.0,
+            glaciers: 0.0,
             layers: ExportLayers::default(),
             weather: WeatherSnapshot::default(),
             night_lights: 0.5,
@@ -8490,6 +8490,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             planet_name: "benchmark".into(),
             erosion_iterations: 10,
             river_valleys: 0.0,
+            glaciers: 0.0,
             layers: ExportLayers::default(),
             weather: WeatherSnapshot::default(),
             night_lights: 0.5,

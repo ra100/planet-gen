@@ -278,7 +278,7 @@ fn upload_air_table(gpu: &GpuContext, table: &Table) -> wgpu::TextureView {
         .create_view(&Default::default())
 }
 
-/// Cube map with two bytes per texel, face after face.
+/// Cube map with four bytes per texel, face after face.
 fn river_cubemap(gpu: &GpuContext, resolution: u32, texels: &[u8]) -> wgpu::TextureView {
     gpu.device
         .create_texture_with_data(
@@ -293,7 +293,7 @@ fn river_cubemap(gpu: &GpuContext, resolution: u32, texels: &[u8]) -> wgpu::Text
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rg8Unorm,
+                format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             },
@@ -522,7 +522,7 @@ impl PreviewRenderer {
             plate_buffer,
             synthesis_buffer,
             air_tables: Default::default(),
-            river_view: river_cubemap(gpu, 1, &[0; 12]),
+            river_view: river_cubemap(gpu, 1, &[0; 24]),
             target,
             target_view,
             size: DEFAULT_PREVIEW_SIZE,
@@ -648,7 +648,7 @@ impl PreviewRenderer {
         self.plate_buffer = Self::create_plate_buffer(gpu, plates, seed, warp_strength);
     }
 
-    /// Rivers that colour the land; `None` for a planet without any.
+    /// Rivers, lakes and glaciers that colour the land; `None` for a planet without any.
     pub fn upload_rivers(&mut self, gpu: &GpuContext, rivers: Option<&RiverMap>) {
         self.river_view = match rivers {
             Some(map) => {
@@ -656,7 +656,7 @@ impl PreviewRenderer {
                 let resolution = RiverMap::RESOLUTION as u32;
                 river_cubemap(gpu, resolution, bytemuck::cast_slice(&texels))
             }
-            None => river_cubemap(gpu, 1, &[0; 12]),
+            None => river_cubemap(gpu, 1, &[0; 24]),
         };
     }
 

@@ -260,7 +260,12 @@ fn file_planet(gpu: &GpuContext, path: &str) -> Planet {
         res,
         &scene::terrain_params(&file, &derived),
     );
-    let rivers = scene::rivers(&scene::planet_params(&file), &derived, file.river_valleys);
+    let rivers = scene::rivers(
+        &scene::planet_params(&file),
+        &derived,
+        file.river_valleys,
+        file.glaciers,
+    );
     pollster::block_on(planet_gen::rivers::carve_valleys(
         &mut terrain,
         terrain_ocean_level,

@@ -10,15 +10,22 @@
 //! The network has a fixed resolution. Preview and export carve the same
 //! valleys and only sample them more or less finely.
 
+mod glaciers;
+
+use glaciers::Glaciers;
+
 use crate::cube_sphere::cube_to_sphere;
+use crate::export::direction_to_face_uv;
 use crate::task::Pacer;
 use crate::terrain_compute::TectonicTerrain;
 
-/// What decides where rivers flow and how deep they cut.
+/// What decides where rivers and glaciers flow and how deep they cut.
 #[derive(Debug, Clone, Copy)]
 pub struct Rivers {
     /// Valley depth: 0 leaves the terrain alone, 1 is Earth-like.
     pub strength: f32,
+    /// Depth of the troughs that glaciers cut: 0 for none, 1 is Earth-like.
+    pub glaciers: f32,
     pub seed: u32,
     pub base_temp_c: f32,
     pub axial_tilt_rad: f32,
@@ -28,7 +35,7 @@ pub struct Rivers {
 impl Rivers {
     /// False on worlds where no valley can form.
     pub fn flow(&self) -> bool {
-        self.strength > 0.0 && self.ocean_fraction > 0.0
+        (self.strength > 0.0 || self.glaciers > 0.0) && self.ocean_fraction > 0.0
     }
 }
 
@@ -53,6 +60,9 @@ const FLOOD_LEVELS: usize = 1 << 14;
 /// those of the largest ones, near the Congo.
 const VISIBLE_FLOW: f32 = 100.0;
 const GREAT_FLOW: f32 = 8000.0;
+/// The same for glaciers, in cells that gather a metre of ice a year.
+const VISIBLE_ICE: f32 = 1.5;
+const GREAT_ICE: f32 = 40.0;
 
 const NONE: u32 = u32::MAX;
 
@@ -60,6 +70,11 @@ const NONE: u32 = u32::MAX;
 /// they are one cell here, which is what carries rivers across the edges.
 struct Grid {
     size: usize,
+    /// Bends the rows of cells, so that rivers do not run straight along them.
+    bend: Option<Bend>,
+    /// Shift from every cell's place on the straight grid to its look-up
+    /// point: `Bend::at`, kept for interpolation.
+    bends: Vec<[f32; 3]>,
     /// Cell of every texel, face by face.
     cell_of: Vec<u32>,
     directions: Vec<[f32; 3]>,
@@ -106,10 +121,56 @@ impl Grid {
         }
         Self {
             size,
+            bend: None,
+            bends: Vec::new(),
             cell_of,
             directions,
             neighbors,
         }
+    }
+
+    /// The same cells along bent rows.
+    fn bent(size: usize, seed: u32) -> Self {
+        let mut grid = Self::new(size);
+        let bend = Bend {
+            seed,
+            cell_width: std::f32::consts::FRAC_PI_2 / (size - 1) as f32,
+        };
+        grid.bends = grid
+            .directions
+            .iter()
+            .map(|&place| bend.at(place))
+            .collect();
+        for direction in &mut grid.directions {
+            *direction = bend.undo(*direction);
+        }
+        grid.bend = Some(bend);
+        grid
+    }
+
+    /// Where a point of a cube face lies among the cells: face and place in
+    /// cells along its axes. `u` and `v` run from 0 to 1.
+    fn locate(&self, face: usize, u: f32, v: f32) -> (usize, f32, f32) {
+        let last = (self.size - 1) as f32;
+        if self.bends.is_empty() {
+            return (face, u * last, v * last);
+        }
+        let mut place = cube_to_sphere(face as u32, u, v);
+        for (cell, weight) in self.corners(face, u * last, v * last) {
+            for (place, bend) in place.iter_mut().zip(self.bends[cell]) {
+                *place += bend * weight;
+            }
+        }
+        let (face, u, v) = direction_to_face_uv(place[0], place[1], place[2]);
+        (face, u * last, v * last)
+    }
+
+    /// The point on the unit sphere that [`Grid::locate`] finds at a place on
+    /// a face.
+    fn direction_at(&self, face: usize, x: f32, y: f32) -> [f32; 3] {
+        let last = (self.size - 1) as f32;
+        let place = cube_to_sphere(face as u32, x / last, y / last);
+        self.bend.as_ref().map_or(place, |bend| bend.undo(place))
     }
 
     fn around(&self, cell: usize) -> impl Iterator<Item = usize> + use<> {
@@ -144,6 +205,49 @@ impl Grid {
     }
 }
 
+/// A smooth random shift of the grid by a few cells. Water runs to one of
+/// eight neighbours, which draws straight lines and square corners on level
+/// ground; on a bent grid the same paths wind.
+struct Bend {
+    seed: u32,
+    /// Radians.
+    cell_width: f32,
+}
+
+impl Bend {
+    /// Size of the bends and how far they shift a cell, both in cells. Steeper
+    /// ones would fold the grid over itself.
+    const WAVES: [(f32, f32); 2] = [(24.0, 3.6), (8.0, 0.8)];
+
+    fn at(&self, place: [f32; 3]) -> [f32; 3] {
+        let mut shift = [0.0; 3];
+        for (wave, (length, reach)) in Self::WAVES.into_iter().enumerate() {
+            let scaled = place.map(|x| x / (length * self.cell_width));
+            for (axis, shift) in shift.iter_mut().enumerate() {
+                let seed = self.seed.wrapping_add(10 + (3 * wave + axis) as u32);
+                *shift += smooth_noise(seed, scaled) * reach * self.cell_width;
+            }
+        }
+        shift
+    }
+
+    /// The point that the bend shifts to `place`.
+    fn undo(&self, place: [f32; 3]) -> [f32; 3] {
+        const ROUNDS: usize = 10;
+        let mut point = place;
+        for _ in 0..ROUNDS {
+            let shift = self.at(point);
+            point = normalized(std::array::from_fn(|i| place[i] - shift[i]));
+        }
+        point
+    }
+}
+
+fn normalized(vector: [f32; 3]) -> [f32; 3] {
+    let length = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+    vector.map(|x| x / length)
+}
+
 /// Texel position on the surface of an integer cube, equal on every face that
 /// shares it. Same orientation as `cube_to_sphere`.
 fn cube_point(face: usize, x: usize, y: usize, size: usize) -> [i32; 3] {
@@ -165,11 +269,17 @@ struct Drainage {
     order: Vec<u32>,
     /// Next cell on the way to the sea; the sea drains to itself.
     receiver: Vec<u32>,
+    /// Height of the ground, or of the lake above it.
+    surface: Vec<f32>,
 }
 
 /// Floods the land from the sea upward. A cell drains to its steepest
 /// neighbour that the flood reached earlier, or across a lake to its outlet.
 fn route(grid: &Grid, heights: &[f32], sea_level: f32) -> Drainage {
+    // Always the steepest of eight ways would draw long straight lines on an
+    // even slope, and a flood that spreads evenly does so on level ground.
+    const WHIM: f32 = 0.35;
+    const LONGEST_DELAY: u32 = 4;
     let highest = heights.iter().copied().fold(sea_level, f32::max);
     let per_unit = (FLOOD_LEVELS - 1) as f32 / (highest - sea_level).max(1.0e-6);
     let level_of = |height: f32| ((height - sea_level).max(0.0) * per_unit) as usize;
@@ -197,7 +307,11 @@ fn route(grid: &Grid, heights: &[f32], sea_level: f32) -> Drainage {
                 let steepest = grid
                     .around(at)
                     .filter(|&n| rank[n] != NONE && surface[n] < surface[at])
-                    .map(|n| (n, (surface[at] - surface[n]) * grid.closeness(at, n)))
+                    .map(|n| {
+                        let whim = 1.0 + WHIM * unit_noise(n as u32, cell);
+                        let slope = (surface[at] - surface[n]) * grid.closeness(at, n);
+                        (n, slope * whim)
+                    })
                     .max_by(|a, b| a.1.total_cmp(&b.1));
                 if let Some((lower, _)) = steepest {
                     receiver[at] = lower as u32;
@@ -207,13 +321,25 @@ fn route(grid: &Grid, heights: &[f32], sea_level: f32) -> Drainage {
                 if receiver[neighbor] == NONE {
                     receiver[neighbor] = cell;
                     surface[neighbor] = heights[neighbor].max(surface[at]);
-                    levels[level_of(surface[neighbor]).max(level)].push(neighbor as u32);
+                    let is_lake = heights[neighbor] <= surface[at];
+                    let delay = if is_lake && heights[at] > sea_level {
+                        ((unit_noise(0, neighbor as u32) + 1.0) * 0.5 * LONGEST_DELAY as f32)
+                            as usize
+                    } else {
+                        0
+                    };
+                    let level = level_of(surface[neighbor]).max(level) + delay;
+                    levels[level.min(FLOOD_LEVELS - 1)].push(neighbor as u32);
                 }
             }
         }
         levels[level] = Vec::new();
     }
-    Drainage { order, receiver }
+    Drainage {
+        order,
+        receiver,
+        surface,
+    }
 }
 
 /// Water leaving every cell, in cells of full runoff.
@@ -228,11 +354,18 @@ fn accumulate(drainage: &Drainage, runoff: &[f32]) -> Vec<f32> {
     flow
 }
 
-/// Annual runoff in units of 400 mm, a little over Earth's mean. Rain follows
-/// the erosion shader's belts without their regional noise; what warmth
-/// evaporates (Turc-Pike) never reaches a river, so deserts have few of their
-/// own. Frozen ground sheds none.
-fn annual_runoff(direction: [f32; 3], height: f32, sea_level: f32, rivers: &Rivers) -> f32 {
+/// Mean climate of a place on land.
+struct Climate {
+    /// Radians from the equator.
+    latitude: f32,
+    /// Annual mean in °C.
+    temperature: f32,
+    /// Millimetres a year.
+    rain: f32,
+}
+
+/// Rain follows the erosion shader's belts without their regional noise.
+fn climate(direction: [f32; 3], height: f32, sea_level: f32, rivers: &Rivers) -> Climate {
     let pole =
         direction[1] * rivers.axial_tilt_rad.cos() + direction[2] * rivers.axial_tilt_rad.sin();
     let latitude = pole.clamp(-1.0, 1.0).asin().abs();
@@ -243,11 +376,28 @@ fn annual_runoff(direction: [f32; 3], height: f32, sea_level: f32, rivers: &Rive
             - 60.0 * smoothstep(65.0, 85.0, degrees))
         .max(10.0);
     let supply = (0.25 + 0.75 * rivers.ocean_fraction) * (0.5 + rivers.ocean_fraction);
-    let across = latitude / std::f32::consts::FRAC_PI_2;
-    let temperature = rivers.base_temp_c + 15.0
-        - 50.0 * (0.4 * across + 0.6 * across * across)
-        - 32.5 * (height - sea_level).max(0.0);
-    let rain = 7.0 * belts * supply;
+    let temperature =
+        rivers.base_temp_c + 15.0 - thermal_drop(latitude) - 32.5 * (height - sea_level).max(0.0);
+    Climate {
+        latitude,
+        temperature,
+        rain: 7.0 * belts * supply,
+    }
+}
+
+/// How much colder it is than below the sun, at an angle from it.
+fn thermal_drop(angle: f32) -> f32 {
+    let across = (angle / std::f32::consts::FRAC_PI_2).min(1.0);
+    50.0 * (0.4 * across + 0.6 * across * across)
+}
+
+/// Annual runoff in units of 400 mm, a little over Earth's mean. What warmth
+/// evaporates (Turc-Pike) never reaches a river, so deserts have few of their
+/// own. Frozen ground sheds none.
+fn annual_runoff(direction: [f32; 3], height: f32, sea_level: f32, rivers: &Rivers) -> f32 {
+    let Climate {
+        temperature, rain, ..
+    } = climate(direction, height, sea_level, rivers);
     let evaporation = (50.0 * (temperature + 5.0)).max(50.0);
     let evaporated = rain / (1.0 + (rain / evaporation).powi(2)).sqrt();
     (rain - evaporated) / 400.0 * smoothstep(-12.0, 4.0, temperature)
@@ -272,7 +422,13 @@ async fn carve(
     let runoff: Vec<f32> = heights
         .iter()
         .zip(&grid.directions)
-        .map(|(&height, &direction)| annual_runoff(direction, height, sea_level, rivers))
+        .map(|(&height, &direction)| {
+            if rivers.strength > 0.0 {
+                annual_runoff(direction, height, sea_level, rivers)
+            } else {
+                0.0
+            }
+        })
         .collect();
     let mut carved: Vec<f32> = heights
         .iter()
@@ -405,27 +561,52 @@ async fn carve_on_grid(
     if !rivers.flow() {
         return None;
     }
-    let grid = Grid::new(size);
-    let mut heights = vec![0.0; grid.directions.len()];
-    for (texel, &cell) in grid.cell_of.iter().enumerate() {
-        heights[cell as usize] = mean_height(terrain, texel, size);
-    }
+    let grid = Grid::bent(size, rivers.seed);
+    let heights: Vec<f32> = grid
+        .directions
+        .iter()
+        .map(|&direction| mean_height(terrain, direction, size))
+        .collect();
     let mut pacer = Pacer::default();
     pacer.pause_if_due().await;
     let carved = carve(&grid, &heights, sea_level, rivers, &mut pacer).await;
     pacer.pause_if_due().await;
-    let course = Course::new(&grid, rivers.seed);
-    apply(&grid, &course, &carved.change, terrain, sea_level);
+    let course = Course::new(&grid, rivers.seed).follow(&grid, &carved);
+    let valleys: Vec<f32> = heights
+        .iter()
+        .zip(&carved.change)
+        .map(|(height, change)| height + change)
+        .collect();
+    let glaciers = Glaciers::new(&grid, &valleys, sea_level, rivers);
     pacer.pause_if_due().await;
-    let banks: Vec<bool> = heights.iter().map(|&height| height > sea_level).collect();
-    Some(RiverMap::draw(&grid, &course, &carved, &banks))
+    apply(
+        &grid,
+        &course,
+        &carved.change,
+        glaciers.as_ref(),
+        terrain,
+        sea_level,
+    );
+    pacer.pause_if_due().await;
+    let land: Vec<bool> = match &glaciers {
+        Some(glaciers) => glaciers.sea.iter().map(|sea| !sea).collect(),
+        None => heights.iter().map(|&height| height > sea_level).collect(),
+    };
+    Some(RiverMap::draw(
+        &grid,
+        &course,
+        &carved,
+        glaciers.as_ref(),
+        &land,
+    ))
 }
 
-/// Terrain height averaged over the area of a grid texel.
-fn mean_height(terrain: &TectonicTerrain, texel: usize, size: usize) -> f32 {
+/// Terrain height averaged over the area of a cell of a grid with `size`
+/// cells along a face.
+fn mean_height(terrain: &TectonicTerrain, direction: [f32; 3], size: usize) -> f32 {
     let resolution = terrain.resolution as usize;
-    let (face, x, y) = (texel / (size * size), texel % size, texel / size % size);
-    let place = |index: usize| index as f32 / (size - 1) as f32 * (resolution - 1) as f32;
+    let (face, u, v) = direction_to_face_uv(direction[0], direction[1], direction[2]);
+    let place = |along: f32| along * (resolution - 1) as f32;
     let reach = (resolution / size / 2) as i32;
     let read = |x: f32, y: f32| {
         let limit = (resolution - 1) as f32;
@@ -444,7 +625,7 @@ fn mean_height(terrain: &TectonicTerrain, texel: usize, size: usize) -> f32 {
     let mut sum = 0.0;
     for dy in -reach..=reach {
         for dx in -reach..=reach {
-            sum += read(place(x) + dx as f32, place(y) + dy as f32);
+            sum += read(place(u) + dx as f32, place(v) + dy as f32);
         }
     }
     sum / ((2 * reach + 1) * (2 * reach + 1)) as f32
@@ -468,6 +649,68 @@ impl Course {
             offsets,
             last: (grid.size - 1) as f32,
         }
+    }
+
+    /// Moves the cells along rivers onto a smooth line, which rounds the
+    /// corners between one neighbour and the next, and drags the banks along.
+    fn follow(mut self, grid: &Grid, carved: &Carved) -> Self {
+        /// Smaller streams keep their random course.
+        const SMOOTH_FLOW: f32 = VISIBLE_FLOW / 8.0;
+        const ROUNDS: usize = 4;
+        const FARTHEST: f32 = 0.8;
+        let size = grid.size;
+        // Main tributary of every cell.
+        let mut upstream = vec![NONE; self.offsets.len()];
+        for (cell, &receiver) in carved.receiver.iter().enumerate() {
+            let main = &mut upstream[receiver as usize];
+            let flow = |cell: u32| carved.flow[cell as usize];
+            if receiver as usize != cell && (*main == NONE || flow(*main) < flow(cell as u32)) {
+                *main = cell as u32;
+            }
+        }
+        // Cells inside a face. Those on the edges stay in place.
+        let inner: Vec<usize> = (0..grid.cell_of.len())
+            .filter(|texel| {
+                let (x, y) = (texel % size, texel / size % size);
+                x.min(y) > 0 && x.max(y) < size - 1
+            })
+            .collect();
+        for _ in 0..ROUNDS {
+            let before = self.offsets.clone();
+            for &texel in &inner {
+                let cell = grid.cell_of[texel] as usize;
+                // Offsets of the eight cells around, with the steps to them.
+                let around = [-1_i32, 0, 1].into_iter().flat_map(|down| {
+                    [-1_i32, 0, 1].into_iter().filter_map(move |across| {
+                        let there = texel as i32 + down * size as i32 + across;
+                        (down != 0 || across != 0).then_some((there as usize, [across, down]))
+                    })
+                });
+                let (mut sum, mut count) = ([0.0; 2], 0.0);
+                let on_river = carved.flow[cell] >= SMOOTH_FLOW;
+                for (there, step) in around {
+                    let there = grid.cell_of[there];
+                    if on_river && there != upstream[cell] && there != carved.receiver[cell] {
+                        continue;
+                    }
+                    for axis in 0..2 {
+                        // An offset points from the cell's new place back to
+                        // the grid's.
+                        let step = if on_river { step[axis] as f32 } else { 0.0 };
+                        sum[axis] += before[there as usize][axis] - step;
+                    }
+                    count += 1.0;
+                }
+                // The ends of a river have nothing to line up with.
+                if on_river && count < 2.0 {
+                    continue;
+                }
+                self.offsets[cell] = std::array::from_fn(|axis| {
+                    (0.5 * (before[cell][axis] + sum[axis] / count)).clamp(-FARTHEST, FARTHEST)
+                });
+            }
+        }
+        self
     }
 
     /// Share of the shift at a place on a face. It fades out toward the
@@ -500,41 +743,59 @@ impl Course {
             let inside = self.inside(x, y);
             if inside > 0.0 {
                 let [across, down] = self.offsets[cell as usize];
-                centres[cell as usize] = cube_to_sphere(
-                    face as u32,
-                    (x - across * inside) / self.last,
-                    (y - down * inside) / self.last,
-                );
+                centres[cell as usize] =
+                    grid.direction_at(face, x - across * inside, y - down * inside);
             }
         }
         centres
     }
 }
 
-/// Adds the change of the grid's cells to the terrain.
+/// Adds the change of the grid's cells to the terrain, then the troughs, fjords
+/// and lakes of the glaciers.
 fn apply(
     grid: &Grid,
     course: &Course,
     change: &[f32],
+    glaciers: Option<&Glaciers>,
     terrain: &mut TectonicTerrain,
     sea_level: f32,
 ) {
     let resolution = terrain.resolution as usize;
-    let place = |index: usize| index as f32 / (resolution - 1) as f32 * course.last;
+    let place = |index: usize| index as f32 / (resolution - 1) as f32;
     for (face, heights) in terrain.faces.iter_mut().enumerate() {
         for (index, height) in heights.iter_mut().enumerate() {
             if *height <= sea_level {
                 continue;
             }
-            let (x, y) = (place(index % resolution), place(index / resolution));
+            let (face, x, y) =
+                grid.locate(face, place(index % resolution), place(index / resolution));
             let (x, y) = course.unshifted(grid, face, x, y);
-            let cut: f32 = grid
-                .corners(face, x, y)
+            let corners = grid.corners(face, x, y);
+            let cut: f32 = corners
                 .into_iter()
                 .map(|(cell, weight)| change[cell] * weight)
                 .sum();
             // Land stays land: rivers end at the sea.
-            *height = (*height + cut).max(sea_level + 1.0e-4 * (*height - sea_level).min(1.0));
+            let lowest = sea_level + 1.0e-4 * (*height - sea_level).min(1.0);
+            *height = (*height + cut).max(lowest);
+            let Some(glaciers) = glaciers else {
+                continue;
+            };
+            let share = |holds: &dyn Fn(usize) -> f32| -> f32 {
+                corners
+                    .into_iter()
+                    .map(|(cell, weight)| holds(cell) * weight)
+                    .sum()
+            };
+            *height -= share(&|cell| glaciers.cut[cell]);
+            // Only a fjord lets the sea in.
+            if share(&|cell| f32::from(glaciers.sea[cell])) < 0.35 {
+                *height = height.max(lowest);
+            }
+            if let Some((surface, cover)) = glaciers.lake(corners) {
+                *height += (surface - *height) * cover;
+            }
         }
     }
 }
@@ -543,32 +804,73 @@ fn apply(
 /// Earth. Texel centres follow the GPU's cube maps.
 #[derive(Debug, Clone)]
 pub struct RiverMap {
-    /// Per texel: green banks and open water, from 0 to 255.
-    pub faces: [Vec<[u8; 2]>; 6],
+    /// Per texel: green banks, open water and glacier ice, from 0 to 255. The
+    /// fourth byte is unused.
+    pub faces: [Vec<[u8; 4]>; 6],
 }
 
 impl RiverMap {
     pub const RESOLUTION: usize = 1024;
 
-    /// Draws every river as a smooth line that widens with its flow.
-    fn draw(grid: &Grid, course: &Course, carved: &Carved, land: &[bool]) -> Self {
+    /// Draws every river and glacier as a smooth line that widens with its
+    /// flow, and the lakes that glaciers left.
+    fn draw(
+        grid: &Grid,
+        course: &Course,
+        carved: &Carved,
+        glaciers: Option<&Glaciers>,
+        land: &[bool],
+    ) -> Self {
         let size = Self::RESOLUTION;
-        let reaches = Reaches::new(grid, course, carved, land);
-        let step = (grid.size - 1) as f32 / size as f32;
+        let centres = course.centres(grid);
+        let rivers = Reaches::new(
+            grid,
+            &centres,
+            &carved.receiver,
+            &carved.flow,
+            land,
+            VISIBLE_FLOW..GREAT_FLOW,
+        );
+        let ice = glaciers.map(|glaciers| {
+            let (receiver, flow) = (&glaciers.receiver, &glaciers.flow);
+            let reaches =
+                Reaches::new(grid, &centres, receiver, flow, land, VISIBLE_ICE..GREAT_ICE);
+            let near_lake: Vec<bool> = (0..land.len())
+                .map(|cell| {
+                    std::iter::once(cell)
+                        .chain(grid.around(cell))
+                        .any(|cell| glaciers.lakes[cell].is_finite())
+                })
+                .collect();
+            (glaciers, reaches, near_lake)
+        });
         let faces = std::array::from_fn(|face| {
-            let mut texels = vec![[0; 2]; size * size];
+            let mut texels = vec![[0; 4]; size * size];
             for (index, texel) in texels.iter_mut().enumerate() {
                 let (x, y) = (index % size, index / size);
-                let nearest = |index: usize| ((index as f32 + 0.5) * step).round() as usize;
-                let cell = grid.cell_of[(face * grid.size + nearest(y)) * grid.size + nearest(x)];
-                if !reaches.near[cell as usize] {
-                    continue;
-                }
                 let place = |index: usize| (index as f32 + 0.5) / size as f32;
-                let point = cube_to_sphere(face as u32, place(x), place(y));
-                *texel = reaches
-                    .cover(grid, cell as usize, point)
-                    .map(|cover| (cover * 255.0).round() as u8);
+                let (u, v) = (place(x), place(y));
+                let point = || cube_to_sphere(face as u32, u, v);
+                let (face, x, y) = grid.locate(face, u, v);
+                let nearest = (y.round() as usize) * grid.size + x.round() as usize;
+                let cell = grid.cell_of[face * grid.size * grid.size + nearest] as usize;
+                let mut cover = [0.0_f32; 4];
+                if rivers.near[cell] {
+                    [cover[0], cover[1]] = rivers.cover(grid, cell, point());
+                }
+                if let Some((glaciers, ice, near_lake)) = &ice {
+                    if near_lake[cell] {
+                        let (x, y) = course.unshifted(grid, face, x, y);
+                        if let Some((_, lake)) = glaciers.lake(grid.corners(face, x, y)) {
+                            cover[1] = cover[1].max(lake);
+                        }
+                    }
+                    if ice.near[cell] {
+                        cover[2] = ice.ice_cover(grid, cell, point());
+                        cover[1] *= 1.0 - cover[2];
+                    }
+                }
+                *texel = cover.map(|cover| (cover * 255.0).round() as u8);
             }
             texels
         });
@@ -576,28 +878,35 @@ impl RiverMap {
     }
 }
 
-/// A short straight piece of river between two points on the unit sphere.
+/// A short straight piece of a river or glacier between two points on the unit sphere.
 struct Reach {
     from: [f32; 3],
     to: [f32; 3],
-    /// 0 for the smallest river shown, 1 for the largest.
+    /// 0 for the smallest one shown, 1 for the largest.
     size: f32,
 }
 
-/// The visible rivers, sorted by the cell they flow through.
+/// The visible rivers or glaciers, sorted by the cell they flow through.
 struct Reaches {
     pieces: Vec<Reach>,
     /// Pieces of cell `c` are `starts[c]..starts[c + 1]`.
     starts: Vec<u32>,
-    /// Cells that have a river or touch one that does.
+    /// Cells that have one or touch one that does.
     near: Vec<bool>,
 }
 
 impl Reaches {
-    fn new(grid: &Grid, course: &Course, carved: &Carved, land: &[bool]) -> Self {
+    /// Shows what flows over land at the start of the `visible` range or more.
+    fn new(
+        grid: &Grid,
+        centres: &[[f32; 3]],
+        receiver: &[u32],
+        flow: &[f32],
+        land: &[bool],
+        visible: std::ops::Range<f32>,
+    ) -> Self {
         const PIECES: usize = 4;
-        let centres = course.centres(grid);
-        let shown = |cell: usize| land[cell] && carved.flow[cell] >= VISIBLE_FLOW;
+        let shown = |cell: usize| land[cell] && flow[cell] >= visible.start;
         let middle = |a: usize, b: usize| mix(centres[a], centres[b], 0.5);
 
         let mut pieces = Vec::new();
@@ -609,14 +918,13 @@ impl Reaches {
                 for neighbor in grid.around(cell) {
                     near[neighbor] = true;
                 }
-                let size =
-                    (carved.flow[cell] / VISIBLE_FLOW).ln() / (GREAT_FLOW / VISIBLE_FLOW).ln();
+                let size = (flow[cell] / visible.start).ln() / (visible.end / visible.start).ln();
                 let size = size.min(1.0);
-                let receiver = carved.receiver[cell] as usize;
-                let mouth = if land[receiver] {
-                    middle(cell, receiver)
+                let next = receiver[cell] as usize;
+                let mouth = if land[next] {
+                    middle(cell, next)
                 } else {
-                    centres[receiver]
+                    centres[next]
                 };
                 let mut bend = |from: [f32; 3]| {
                     // Through the cell's centre, smoothly from reach to reach.
@@ -634,7 +942,7 @@ impl Reaches {
                 };
                 let mut is_source = true;
                 for donor in grid.around(cell) {
-                    if shown(donor) && carved.receiver[donor] as usize == cell {
+                    if shown(donor) && receiver[donor] as usize == cell {
                         is_source = false;
                         bend(middle(donor, cell));
                     }
@@ -671,6 +979,21 @@ impl Reaches {
         }
         cover
     }
+
+    /// Ice that the glaciers around `cell` put on `point`.
+    fn ice_cover(&self, grid: &Grid, cell: usize, point: [f32; 3]) -> f32 {
+        let cell_width = std::f32::consts::FRAC_PI_2 / (grid.size - 1) as f32;
+        let mut cover = 0.0_f32;
+        for cell in std::iter::once(cell).chain(grid.around(cell)) {
+            let pieces = self.starts[cell] as usize..self.starts[cell + 1] as usize;
+            for reach in &self.pieces[pieces] {
+                let distance = distance_to(point, reach.from, reach.to) / cell_width;
+                let half_width = 0.22 + 0.4 * reach.size;
+                cover = cover.max(1.0 - smoothstep(half_width - 0.2, half_width + 0.2, distance));
+            }
+        }
+        cover
+    }
 }
 
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
@@ -684,6 +1007,30 @@ fn distance_to(point: [f32; 3], from: [f32; 3], to: [f32; 3]) -> f32 {
     let t = (dot(away, along) / dot(along, along).max(1.0e-12)).clamp(0.0, 1.0);
     let off = minus(point, mix(from, to, t));
     dot(off, off).sqrt()
+}
+
+/// Noise from -1 to 1 that changes smoothly over a distance of one.
+fn smooth_noise(seed: u32, place: [f32; 3]) -> f32 {
+    let low = place.map(f32::floor);
+    let part: [f32; 3] = std::array::from_fn(|i| smoothstep(0.0, 1.0, place[i] - low[i]));
+    let mut sum = 0.0;
+    for corner in 0..8 {
+        let mut weight = 1.0;
+        let mut cell = 0_u32;
+        for axis in 0..3 {
+            let far = corner >> axis & 1;
+            weight *= if far == 1 {
+                part[axis]
+            } else {
+                1.0 - part[axis]
+            };
+            cell = cell
+                .wrapping_mul(0x01F1_F1F1)
+                .wrapping_add((low[axis] as i32 + far) as u32);
+        }
+        sum += weight * unit_noise(seed, cell);
+    }
+    sum
 }
 
 /// Repeatable noise from -1 to 1.
@@ -703,8 +1050,9 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 mod tests {
     use super::*;
 
-    const EARTH: Rivers = Rivers {
+    pub(super) const EARTH: Rivers = Rivers {
         strength: 1.0,
+        glaciers: 0.0,
         seed: 42,
         base_temp_c: 15.0,
         axial_tilt_rad: 0.41,
@@ -713,13 +1061,13 @@ mod tests {
 
     /// A lumpy continent around +X that spreads over five cube faces, with
     /// the sea at height 0.
-    fn continent(direction: [f32; 3]) -> f32 {
+    pub(super) fn continent(direction: [f32; 3]) -> f32 {
         let [x, y, z] = direction;
         let lumps = (9.0 * y + 2.0 * z).sin() * (11.0 * z).cos() + (23.0 * (y - z)).sin() * 0.3;
         0.6 * x + 0.12 * lumps
     }
 
-    fn terrain(resolution: u32) -> TectonicTerrain {
+    pub(super) fn terrain(resolution: u32) -> TectonicTerrain {
         let place = |index: u32| index as f32 / (resolution - 1) as f32;
         let faces = std::array::from_fn(|face| {
             (0..resolution * resolution)
@@ -749,6 +1097,28 @@ mod tests {
             }
             assert!(neighbors[5] != NONE, "cell {cell} has {neighbors:?}");
         }
+    }
+
+    #[test]
+    fn a_bent_grid_finds_its_own_cells() {
+        let (size, straight) = (65, Grid::new(65));
+        let grid = Grid::bent(size, 7);
+        let mut bend = 0.0_f32;
+        for (cell, &direction) in grid.directions.iter().enumerate() {
+            let (face, u, v) = direction_to_face_uv(direction[0], direction[1], direction[2]);
+            let (face, x, y) = grid.locate(face, u, v);
+            let found = straight.direction_at(face, x, y);
+            let width = std::f32::consts::FRAC_PI_2 / (size - 1) as f32;
+            let miss = distance_to(found, straight.directions[cell], straight.directions[cell]);
+            assert!(miss < 0.35 * width, "cell {cell} is {} off", miss / width);
+            let shift = distance_to(
+                direction,
+                straight.directions[cell],
+                straight.directions[cell],
+            );
+            bend = bend.max(shift / width);
+        }
+        assert!(bend > 2.0, "the largest shift is {bend} cells");
     }
 
     #[test]
@@ -892,7 +1262,7 @@ mod tests {
     #[test]
     fn the_river_map_follows_rivers_across_faces_and_ends_at_the_sea() {
         let size = 65;
-        let grid = Grid::new(size);
+        let grid = Grid::bent(size, 1);
         let heights = heights(&grid);
         let land: Vec<bool> = heights.iter().map(|&height| height > 0.0).collect();
         let course = Course::new(&grid, 1);
@@ -903,7 +1273,7 @@ mod tests {
             receiver: drainage.receiver,
             flow,
         };
-        let map = RiverMap::draw(&grid, &course, &carved, &land);
+        let map = RiverMap::draw(&grid, &course, &carved, None, &land);
         let centres = course.centres(&grid);
         let texel = |direction: [f32; 3]| {
             let (face, u, v) =
@@ -915,11 +1285,15 @@ mod tests {
         for (cell, &centre) in centres.iter().enumerate() {
             let receiver = carved.receiver[cell] as usize;
             if land[cell] && land[receiver] && carved.flow[cell] >= VISIBLE_FLOW {
-                let [banks, water] = texel(mix(centre, centres[receiver], 0.5));
+                let [banks, water, ..] = texel(mix(centre, centres[receiver], 0.5));
                 rivers += 1;
                 assert!(banks > 100 && water > 10, "cell {cell}: {banks}, {water}");
             } else if !land[cell] && grid.around(cell).all(|n| !land[n]) {
-                assert_eq!(texel(centre), [0, 0], "river in the open sea");
+                let [banks, water, ice, _] = texel(centre);
+                assert!(
+                    banks < 40 && water == 0 && ice == 0,
+                    "river in the open sea"
+                );
             }
         }
         assert!(rivers > 50, "only {rivers} river cells");

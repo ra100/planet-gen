@@ -63,6 +63,7 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 - **Plates view** — plate tint, boundary types, and per-plate velocity arrows, mirroring the terrain shader's plate assignment
 - **Continent controls** — number of continents (1-10), size variety (equal sizes to supercontinent plus islands), and continental scale
 - **Rivers** — a drainage network across the whole planet cuts branching valleys (stream power law with isostatic rebound); large rivers show with green banks in the preview and the exported albedo
+- **Glaciers** — ice of past ice ages gathers above the snow line, flows down the valleys and cuts troughs, lakes and fjords; valley glaciers that are left today show between mountains
 - **Progressive erosion** — GPU hydraulic erosion with moisture-weighted intensity
 
 **Climate and surface**
@@ -127,7 +128,15 @@ On worlds with liquid water and rain, every river finds its way to the sea and c
 
 <p align="center">
   <img src="docs/images/rivers.png" width="640" alt="Part of the exported EARTH albedo: branching rivers with green banks cross dry land on their way to the sea">
-  <img src="docs/images/rivers-panel.png" width="250" alt="Terrain tab with the River valleys slider">
+  <img src="docs/images/rivers-panel.png" width="250" alt="Terrain tab with the River valleys and Glaciers sliders">
+</p>
+
+### Glaciers and fjords
+
+Where an ice age is cold enough, ice follows the valleys to the sea. It leaves lakes behind, and fjords on cold coasts. The Terrain tab's Glaciers slider sets how deep it cuts. The same part of the exported EARTH albedo with Glaciers at 0 and at 1:
+
+<p align="center">
+  <img src="docs/images/glaciers.png" width="900" alt="Left: a smooth cold coast. Right: the same coast with fjords, branching inlets, and white valley glaciers between the mountains">
 </p>
 
 ### Plate history
@@ -155,7 +164,7 @@ The app opens with a tabbed control rail on the left, the 3D preview in the midd
 
 **Terrain:**
 - **Continents** — Continent scale, number of continents (1-10), size variety (0 = equal sizes, 1 = supercontinent + islands)
-- **Water & erosion** — Water loss (0 = ocean world, 1 = no surface water), river valleys (depth, 0 = none), erosion iterations, hydraulic erosion toggle
+- **Water & erosion** — Water loss (0 = ocean world, 1 = no surface water), river valleys and glaciers (depth, 0 = none), erosion iterations, hydraulic erosion toggle
 - **Tectonic detail** — plate count (0 = auto from mass), Geologic time (Myr of plate motion), mountain height, range width, shape warp, detail, optional surface age override
 
 **Climate:**
@@ -275,6 +284,7 @@ src/
   plates.rs             -- CPU plate generation (Fibonacci sphere, Voronoi, clustering)
   tectonic_history.rs   -- Plate motion history (Euler poles, collisions, rifting)
   rivers.rs             -- Planet-wide drainage, valley carving, and river map
+  rivers/glaciers.rs    -- Ice-age glaciers: troughs, fjords, lakes, and today's valley glaciers
   terrain_compute.rs    -- GPU terrain, wind field, and erosion pipelines
   terrain_ao.rs         -- Smooth hill-scale ambient occlusion
   weather.rs            -- Revisioned cloud mass and geometry cubemaps
