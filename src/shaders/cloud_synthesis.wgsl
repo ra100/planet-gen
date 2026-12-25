@@ -94,6 +94,7 @@ struct CloudSystem {
 struct CloudSynthesisData {
     control: vec4<f32>,
     climate: vec4<f32>,
+    air: vec4<f32>,
     systems: array<CloudSystem, 48>,
 }
 
@@ -115,9 +116,15 @@ fn cs_banding() -> f32 {
     return clamp(sqrt(max(cloud_synthesis.climate.w, 0.0)), 0.5, 2.0);
 }
 
+// Share of the dense-air regime (dense_air in cloud_synthesis.rs): 0 on Earth.
+fn cs_dense() -> f32 {
+    return clamp(cloud_synthesis.air.x, 0.0, 1.0);
+}
+
 // A domain stretch scaled by the rotation's banding (1 stays isotropic).
 fn cs_band_stretch(earth: f32) -> f32 {
-    return 1.0 + (earth - 1.0) * cs_banding();
+    // Superrotating dense air combs its decks into long streaks.
+    return 1.0 + (earth - 1.0) * cs_banding() * (1.0 + 0.9 * cs_dense());
 }
 
 // Logistic approximation of the standard normal CDF and its exact inverse.
@@ -432,16 +439,21 @@ fn cs_extratropical(local: vec2<f32>, system: CloudSystem) -> CsTemplate {
         * smooth_step(-0.6, -0.1, y);
     let dry = cold * (1.0 - smooth_step(0.3, 1.0, r)) * (0.35 + 0.65 * stage);
 
-    let frontal = max(shield, band);
+    // The trailing front is shallow and broken: rope clouds and separate
+    // convective cells, not a deck. `trail` is 0 at the low, 1 at its end.
+    let trail = smooth_step(0.5, 1.0 + 0.45 * front_length, y) * (1.0 - shield);
+    let frontal = max(shield, band * (1.0 - 0.25 * trail));
     // The system's weight already fades with its features, so the frontal
     // cover itself is not scaled down again (that thinned bands to their core).
     tpl.cover = 0.5;
     tpl.cover = mix(tpl.cover, 0.62, warm);
     tpl.cover = mix(tpl.cover, 0.5, cold);
     tpl.cover = mix(tpl.cover, 0.02, dry);
-    tpl.cover = mix(tpl.cover, 0.97, frontal);
+    tpl.cover = mix(tpl.cover, mix(0.95, 0.72, trail), frontal);
     tpl.feature = clamp(max(max(frontal, dry), max(0.8 * warm, 0.75 * cold)), 0.0, 1.0);
-    tpl.thick = 0.4 + 2.0 * shield + 1.6 * band + 0.1 * warm;
+    tpl.thick = 0.4 + 1.3 * shield + (1.3 - 0.4 * trail) * band + 0.1 * warm;
+    // The air rises along a wide slope: only the tail's rear edge is sharp.
+    tpl.soft = 0.12 * frontal + 0.15 * trail * band;
     tpl.deep = 0.7 * frontal;
     tpl.cirrus = 0.85 * shield * smooth_step(0.2, 0.8, poleward) + 0.35 * band;
     tpl.strat = frontal + 0.4 * warm * (1.0 - frontal);
@@ -647,7 +659,10 @@ fn cs_advect(p: vec3<f32>) -> CsSynoptic {
         let alat = abs(asin(clamp(dot(q, pole), -1.0, 1.0)) * 57.29578);
         let jet_offset = (alat - track) / jet_width;
         let lag = wind * (CS_JET_ANGLE * (1.0 - exp(-jet_offset * jet_offset))
-            + CS_EASTERLY_ANGLE * smooth_step(subpolar - 4.0, subpolar + 8.0, alat));
+            + CS_EASTERLY_ANGLE * smooth_step(subpolar - 4.0, subpolar + 8.0, alat))
+            // Dense air superrotates as a whole, its angular speed growing
+            // poleward: streaks trail away from the equator as on Venus.
+            - cs_dense() * 2.4 * pow(sin(alat / 57.29578), 2.0);
         var next = cs_rotate(q, pole, lag * dt);
         for (var i = 0u; i < count; i++) {
             let system = cloud_synthesis.systems[i];
@@ -686,7 +701,34 @@ fn cs_overlay(base: CsTemplate, top: CsTemplate, w: f32) -> CsTemplate {
     return out;
 }
 
+// Fronts meander and break up: mesoscale waves (frontal wave lengths of
+// 300-1000 km), line-echo bulges and gaps bend a real front by 100-200 km, so
+// the drawn templates are looked up at a displaced point. Without it the
+// fronts were smooth curves from the page of a textbook, and their tails
+// ruled white slabs across the ocean. Only the frontal templates see it.
+fn cs_front_meander(p: vec3<f32>, seed: u32) -> vec3<f32> {
+    let radius_km = max(uniforms.planet_radius_km, 100.0);
+    let a = p * (radius_km / 1100.0);
+    let b = p * (radius_km / 380.0);
+    let c = p * (radius_km / 130.0);
+    let wave = vec3<f32>(
+        snoise(a + noise_seed_offset(seed, 101u)),
+        snoise(a + noise_seed_offset(seed, 102u)),
+        snoise(a + noise_seed_offset(seed, 103u)),
+    ) * 230.0 + vec3<f32>(
+        snoise(b + noise_seed_offset(seed, 104u)),
+        snoise(b + noise_seed_offset(seed, 105u)),
+        snoise(b + noise_seed_offset(seed, 106u)),
+    ) * 110.0 + vec3<f32>(
+        snoise(c + noise_seed_offset(seed, 107u)),
+        snoise(c + noise_seed_offset(seed, 108u)),
+        snoise(c + noise_seed_offset(seed, 109u)),
+    ) * 40.0;
+    return normalize(p + wave / radius_km);
+}
+
 fn cs_synoptic(p: vec3<f32>) -> CsSynoptic {
+    let bent = cs_front_meander(p, uniforms.cloud_seed);
     var acc = cs_empty_template();
     var weight = 0.0;
     var clear = 1.0;
@@ -697,7 +739,7 @@ fn cs_synoptic(p: vec3<f32>) -> CsSynoptic {
     let count = min(u32(cloud_synthesis.control.y), CS_MAX_SYSTEMS);
     for (var i = 0u; i < count; i++) {
         let system = cloud_synthesis.systems[i];
-        let local = cs_local(p, system);
+        let local = cs_local(select(bent, p, cs_is_tropical(system)), system);
         if (local.z <= 0.0) { continue; }
         var tpl: CsTemplate;
         if (cs_is_anticyclone(system)) {
@@ -991,7 +1033,19 @@ fn cs_synthesize(p: vec3<f32>, footprint: f32, solver: vec4<f32>, solver_geometr
     }
     regional *= 0.2;
     cover *= mix(0.72, 1.15, smooth_step(0.004, 0.09, regional));
-    let storm_hint = smooth_step(0.03, 0.16, solver.g);
+    // Dense air: evaporation feeds a deck that no dry descent can clear, so
+    // the regimes close into one deep layer, thinnest where air sinks.
+    let dense = cs_dense();
+    if (dense > 0.0) {
+        let deck = 0.95 - 0.16 * b_sub * (1.0 - dense) - 0.12 * continentality;
+        cover = mix(cover, deck, smooth_step(0.0, 0.7, dense));
+        tau = mix(tau, 24.0 + 10.0 * w_tropics, dense);
+        deep_share = mix(deep_share, 0.45, dense);
+        soft = mix(soft, 0.45, dense);
+        morph = mix(morph, vec4<f32>(1.0, 0.0, 0.0, 0.0), smooth_step(0.0, 0.8, dense));
+        conv *= 1.0 - 0.8 * dense;
+    }
+    let storm_hint = smooth_step(0.03, 0.16, solver.g) * (1.0 - dense);
     conv = max(conv, storm_hint);
     tau = mix(tau, 45.0, storm_hint * 0.6);
     deep_share = max(deep_share, 0.8 * storm_hint);
@@ -1226,11 +1280,16 @@ fn cs_synthesize(p: vec3<f32>, footprint: f32, solver: vec4<f32>, solver_geometr
     // kilometres instead of ending at a hard rim. Coarser pixels already see
     // the logistic's softness, and keep their optical depth.
     let margin = mix(1.0, smooth_step(-0.15, 0.6, shape - threshold), fine_resolved) * fill_margin;
-    let texture = 0.12 + 0.35 * (wm.w + 0.5 * wm.z);
-    let tau_in = tau * interior * exp(texture * (
-        0.4 * octaves.mid * (1.0 - octaves.mid_unresolved) + 0.6 * octaves.hi * (1.0 - octaves.hi_unresolved)));
+    // Frontal shields are embedded rain bands and convective cells under a
+    // layered sheet: their optical depth varies several-fold within 100 km.
+    let texture = 0.12 + 0.35 * (wm.w + 0.5 * wm.z) + 0.8 * wm.x;
+    let grain = 0.55 * octaves.mid * (1.0 - octaves.mid_unresolved) + 0.6 * octaves.hi * (1.0 - octaves.hi_unresolved);
+    let grain_variance = 0.3 * (1.0 - octaves.mid_unresolved) + 0.36 * (1.0 - octaves.hi_unresolved);
+    let tau_in = tau * interior * exp(texture * grain - 0.5 * wm.x * texture * texture * grain_variance);
     let lanes = mix(1.0, closed_lanes, wm.y);
-    var tau_liquid = mask * tau_in * margin * fill_dome * lanes * (1.0 - 0.45 * frozen);
+    // A closed dense-air deck shows as thicker and thinner streaks, not gaps.
+    let streaks = exp(0.9 * cs_dense() * (octaves.lo * (1.0 - octaves.lo_unresolved) - 0.45));
+    var tau_liquid = mask * tau_in * margin * fill_dome * lanes * streaks * (1.0 - 0.45 * frozen);
     // A clear eye: the eyewall's optical depth falls geometrically down its
     // sloped inner wall (a linear blend stays opaque until the last step and
     // cuts a hard rim), onto broken low stratocumulus over a third of the

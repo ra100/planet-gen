@@ -29,6 +29,16 @@ behaviour).
 
 - Lava glow follows the volcanoes of the plates: rifts, chains above sinking
   plates and plumes. Before, every steep slope on land glowed.
+- Clouds follow the air pressure: above about 1.5 bar storms weaken, the tropical
+  belt widens and broken cloud closes into thick decks streaked by the wind.
+- Weather fronts meander and break up along their tails instead of ending in
+  straight white bars, and thick cloud shows thinner and denser parts, in the
+  preview and in exported clouds.
+- HOTHOUSE has 8 bar of air.
+- The haze of VENUS shows the dark Y of its upper clouds and wind-drawn streaks.
+- Gas giants: folded, turbulent belts, blue-grey festoons, striped zones and a
+  churned wake beside the great spot; methane clouds on ice giants gather in
+  groups. Preview and exported albedo.
 - Shield volcanoes no longer rise from a crust with a crater age near zero.
 
 ## [0.6.0] - 2026-12-25

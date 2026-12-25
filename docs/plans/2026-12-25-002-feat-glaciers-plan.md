@@ -3,7 +3,7 @@ title: Glaciers, fjords and lakes
 type: feat
 status: completed
 date: 2026-12-25
-origin: Plans.md Phase 23
+origin: Plans.md Phase 24
 ---
 
 # Glaciers, fjords and lakes

@@ -576,6 +576,8 @@ const CLOUD_SKYLIGHT: f32 = 0.24;
 const CLOUD_DEPTH_POWER: f32 = 0.6;
 // Brightening and darkening of sunward and lee puff slopes at oblique sun.
 const CLOUD_RELIEF: f32 = 0.6;
+// Synthesized decks carry their own texture; the full relief read as leather.
+const CLOUD_RELIEF_SYNTHESIZED: f32 = 0.3;
 const CLOUD_RELIEF_SCALE: f32 = 1.2;
 
 fn cloud_detail_amount() -> f32 {
@@ -903,7 +905,7 @@ fn ray_march_clouds(
             // unnormalized sun tangent fades the effect out under a high sun.
             let sun_tangent = sun_world - world * dot(sun_world, world);
             let slope = clamp(dot(detail_noise.relief, sun_tangent) * CLOUD_RELIEF_SCALE, -1.0, 1.0);
-            direct_energy *= 1.0 + CLOUD_RELIEF * detail_amount * slope;
+            direct_energy *= 1.0 + mix(CLOUD_RELIEF, CLOUD_RELIEF_SYNTHESIZED, cs_strength()) * detail_amount * slope;
         }
         // Skylight: cloud tops also see the blue sky dome, which lifts shaded
         // sides and offsets the reddened direct beam (detail only).
@@ -993,17 +995,29 @@ fn haze_albedo(p: vec3<f32>) -> vec3<f32> {
     let pole = vec3<f32>(0.0, cos(uniforms.axial_tilt_rad), sin(uniforms.axial_tilt_rad));
     let sine = dot(p, pole);
     // Superrotating winds comb the deck into streaks that trail poleward,
-    // the arms of Venus's Y.
-    let turn = 2.2 * sine * sine;
+    // tightest at mid latitudes, where the zonal jets stand.
+    let turn = 3.4 * sine * sine;
     let sheared = p * cos(turn) + cross(pole, p) * sin(turn) + pole * sine * (1.0 - cos(turn));
-    let q = sheared + pole * sine * 2.5 + noise_seed_offset(uniforms.surface_seed, 91u);
-    let warp = snoise(q * 1.1);
-    let streaks = 0.6 * snoise(q * 1.7 + vec3<f32>(0.6 * warp))
-        + 0.3 * snoise(q * 4.1 + vec3<f32>(0.9 * warp)) + 0.15 * snoise(q * 9.0);
+    let offset = noise_seed_offset(uniforms.surface_seed, 91u);
+    let q = sheared + pole * sine * 3.2 + offset;
+    let warp = vec3<f32>(snoise(q * 1.1), snoise(q * 1.1 + vec3<f32>(31.4)), snoise(q * 1.1 - vec3<f32>(17.2)));
+    let streaks = 0.5 * snoise(q * 1.7 + 0.5 * warp) + 0.32 * snoise(q * 4.1 + 0.9 * warp)
+        + 0.2 * snoise(q * 9.0 + 1.4 * warp) + 0.12 * snoise(q * 21.0 + 2.0 * warp);
+    // The dark Y: a planet-wide equatorial wave whose arms open poleward
+    // behind its stem (Peralta et al. 2015).
+    let east = normalize(cross(pole, vec3<f32>(0.0, 0.0, 1.0)) + vec3<f32>(1.0e-5, 0.0, 0.0));
+    let longitude = atan2(dot(p, cross(east, pole)), dot(p, east)) + offset.x + 0.35 * warp.x;
+    let along = 6.2831853 * fract(longitude / 6.2831853);
+    let latitude = asin(clamp(sine, -1.0, 1.0)) + 0.10 * warp.y;
+    let opening = 0.85 * smooth_step(1.2, 4.2, along);
+    let width = 0.13 + 0.10 * smooth_step(1.2, 4.2, along);
+    let arm = (abs(latitude) - opening) / width;
+    let wave = exp(-arm * arm) * smooth_step(0.0, 0.7, along) * (1.0 - smooth_step(4.4, 5.8, along));
     let collar = smooth_step(0.72, 0.92, abs(sine));
     // The unknown absorber shows in blue; smog is almost featureless apart
     // from a paler summer hemisphere.
-    let absorber = streaks * mix(0.22, 0.03, uniforms.haze_tint) + 0.10 * collar * (1.0 - uniforms.haze_tint);
+    let sulphuric = 1.0 - uniforms.haze_tint;
+    let absorber = streaks * mix(0.26, 0.03, uniforms.haze_tint) + (0.12 * collar - 0.20 * wave + 0.03) * sulphuric;
     let season = 0.10 * uniforms.haze_tint * clamp((uniforms.season - 0.5) * 2.0 + 0.4, -1.0, 1.0)
         * smooth_step(-0.5, 0.5, sine);
     return color * (1.0 + absorber * vec3<f32>(0.35, 0.65, 1.25) + season);
