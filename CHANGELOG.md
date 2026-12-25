@@ -47,6 +47,9 @@ behaviour).
 - Snow, sea ice, plants, erosion, rivers and glaciers follow the air pressure too, in
   the preview and in exported maps. Thick air warms the poles and rains less, thin air
   lets the ice spread. Existing planets away from 1 bar change; Earth does not.
+- Sea ice has a ragged edge of lobes, filaments and loose floes, different on every
+  seed, in the preview and in exported maps. Before, every planet had the same smooth,
+  almost square pack around each pole.
 - Clouds follow the air pressure: above about 1.5 bar storms weaken and broken
   cloud closes into thick decks streaked by the wind.
 - Weather fronts meander and break up along their tails instead of ending in
