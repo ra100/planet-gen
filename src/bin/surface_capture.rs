@@ -184,6 +184,7 @@ fn main() {
             num_continents: 4,
             continent_size_variety: 0.35,
             geologic_time_myr: 0.0,
+            mantle_flow: false,
             rocky: Default::default(),
         };
         let (tx, _rx) = std::sync::mpsc::channel();

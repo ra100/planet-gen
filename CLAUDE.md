@@ -22,6 +22,7 @@ src/
   preview.rs      — Preview renderer, uniforms, persistent-GPU field bindings
   atmosphere.rs   — Sky tables: sunlight, multiple scattering and skylight for the preview shader
   rivers.rs       — Drainage network of the whole planet: carves valleys, draws the river map
+  mantle.rs       — Convection pattern below the plates: cuts plates from its flow, places plumes
   weather.rs      — Revisioned front/back cloud mass and geometry cubemaps
   cloud_synthesis.rs — Weather-system catalogue (cyclones, ridges, tropical cyclones) for cloud synthesis
   export.rs       — Tiled EXR export, including six-channel cloud reconstruction output

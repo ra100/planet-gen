@@ -115,6 +115,7 @@ pub fn terrain_params(file: &PlanetFile, derived: &DerivedProperties) -> Terrain
         file.num_continents,
         file.continent_size_variety,
         file.geologic_time_myr,
+        file.mantle_flow,
     )
 }
 
@@ -135,6 +136,7 @@ pub fn derive_terrain_params(
     num_continents: u32,
     continent_size_variety: f32,
     geologic_time_myr: f32,
+    mantle_flow: bool,
 ) -> TerrainGenerationParams {
     let dist_factor = (params.star_distance_au.ln() / 3.0_f32.ln()).clamp(0.0, 1.0);
     let beta = (1.47 + 0.91 * dist_factor + 0.3 * params.metallicity).clamp(1.2, 3.0);
@@ -163,6 +165,7 @@ pub fn derive_terrain_params(
         num_continents,
         continent_size_variety,
         geologic_time_myr,
+        mantle_flow,
         rocky: RockyTerrainParams::from_derived(derived),
     }
 }

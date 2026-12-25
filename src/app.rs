@@ -10,7 +10,6 @@ use crate::gpu::GpuContext;
 use crate::history::{History, Rebuild, rebuild_between, same_planet};
 use crate::planet::{DerivedProperties, PlanetParams, SurfaceOverrides};
 use crate::planet_file::{self, PlanetFile};
-use crate::plates::generate_plates;
 use crate::presets;
 use crate::preview::{PreviewRenderer, PreviewUniforms};
 use crate::rivers::RiverMap;
@@ -115,6 +114,7 @@ pub struct PlanetGenApp {
     num_continents: u32,       // target number of distinct landmasses (1-10)
     continent_size_variety: f32, // 0 = equal sizes, 1 = heavily skewed
     river_valleys: f32,        // depth of river valleys (0 = none)
+    mantle_flow: bool,         // plates and hotspots follow a convecting mantle
     geologic_time_myr: f32,    // simulated plate history (0 = present-day plates only)
     surface: SurfaceOverrides, // atmosphere and surface history (None = physics model)
     cloud_coverage: f32,
@@ -331,6 +331,7 @@ impl PlanetGenApp {
             num_plates_override: 0,
             num_continents: 4,
             continent_size_variety: 0.35,
+            mantle_flow: false,
             geologic_time_myr: 0.0,
             river_valleys: 1.0,
             surface: SurfaceOverrides::default(),
@@ -447,13 +448,10 @@ impl PlanetGenApp {
     fn regenerate_terrain_inner(&mut self) {
         let t0 = web_time::Instant::now();
 
-        let plates = generate_plates(&scene::plate_params(
-            &self.collect_settings(),
-            &self.derived,
-        ));
-        let plates = crate::tectonic_history::plate_records(
-            &plates,
-            self.params.seed,
+        let settings = self.collect_settings();
+        let plates = crate::tectonic_history::planet_records(
+            &scene::plate_params(&settings, &self.derived),
+            self.mantle_flow,
             self.geologic_time_myr,
         );
 
@@ -1698,6 +1696,7 @@ impl PlanetGenApp {
             num_plates_override: self.num_plates_override,
             num_continents: self.num_continents,
             continent_size_variety: self.continent_size_variety,
+            mantle_flow: self.mantle_flow,
             geologic_time_myr: self.geologic_time_myr,
             river_valleys: self.river_valleys,
             pressure_override: self.surface.pressure_bar,
@@ -1778,6 +1777,7 @@ impl PlanetGenApp {
         self.num_continents = file.num_continents;
         self.continent_size_variety = file.continent_size_variety;
         self.river_valleys = file.river_valleys;
+        self.mantle_flow = file.mantle_flow;
         self.geologic_time_myr = file
             .geologic_time_myr
             .clamp(0.0, crate::tectonic_history::MAX_GEOLOGIC_TIME_MYR);
@@ -2575,6 +2575,14 @@ impl PlanetGenApp {
             ),
         ) {
             self.num_plates_override = plates as u32;
+            self.needs_terrain = true;
+        }
+        if widgets::toggle_row(
+            ui,
+            &mut self.mantle_flow,
+            "Mantle flow",
+            "Convection in the mantle shapes the plates: they part over rising hot rock and sink over cold rock, continents gather over the cold, and plumes leave chains of volcanoes. Shown in the PLATES view. Size variety has no effect then",
+        ) {
             self.needs_terrain = true;
         }
         if widgets::slider_row(
@@ -4444,9 +4452,11 @@ mod tests {
             7,
             0.8,
             900.0,
+            true,
         );
         assert_eq!(preview.num_plates_override, 13);
         assert_eq!(preview.geologic_time_myr, 900.0);
+        assert!(preview.mantle_flow);
         assert_eq!(preview.num_continents, 7);
         assert_eq!(preview.continent_size_variety, 0.8);
 

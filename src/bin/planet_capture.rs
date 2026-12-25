@@ -21,7 +21,6 @@ use planet_gen::{
     export::{self, ExportConfig, ExportLayers, ExportProgress},
     gpu::GpuContext,
     planet_file::{self, PlanetFile},
-    plates::generate_plates,
     presets,
     preview::{PreviewRenderer, PreviewUniforms},
     scene,
@@ -158,9 +157,11 @@ fn capture(
     let ocean_level = scene::sea_level(&derived, file.water_loss);
     // The app builds and erodes terrain with the terrain-path rounding.
     let terrain_ocean_level = scene::terrain_sea_level(&derived, file.water_loss);
-    let plates = generate_plates(&scene::plate_params(file, &derived));
-    let plates =
-        planet_gen::tectonic_history::plate_records(&plates, file.seed, file.geologic_time_myr);
+    let plates = planet_gen::tectonic_history::planet_records(
+        &scene::plate_params(file, &derived),
+        file.mantle_flow,
+        file.geologic_time_myr,
+    );
     let tp = scene::terrain_params(file, &derived);
     let compute = TerrainComputePipeline::new(gpu);
     let started = std::time::Instant::now();

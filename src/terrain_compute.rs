@@ -95,6 +95,8 @@ pub struct TerrainGenerationParams {
     pub continent_size_variety: f32,
     /// Simulated plate motion history in Myr (0 = present-day plates only).
     pub geologic_time_myr: f32,
+    /// Plates and hotspots follow a convecting mantle (`mantle.rs`).
+    pub mantle_flow: bool,
     pub rocky: RockyTerrainParams,
 }
 
@@ -415,6 +417,7 @@ impl TerrainComputePipeline {
                 num_continents: 0,
                 continent_size_variety: 0.0,
                 geologic_time_myr: 0.0,
+                mantle_flow: false,
                 rocky: RockyTerrainParams::default(),
             },
         )

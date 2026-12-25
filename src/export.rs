@@ -20,13 +20,13 @@ use crate::export_staging::{
 use crate::gpu::{GpuContext, GpuWaitError, wait_for_callback, wait_for_callback_counted};
 use crate::openexr_writer::AtomicScanlineExrWriter;
 use crate::planet::{DerivedProperties, PlanetParams};
-use crate::plates::{PlateGenParams, generate_plates};
+use crate::plates::PlateGenParams;
 use crate::png_writer::{AtomicScanlinePngWriter, PngRowFormat};
 use crate::preview::{GiantUniforms, PreviewUniforms, RockyUniforms};
 use crate::rivers::RiverMap;
 use crate::storage;
 use crate::task::Pacer;
-use crate::tectonic_history::{plate_count, plate_records};
+use crate::tectonic_history::{planet_records, plate_count};
 use crate::terrain_ao::{BroadAoField, albedo_bake_factor};
 use crate::terrain_compute::{
     ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline, TerrainGenParams,
@@ -4338,7 +4338,7 @@ async fn export_planet(
 
     let generation_started = Instant::now();
     // --- Phase 1: Generate plates ---
-    let plates = generate_plates(&PlateGenParams {
+    let plate_params = PlateGenParams {
         seed: params.seed,
         mass_earth: params.mass_earth,
         ocean_fraction: effective_ocean,
@@ -4347,8 +4347,12 @@ async fn export_planet(
         num_plates_override: terrain_params.num_plates_override,
         num_continents: terrain_params.num_continents,
         continent_size_variety: terrain_params.continent_size_variety,
-    });
-    let plates = plate_records(&plates, params.seed, terrain_params.geologic_time_myr);
+    };
+    let plates = planet_records(
+        &plate_params,
+        terrain_params.mantle_flow,
+        terrain_params.geologic_time_myr,
+    );
     let num_plates = plate_count(&plates) as u32;
 
     // --- Phase 2: Generate terrain (tiled) ---
@@ -6689,6 +6693,7 @@ mod tests {
             num_continents: 0,
             continent_size_variety: 0.0,
             geologic_time_myr: 0.0,
+            mantle_flow: false,
             rocky: Default::default(),
         }
     }
@@ -8144,7 +8149,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let gpu = GpuContext::new().expect("GPU init failed");
         let pipeline = TerrainComputePipeline::new(&gpu);
 
-        let plates = generate_plates(&PlateGenParams {
+        let plates = crate::plates::generate_plates(&PlateGenParams {
             seed: 42,
             mass_earth: 1.0,
             ocean_fraction: 0.7,
