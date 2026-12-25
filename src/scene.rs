@@ -109,7 +109,14 @@ pub fn plate_params(file: &PlanetFile, derived: &DerivedProperties) -> PlateGenP
 }
 
 pub fn terrain_params(file: &PlanetFile, derived: &DerivedProperties) -> TerrainGenerationParams {
-    derive_terrain_params(
+    let rivers = rivers(
+        &planet_params(file),
+        derived,
+        file.river_valleys,
+        file.glaciers,
+    );
+    let gullies = if rivers.flow() { rivers.strength } else { 0.0 };
+    let params = derive_terrain_params(
         &planet_params(file),
         derived,
         file.continental_scale,
@@ -123,7 +130,8 @@ pub fn terrain_params(file: &PlanetFile, derived: &DerivedProperties) -> Terrain
         file.continent_size_variety,
         file.geologic_time_myr,
         file.mantle_flow,
-    )
+    );
+    TerrainGenerationParams { gullies, ..params }
 }
 
 #[expect(
@@ -173,6 +181,7 @@ pub fn derive_terrain_params(
         continent_size_variety,
         geologic_time_myr,
         mantle_flow,
+        gullies: 0.0,
         rocky: RockyTerrainParams::from_derived(derived),
     }
 }

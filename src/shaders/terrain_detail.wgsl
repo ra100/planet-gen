@@ -1,5 +1,5 @@
 // Finishes a fine terrain tile: adds the valleys and erosion that shaped the
-// whole planet's coarse terrain, and packs the heights as 16-bit floats.
+// whole planet's coarse terrain, then gullies (gullies.wgsl), and packs the heights as 16-bit floats.
 // Tile points are grid points of the face, so neighbouring tiles and faces
 // share their edges exactly.
 
@@ -8,12 +8,16 @@ struct TileParams {
     offset_x: u32,
     offset_y: u32,
     last_point: u32, // index of the last grid point along the face
+    seed: u32,
+    gullies: f32,    // depth of the gullies, 1 = Earth-like
+    sea_level: f32,
 }
 
 const TILE_POINTS: u32 = 256u;
 
 @group(0) @binding(0) var<storage, read> heights: array<f32>;
-// Shaped minus unshaped coarse terrain, one layer per face, edge to edge.
+// Red: shaped minus unshaped coarse terrain. Green: the shaped terrain. One
+// layer per face, edge to edge.
 @group(0) @binding(1) var carving: texture_2d_array<f32>;
 @group(0) @binding(2) var<uniform> tile: TileParams;
 @group(0) @binding(3) var<storage, read_write> packed_heights: array<u32>;
@@ -48,8 +52,11 @@ fn carved(point: vec2<u32>) -> f32 {
 }
 
 fn height_at(x: u32, y: u32) -> f32 {
-    return heights[y * TILE_POINTS + x]
-        + carved(vec2<u32>(tile.offset_x + x, tile.offset_y + y));
+    let point = vec2<u32>(tile.offset_x + x, tile.offset_y + y);
+    let dir = cube_to_sphere(tile.face, vec2<f32>(point) / f32(tile.last_point));
+    let spacing = 1.5707963 / f32(tile.last_point);
+    let ground = heights[y * TILE_POINTS + x] + carved(point);
+    return ground + gullies(carving, dir, ground, spacing, tile.gullies, tile.sea_level, tile.seed);
 }
 
 @compute @workgroup_size(8, 16)

@@ -9,6 +9,7 @@ pub mod export_staging;
 mod exr_memory;
 pub mod gases;
 pub mod gpu;
+pub mod gullies;
 pub mod history;
 pub mod mantle;
 pub mod noise;

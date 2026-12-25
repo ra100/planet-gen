@@ -40,7 +40,7 @@ struct GenParams {
     stagnant_lid: f32,      // 1 = no plates
     radius_km: f32,
     airless: f32,
-    _pad0: f32,
+    gullies: f32,           // depth of the gullies that finer terrain gets
     _pad1: f32,
     _pad2: f32,
     _pad3: f32,
@@ -377,7 +377,9 @@ fn detail_noise(pos: vec3<f32>) -> f32 {
         // Suppress unresolved octaves instead of baking aliases into the
         // height cubemap. Full resolution keeps tiled exports consistent.
         let octave_weight = 1.0 - smooth_step(0.25, 0.75, freq * 2.0 / f32(params.full_resolution));
-        value += amp * snoise(p * freq) * octave_weight;
+        // Gullies (gullies.wgsl) take the place of the finest octaves.
+        let grain = 1.0 - 0.8 * min(params.gullies, 1.0) * smooth_step(100.0, 300.0, freq);
+        value += amp * snoise(p * freq) * octave_weight * grain;
         freq *= params.lacunarity;
         amp *= params.gain;
     }

@@ -59,6 +59,11 @@ behaviour).
 - Rivers no longer follow a grid: they run between points scattered evenly over the
   planet, wind more, and their valleys have round slopes. Planets with river valleys
   get new river courses, in the preview and in exported maps.
+- Close up, land with rivers shows ridges and gullies that run down its slopes
+  instead of even grain, and flat land is calmer. Exports of 2K faces and more
+  have the same ones, in height and normals too.
+- Exports have exactly the rivers of the preview. Before, small streams could take
+  another way. Some small streams move on planets with river valleys.
 - Shield volcanoes no longer rise from a crust with a crater age near zero.
 
 ## [0.6.0] - 2026-12-25

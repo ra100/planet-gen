@@ -227,8 +227,8 @@ fn flood(mesh: &Mesh, heights: &[f32], bed: &[f32], sea_level: f32) -> Vec<bool>
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{EARTH, heights, mesh, terrain};
-    use super::super::{carve_on_grid, carve_valleys};
+    use super::super::RiverNetwork;
+    use super::super::tests::{EARTH, carve_on_grid, heights, mesh, terrain};
     use super::*;
     use crate::terrain_compute::TectonicTerrain;
 
@@ -241,7 +241,7 @@ mod tests {
 
     fn carved(rivers: &Rivers) -> TectonicTerrain {
         let mut terrain = terrain(129);
-        pollster::block_on(carve_on_grid(65, &mut terrain, 0.0, rivers));
+        carve_on_grid(&mut terrain, rivers);
         terrain
     }
 
@@ -338,13 +338,12 @@ mod tests {
             ..COOL
         };
         assert_ne!(carved(&ice_only).faces, terrain(129).faces);
-        let mut dry = terrain(33);
         let nothing = Rivers {
             ocean_fraction: 0.0,
             ..ice_only
         };
-        let map = pollster::block_on(carve_valleys(&mut dry, 0.0, &nothing));
-        assert!(map.is_none());
-        assert_eq!(dry.faces, terrain(33).faces);
+        let dry = terrain(33);
+        let network = RiverNetwork::trace(&dry, 0.0, &nothing);
+        assert!(pollster::block_on(network).is_none());
     }
 }
