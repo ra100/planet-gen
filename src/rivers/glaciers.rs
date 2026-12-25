@@ -5,7 +5,8 @@
 //! Unlike a river, ice also cuts below the level of the ground ahead: once it
 //! is gone, the hollows hold lakes, and those that open to the sea are fjords.
 
-use super::{Drainage, Mesh, Rivers, climate, route, smoothstep, thermal_drop};
+use super::inland::basins;
+use super::{Drainage, Mesh, Rivers, climate, evaporation, route, smoothstep, thermal_drop};
 
 /// How much colder an ice age is, in °C.
 const ICE_AGE_COOLING: f32 = 10.0;
@@ -50,13 +51,14 @@ impl Glaciers {
         mesh: &Mesh,
         heights: &[f32],
         sea_level: f32,
+        ends: &[bool],
         wetness: &[f32],
         rivers: &Rivers,
     ) -> Option<Self> {
         if rivers.glaciers <= 0.0 {
             return None;
         }
-        let drainage = route(mesh, heights, sea_level);
+        let drainage = route(mesh, heights, sea_level, ends);
         let walls = walls(mesh, heights);
         // Ice from many cells leaves through one valley, so its tongue melts
         // over far less ground than it gathered on.
@@ -135,7 +137,12 @@ impl Glaciers {
                 }
             })
             .collect();
-        let surface = route(mesh, &dammed, sea_level).surface;
+        let ends: Vec<bool> = sea
+            .iter()
+            .zip(ends)
+            .map(|(sea, end)| *sea || *end)
+            .collect();
+        let surface = route(mesh, &dammed, sea_level, &ends).surface;
         let hollow = |cell: usize| {
             !sea[cell] && cut[cell] > LAKE_DEPTH && surface[cell] - bed[cell] > LAKE_DEPTH
         };
@@ -169,6 +176,7 @@ impl Glaciers {
             margin.max(mountains)
                 * smoothstep(-14.0, -7.0, today.temperature)
                 * smoothstep(100.0, 300.0, today.rain)
+                * smoothstep(0.4, 0.9, today.rain / evaporation(today.temperature))
         };
         let mut lakes = vec![f32::NEG_INFINITY; heights.len()];
         let mut filled = Vec::new();
@@ -198,19 +206,6 @@ impl Glaciers {
             flow,
             receiver: drainage.receiver,
         })
-    }
-
-    /// Water surface of the lake among these cells, and how much of the place
-    /// it covers.
-    pub fn lake(&self, shares: &[(usize, f32)]) -> Option<(f32, f32)> {
-        let (mut surface, mut share) = (0.0, 0.0);
-        for &(cell, weight) in shares {
-            if self.lakes[cell].is_finite() {
-                surface += self.lakes[cell] * weight;
-                share += weight;
-            }
-        }
-        (share > 0.0).then(|| (surface / share, smoothstep(0.3, 0.5, share)))
     }
 }
 
@@ -283,31 +278,6 @@ fn steps_from_ice_edge(mesh: &Mesh, heights: &[f32], flux: &[f32], sea_level: f3
     steps
 }
 
-/// Groups of neighbouring cells that are all `inside`.
-fn basins(mesh: &Mesh, inside: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
-    let mut seen = vec![false; mesh.len()];
-    let mut basins = Vec::new();
-    for start in 0..mesh.len() {
-        if seen[start] || !inside(start) {
-            continue;
-        }
-        seen[start] = true;
-        let mut basin = vec![start];
-        let mut next = 0;
-        while let Some(&cell) = basin.get(next) {
-            next += 1;
-            for neighbor in mesh.around(cell) {
-                if !seen[neighbor] && inside(neighbor) {
-                    seen[neighbor] = true;
-                    basin.push(neighbor);
-                }
-            }
-        }
-        basins.push(basin);
-    }
-    basins
-}
-
 /// How far the highest ground within two cells stands above each cell.
 fn walls(mesh: &Mesh, heights: &[f32]) -> Vec<f32> {
     let highest_around = |heights: &[f32]| -> Vec<f32> {
@@ -343,7 +313,7 @@ fn flood(mesh: &Mesh, heights: &[f32], bed: &[f32], sea_level: f32) -> Vec<bool>
 #[cfg(test)]
 mod tests {
     use super::super::RiverNetwork;
-    use super::super::tests::{EARTH, carve_on_grid, heights, mesh, terrain};
+    use super::super::tests::{EARTH, carve_on_grid, heights, mesh, sea_of, terrain};
     use super::*;
     use crate::terrain_compute::TectonicTerrain;
 
@@ -397,8 +367,8 @@ mod tests {
         let heights = heights(&mesh);
         let even = vec![1.0; heights.len()];
         let lakes_of = |rivers: &Rivers, wetness: &[f32]| {
-            let glaciers =
-                Glaciers::new(&mesh, &heights, 0.0, wetness, rivers).expect("an ice age");
+            let glaciers = Glaciers::new(&mesh, &heights, 0.0, &sea_of(&heights), wetness, rivers)
+                .expect("an ice age");
             let lakes = glaciers.lakes;
             basins(&mesh, |cell| lakes[cell].is_finite())
         };
@@ -430,8 +400,15 @@ mod tests {
     fn ice_opens_fjords_and_leaves_lakes_above_the_sea() {
         let (_, mesh) = mesh(65);
         let heights = heights(&mesh);
-        let glaciers = Glaciers::new(&mesh, &heights, 0.0, &vec![1.0; heights.len()], &COOL)
-            .expect("an ice age");
+        let glaciers = Glaciers::new(
+            &mesh,
+            &heights,
+            0.0,
+            &sea_of(&heights),
+            &vec![1.0; heights.len()],
+            &COOL,
+        )
+        .expect("an ice age");
         let land = |cell: &usize| heights[*cell] > 0.0;
         let fjords = (0..heights.len())
             .filter(land)

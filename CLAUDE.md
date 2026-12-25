@@ -25,6 +25,7 @@ src/
   terrain_detail.rs — Fine terrain tiles for the part in view, added when zoomed in
   atmosphere.rs   — Sky tables: sunlight, multiple scattering and skylight for the preview shader
   rivers.rs       — Drainage network of the whole planet: carves valleys, draws the river map
+  rivers/inland.rs — Hollows below sea level far from the sea: lakes that spill over, dry basins
   rivers/mesh.rs  — Evenly scattered points that rivers run between, so that they follow no grid
   rivers/rain.rs  — Vapor that drifts from the sea with the weather simulation's winds: rain shadows, dry interiors
   rivers/glaciers.rs — Ice-age glaciers on that network: troughs, fjords, lakes, today's valley glaciers

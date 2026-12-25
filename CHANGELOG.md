@@ -48,6 +48,9 @@ behaviour).
 - Rivers follow the rain that the simulated winds bring: many on wet windward coasts
   and slopes, few behind mountains and far from the sea. Planets with river valleys get
   new river courses.
+- Big rivers no longer end in small pits inland: those fill up, spill over and send
+  the river on to the sea. Only dry basins keep a lake without an outlet.
+- Lakes have the colour, gloss and winter ice of water, also in exports.
 - Glaciers leave fewer and larger lakes, near mountains and the old edge of the ice,
   instead of speckles over frozen and dry plains.
 - Snow, sea ice, plants, erosion, rivers and glaciers follow the air pressure too, in
