@@ -22,6 +22,8 @@ behaviour).
 
 ### Changed
 
+- Lava glow follows the volcanoes of the plates: rifts, chains above sinking
+  plates and plumes. Before, every steep slope on land glowed.
 - Shield volcanoes no longer rise from a crust with a crater age near zero.
 
 ## [0.6.0] - 2026-12-25

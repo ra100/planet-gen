@@ -1,7 +1,8 @@
 // Emission map for export: city lights, magma and lava at plate boundaries.
 // City lights are grey: urban density, 0 = wilderness, 1 = dense city. Lava
 // adds its own colour with the preview's brightness, which can exceed 1.
-// Includes cube_sphere.wgsl, noise.wgsl, climate.wgsl and rocky.wgsl at load time.
+// Includes cube_sphere.wgsl, noise.wgsl, climate.wgsl, rocky.wgsl and
+// plate_motion.wgsl at load time.
 
 struct EmissionMapParams {
     face: u32,
@@ -28,6 +29,7 @@ struct EmissionMapParams {
 @group(0) @binding(0) var<storage, read> heightmap: array<f32>;
 @group(0) @binding(1) var<storage, read_write> emission_out: array<vec4<f32>>;
 @group(0) @binding(2) var<uniform> params: EmissionMapParams;
+@group(0) @binding(3) var<storage, read> plate_motion: PlateMotion;
 
 fn smooth_step(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
@@ -43,28 +45,6 @@ fn sample_height(gx: i32, gy: i32) -> f32 {
 // Simplified temperature from latitude + altitude
 fn compute_temp(sphere_pos: vec3<f32>, height: f32) -> f32 {
     return climate_temperature(sphere_pos, height, params.ocean_level, params.base_temp_c, params.axial_tilt_rad, 0.5);
-}
-
-// Height step across 0.012 radii, along the x and y axes of the planet as in
-// the preview, from the slope along the face's own oblique axes.
-fn boundary_slope(gx: i32, gy: i32, uv: vec2<f32>) -> f32 {
-    let last = f32(params.full_resolution - 1u);
-    let radius = max(1, i32(round(0.006 / 1.5707963 * last)));
-    let du = f32(radius) / last;
-    let across = cube_to_sphere(params.face, uv + vec2<f32>(du, 0.0))
-        - cube_to_sphere(params.face, uv - vec2<f32>(du, 0.0));
-    let down = cube_to_sphere(params.face, uv + vec2<f32>(0.0, du))
-        - cube_to_sphere(params.face, uv - vec2<f32>(0.0, du));
-    let rise = vec2<f32>(
-        sample_height(gx + radius, gy) - sample_height(gx - radius, gy),
-        sample_height(gx, gy + radius) - sample_height(gx, gy - radius));
-    let aa = dot(across, across);
-    let ab = dot(across, down);
-    let bb = dot(down, down);
-    let weights = vec2<f32>(bb * rise.x - ab * rise.y, aa * rise.y - ab * rise.x)
-        / max(aa * bb - ab * ab, 1.0e-20);
-    let gradient = across * weights.x + down * weights.y;
-    return 0.012 * length(gradient.xy);
 }
 
 fn urban_density(id: vec2<u32>, sphere_pos: vec3<f32>, height: f32) -> f32 {
@@ -129,8 +109,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         emission += magma.glow * params.rocky_regolith * params.solid;
     }
     if (params.lava_glow > 0.0 && height >= params.ocean_level) {
-        let slope = boundary_slope(i32(global_x), i32(global_y), uv);
-        emission += rk_boundary_glow(sphere_pos, slope, params.lava_glow) * params.solid;
+        emission += plate_lava(sphere_pos, params.lava_glow) * params.solid;
     }
     emission_out[id.y * res + id.x] = vec4<f32>(emission, 1.0);
 }

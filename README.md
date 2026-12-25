@@ -106,7 +106,7 @@ The app ships with curated presets (Planet tab → PRESETS). Each preset is a fu
 | **DESERT** — 0.88 AU, no water to spare | Terrestrial · sand seas · 31 °C | <img src="docs/images/desert.png" width="360"> |
 | **SNOWBALL** — 2.7 AU, frozen over with a blue ice belt | IcyRocky · PlateTectonics | <img src="docs/images/snowball.png" width="360"> |
 | **HOTHOUSE** — 0.72 AU, 1.6 M⊕, overcast | Terrestrial · thick, cloudy air | <img src="docs/images/hothouse.png" width="360"> |
-| **VOLCANIC** — 26 plates, lava emission | Terrestrial · volcanic glow at plate boundaries | <img src="docs/images/volcanic.png" width="360"> |
+| **VOLCANIC** — 26 plates, lava emission | Terrestrial · lava at rifts and above sinking plates, seen on the night side | <img src="docs/images/volcanic.png" width="360"> |
 | **RINGED** — 1.05 AU, 1.6 M⊕ with ring system | Terrestrial · Saturn-like rings | <img src="docs/images/ringed.png" width="360"> |
 | **EARLY MARS** — Mars with 0.5 bar of air and water | Terrestrial · northern ocean, crater lakes, rivers | <img src="docs/images/early-mars.png" width="360"> |
 | **EYEBALL** — one side always toward a red star | Terrestrial · open sea under the star, ice elsewhere | <img src="docs/images/eyeball.png" width="360"> |

@@ -97,129 +97,8 @@ const VIEW: u32 = 0u;
 // Banks and open water of the rivers (rivers.rs).
 @group(0) @binding(11) var river_tex: texture_cube<f32>;
 
-// Plate motion for the Plates debug view (view 6). Mirrors plates.wgsl, the
-// terrain shader, so the overlay lines up with the generated terrain: same
-// warp, same per-plate boundary bias, same Euler velocities, and the same
-// plate history records (seeds and features) trailing the real plates.
-struct PreviewPlate {
-    center: vec3<f32>,
-    plate_type: f32,
-    omega: vec3<f32>, // Euler angular velocity; local velocity is cross(omega, pos)
-    _pad: f32,        // seed_start | seed_count << 16 for multi-seed plates
-}
-
-struct PlateMotion {
-    count: u32, // real plates; history records follow them
-    seed: u32,
-    warp_strength: f32,
-    max_speed: f32, // largest |omega| across plates, for arrow normalization
-    plates: array<PreviewPlate>,
-}
-
+// Plates of the terrain (plate_motion.wgsl).
 @group(0) @binding(6) var<storage, read> plate_motion: PlateMotion;
-
-fn plate_pcg_hash(input: u32) -> u32 {
-    var h = input * 747796405u + 2891336453u;
-    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
-    h = (h >> 22u) ^ h;
-    return h;
-}
-
-fn plate_seed_offset(s: u32) -> vec3<f32> {
-    return vec3<f32>(
-        f32(plate_pcg_hash(s) & 0xFFFFu) / 655.35,
-        f32(plate_pcg_hash(s + 1u) & 0xFFFFu) / 655.35,
-        f32(plate_pcg_hash(s + 2u) & 0xFFFFu) / 655.35
-    );
-}
-
-// Same domain warp as plates.wgsl warp_position.
-fn plate_warp_position(pos: vec3<f32>) -> vec3<f32> {
-    let seed = plate_motion.seed;
-    let warp1 = vec3<f32>(
-        snoise(pos * 1.2 + plate_seed_offset(seed + 5000u)),
-        snoise(pos * 1.2 + plate_seed_offset(seed + 5001u)),
-        snoise(pos * 1.2 + plate_seed_offset(seed + 5002u))
-    ) * 0.20;
-    let warp2 = vec3<f32>(
-        snoise(pos * 3.0 + plate_seed_offset(seed + 5010u)),
-        snoise(pos * 3.0 + plate_seed_offset(seed + 5011u)),
-        snoise(pos * 3.0 + plate_seed_offset(seed + 5012u))
-    ) * 0.10;
-    let warp3 = vec3<f32>(
-        snoise(pos * 7.0 + plate_seed_offset(seed + 5020u)),
-        snoise(pos * 7.0 + plate_seed_offset(seed + 5021u)),
-        snoise(pos * 7.0 + plate_seed_offset(seed + 5022u))
-    ) * 0.04;
-    return normalize(pos + (warp1 + warp2 + warp3) * plate_motion.warp_strength);
-}
-
-fn plate_has_history() -> bool {
-    return arrayLength(&plate_motion.plates) > plate_motion.count;
-}
-
-fn plate_history_seed(index: u32) -> vec3<f32> {
-    return plate_motion.plates[plate_motion.count + 1u + index].center;
-}
-
-// Nearest seed of a plate (its center when it has one seed), as plates.wgsl.
-fn plate_anchor_of(pos: vec3<f32>, index: u32) -> vec3<f32> {
-    let packed = bitcast<u32>(plate_motion.plates[index]._pad);
-    if (packed == 0u) {
-        return plate_motion.plates[index].center;
-    }
-    let start = packed & 0xffffu;
-    let count = packed >> 16u;
-    var anchor = plate_history_seed(start);
-    var nearest = dot(pos, anchor);
-    for (var k = 1u; k < count; k++) {
-        let seed = plate_history_seed(start + k);
-        let d = dot(pos, seed);
-        if (d > nearest) {
-            nearest = d;
-            anchor = seed;
-        }
-    }
-    return anchor;
-}
-
-struct PlatePair {
-    a: u32,
-    b: u32,
-    gap: f32, // biased distance to the second-nearest plate minus the nearest
-}
-
-// Nearest and second-nearest plate, with plates.wgsl's plate_distance.
-fn plate_nearest_pair(warped: vec3<f32>) -> PlatePair {
-    var best = PlatePair(0u, 0u, 0.0);
-    var d_a = 100.0;
-    var d_b = 100.0;
-    for (var i = 0u; i < plate_motion.count; i++) {
-        let plate_offset = vec3<f32>(f32(i) * 17.3, f32(i) * 31.7, f32(i) * 43.1);
-        let d = 1.0 - dot(warped, plate_anchor_of(warped, i))
-            + snoise(warped * 2.0 + plate_offset) * 0.08
-            + snoise(warped * 4.5 + plate_offset * 2.0) * 0.04;
-        if (d < d_a) {
-            d_b = d_a;
-            best.b = best.a;
-            d_a = d;
-            best.a = i;
-        } else if (d < d_b) {
-            d_b = d;
-            best.b = i;
-        }
-    }
-    best.gap = d_b - d_a;
-    return best;
-}
-
-// Boundary type at the warped position, identical to plates.wgsl
-// classify_boundary: convergent (-1), transform (0), divergent (+1).
-fn plate_boundary_type(pos: vec3<f32>, a: u32, b: u32) -> f32 {
-    let rel_velocity = cross(plate_motion.plates[a].omega, pos) - cross(plate_motion.plates[b].omega, pos);
-    let boundary_normal = normalize(plate_anchor_of(pos, b) - plate_anchor_of(pos, a));
-    return -clamp(dot(rel_velocity, boundary_normal) * 5.0, -1.0, 1.0);
-}
 
 // History features (sutures, arcs, rifts) as thin colored lines; alpha in w.
 fn plate_history_lines(pos: vec3<f32>, zoom: f32) -> vec4<f32> {
@@ -250,11 +129,6 @@ fn plate_history_lines(pos: vec3<f32>, zoom: f32) -> vec4<f32> {
         color = vec4<f32>(tint, coverage * 0.75);
     }
     return color;
-}
-
-fn plume_volcano_count() -> u32 {
-    if (!plate_has_history()) { return 0u; }
-    return bitcast<u32>(plate_motion.plates[plate_motion.count].center.z);
 }
 
 // Heat of the mantle below: blue where rock sinks, red where it rises.
@@ -1527,16 +1401,6 @@ fn preview_magma(rotated: vec3<f32>, normal: vec3<f32>, light: vec3<f32>) -> Roc
         dot(normal, light), rk_ramp(0.1, 0.65, normal.z));
 }
 
-fn preview_boundary_glow(rotated: vec3<f32>) -> vec3<f32> {
-    let step = 0.006;
-    let h_r = textureSample(height_tex, height_sampler, rotated + vec3<f32>(step, 0.0, 0.0)).r;
-    let h_l = textureSample(height_tex, height_sampler, rotated - vec3<f32>(step, 0.0, 0.0)).r;
-    let h_u = textureSample(height_tex, height_sampler, rotated + vec3<f32>(0.0, step, 0.0)).r;
-    let h_d = textureSample(height_tex, height_sampler, rotated - vec3<f32>(0.0, step, 0.0)).r;
-    let slope = sqrt(pow(h_r - h_l, 2.0) + pow(h_u - h_d, 2.0));
-    return rk_boundary_glow(rotated, slope, uniforms.lava_glow);
-}
-
 fn compute_urban_density(sphere_pos: vec3<f32>, height: f32) -> f32 {
     let dev = uniforms.night_lights;
     if (dev <= 0.0) { return 0.0; }
@@ -2225,7 +2089,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
                         * uniforms.rocky_regolith * solid;
                 }
                 if (uniforms.lava_glow > 0.0 && !is_ocean) {
-                    debug_color += preview_boundary_glow(rotated) * solid;
+                    debug_color += plate_lava(rotated, uniforms.lava_glow) * solid;
                 }
             }
             case 11u: {
@@ -2474,7 +2338,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
 
     // ---- Lava glow at tectonic boundaries ----
     if (uniforms.lava_glow > 0.0 && !is_ocean && giant < 1.0) {
-        lit_color += preview_boundary_glow(rotated);
+        lit_color += plate_lava(rotated, uniforms.lava_glow);
     }
 
     // ---- Night-side city lights (gated by show_cities) ----
