@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::cloud_synthesis::{
     CloudSynthesisGpu, DEFAULT_STORM_INTENSITY, MAX_TROPICAL_CYCLONES, weather_systems_with_storms,
 };
+use crate::draft_view::{DraftView, Drawing};
 use crate::export::{self, ExportConfig, ExportHandle, ExportLayers, ExportProgress};
 use crate::gases::{self, Composition, Gas};
 use crate::gpu::GpuContext;
@@ -155,6 +156,7 @@ pub struct PlanetGenApp {
     terrain_pending: bool, // true = overlay painted, next frame does the work
     terrain_start: Option<web_time::Instant>, // when terrain gen started (for overlay delay)
     needs_render: bool,    // just re-render sphere from cached cubemap
+    draft_view: DraftView, // half-size drawing while the view moves
     cached_cubemap_view: Option<wgpu::TextureView>,
     // Progressive erosion state
     erosion_terrain: Option<TectonicTerrain>,
@@ -373,6 +375,7 @@ impl PlanetGenApp {
             terrain_pending: false,
             terrain_start: None,
             needs_render: true,
+            draft_view: DraftView::default(),
             cached_cubemap_view: None,
             erosion_terrain: None,
             erosion_remaining: 0,
@@ -793,10 +796,10 @@ impl PlanetGenApp {
         })
     }
 
-    fn render_preview(&mut self) {
+    fn render_preview(&mut self, drawing: Drawing) {
         self.sync_cloud_synthesis();
         if self.cached_cubemap_view.is_some() {
-            let size = self.viewport_render_size;
+            let size = drawing.size(self.viewport_render_size);
             let renderer = Arc::clone(&self.render_state.renderer);
             let texture_id = self.texture_id;
             self.preview_renderer
@@ -817,12 +820,40 @@ impl PlanetGenApp {
                 inputs.clouds,
                 inputs.weather,
             );
+            if drawing == Drawing::Full {
+                self.draft_view.time_full_frame(&self.gpu.queue);
+            }
             #[cfg(target_arch = "wasm32")]
             self.gpu
                 .queue
                 .on_submitted_work_done(crate::web::hide_loading);
         }
         self.needs_render = false;
+    }
+
+    /// Draws the viewport when it is out of date: lighter while the user moves
+    /// the view on a slow GPU, then again at full size once it has settled.
+    fn draw_viewport(&mut self, ctx: &egui::Context) {
+        if self.draft_view.is_timing() {
+            // Natively the frame's completion only arrives through a poll. A
+            // lost device reports through its own handler.
+            let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+        }
+        let moving = ctx.input(|i| {
+            i.pointer.any_down()
+                || i.smooth_scroll_delta != egui::Vec2::ZERO
+                || !i.keys_down.is_empty()
+        });
+        let now = web_time::Instant::now();
+        if let Some(drawing) = self.draft_view.next(now, self.needs_render, moving) {
+            self.render_preview(drawing);
+        }
+        if let Some(rest) = self.draft_view.settles_in(now) {
+            ctx.request_repaint_after(rest);
+        }
+        if self.draft_view.is_timing() {
+            ctx.request_repaint();
+        }
     }
 
     /// The export releases the preview's weather, so there is nothing
@@ -4215,11 +4246,8 @@ impl eframe::App for PlanetGenApp {
         if weather_busy {
             ctx.request_repaint();
         }
-        if self.needs_render
-            && self.export_handle.is_none()
-            && !self.gpu_failed.load(Ordering::Relaxed)
-        {
-            self.render_preview();
+        if self.export_handle.is_none() && !self.gpu_failed.load(Ordering::Relaxed) {
+            self.draw_viewport(ctx);
         }
         self.poll_turntable(ctx);
         // A drag or typed edit becomes one undo step when it ends.

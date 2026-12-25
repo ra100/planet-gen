@@ -30,6 +30,8 @@ behaviour).
 
 ### Changed
 
+- On a slow GPU the viewport draws at half size while you drag, zoom or move a
+  slider, and at full size as soon as the view settles.
 - Lava glow follows the volcanoes of the plates: rifts, chains above sinking
   plates and plumes. Before, every steep slope on land glowed.
 - Clouds follow the air pressure: above about 1.5 bar storms weaken, the tropical

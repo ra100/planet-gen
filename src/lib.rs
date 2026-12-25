@@ -2,6 +2,7 @@ pub mod app;
 pub mod atmosphere;
 pub mod cloud_synthesis;
 pub mod cube_sphere;
+pub mod draft_view;
 pub mod export;
 pub mod export_staging;
 #[cfg(any(test, target_arch = "wasm32"))]
