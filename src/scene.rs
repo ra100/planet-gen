@@ -39,11 +39,17 @@ pub fn derived(file: &PlanetFile) -> DerivedProperties {
     DerivedProperties::from_params_with(&planet_params(file), &surface_overrides(file))
 }
 
-/// Rainfall and strength of the rivers that carve the terrain.
-pub fn rivers(params: &PlanetParams, derived: &DerivedProperties, valleys: f32) -> Rivers {
+/// Rainfall and strength of the rivers and glaciers that carve the terrain.
+pub fn rivers(
+    params: &PlanetParams,
+    derived: &DerivedProperties,
+    valleys: f32,
+    glaciers: f32,
+) -> Rivers {
     Rivers {
         // Rivers need liquid water.
         strength: valleys.clamp(0.0, 2.0) * derived.liquid_water,
+        glaciers: glaciers.clamp(0.0, 2.0) * derived.liquid_water,
         seed: params.seed,
         base_temp_c: derived.base_temperature_c,
         axial_tilt_rad: params.axial_tilt_deg.to_radians(),

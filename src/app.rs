@@ -114,6 +114,7 @@ pub struct PlanetGenApp {
     num_continents: u32,       // target number of distinct landmasses (1-10)
     continent_size_variety: f32, // 0 = equal sizes, 1 = heavily skewed
     river_valleys: f32,        // depth of river valleys (0 = none)
+    glaciers: f32,             // depth of glacier troughs and fjords (0 = none)
     mantle_flow: bool,         // plates and hotspots follow a convecting mantle
     geologic_time_myr: f32,    // simulated plate history (0 = present-day plates only)
     surface: SurfaceOverrides, // atmosphere and surface history (None = physics model)
@@ -334,6 +335,7 @@ impl PlanetGenApp {
             mantle_flow: false,
             geologic_time_myr: 0.0,
             river_valleys: 1.0,
+            glaciers: 1.0,
             surface: SurfaceOverrides::default(),
             cloud_coverage: 0.5,
             cloud_seed: default_cloud_seed,
@@ -529,7 +531,13 @@ impl PlanetGenApp {
         // Rivers and then progressive erosion follow on later frames.
         self.erosion_terrain = Some(terrain);
         self.erosion_ocean_level = ocean_level;
-        self.rivers_due = scene::rivers(&self.params, &self.derived, self.river_valleys).flow();
+        self.rivers_due = scene::rivers(
+            &self.params,
+            &self.derived,
+            self.river_valleys,
+            self.glaciers,
+        )
+        .flow();
         self.erosion_remaining = if self.show_erosion {
             scene::preview_erosion_iterations(self.preview_resolution, self.erosion_iterations)
         } else {
@@ -562,7 +570,12 @@ impl PlanetGenApp {
             return;
         };
         let sea_level = self.erosion_ocean_level;
-        let rivers = scene::rivers(&self.params, &self.derived, self.river_valleys);
+        let rivers = scene::rivers(
+            &self.params,
+            &self.derived,
+            self.river_valleys,
+            self.glaciers,
+        );
         self.rivers_job = Some(Pending::compute(&self.egui_ctx, async move {
             let map = crate::rivers::carve_valleys(&mut terrain, sea_level, &rivers).await;
             (terrain, map)
@@ -1141,6 +1154,7 @@ impl PlanetGenApp {
                 0
             },
             river_valleys: self.river_valleys,
+            glaciers: self.glaciers,
             layers: ExportLayers {
                 height: self.export_height,
                 albedo: self.export_albedo,
@@ -1699,6 +1713,7 @@ impl PlanetGenApp {
             mantle_flow: self.mantle_flow,
             geologic_time_myr: self.geologic_time_myr,
             river_valleys: self.river_valleys,
+            glaciers: self.glaciers,
             pressure_override: self.surface.pressure_bar,
             tectonics_override: self.surface.tectonics,
             crater_age_override: self.surface.crater_age_gyr,
@@ -1777,6 +1792,7 @@ impl PlanetGenApp {
         self.num_continents = file.num_continents;
         self.continent_size_variety = file.continent_size_variety;
         self.river_valleys = file.river_valleys;
+        self.glaciers = file.glaciers;
         self.mantle_flow = file.mantle_flow;
         self.geologic_time_myr = file
             .geologic_time_myr
@@ -2533,6 +2549,19 @@ impl PlanetGenApp {
             Param::new(
                 "River valleys",
                 "How deep rivers cut on their way to the sea. 0 = none, 1 = Earth-like. Needs liquid water and rain",
+                1.0,
+            )
+            .with(2, ""),
+        ) {
+            self.needs_terrain = true;
+        }
+        if widgets::slider_row(
+            ui,
+            &mut self.glaciers,
+            0.0..=2.0,
+            Param::new(
+                "Glaciers",
+                "How deep the ice of past ice ages cut. It leaves troughs, lakes and fjords. 0 = none, 1 = Earth-like. Needs a sea and cold land",
                 1.0,
             )
             .with(2, ""),
@@ -4409,6 +4438,7 @@ mod tests {
             planet_name: planet_name.into(),
             erosion_iterations: 0,
             river_valleys: 0.0,
+            glaciers: 0.0,
             layers: ExportLayers {
                 height: true,
                 albedo: false,

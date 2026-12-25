@@ -141,3 +141,11 @@ fn surface_ocean_albedo(p: vec3<f32>, seed: u32, depth: f32, temp: f32) -> vec3<
     // blue terrain; open-ocean reflectance saturates quickly with depth.
     return mix(coastal, vec3<f32>(0.006, 0.020, 0.052), material_ramp(0.035, 0.15, depth));
 }
+
+// Ice of a valley glacier: bare and blue-grey low down, snowy higher up, with
+// dark bands of rubble (`grain`) where tributaries have merged.
+fn surface_glacier_albedo(temp: f32, grain: f32) -> vec3<f32> {
+    let snowy = material_ramp(2.0, -10.0, temp);
+    let ice = mix(vec3<f32>(0.50, 0.63, 0.71), vec3<f32>(0.88, 0.92, 0.96), snowy);
+    return ice * (1.0 - 0.14 * (1.0 - snowy) * material_ramp(0.1, 0.6, grain));
+}

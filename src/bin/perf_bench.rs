@@ -403,6 +403,7 @@ fn run_u2_8k() {
         planet_name: evidence.run_id.clone(),
         erosion_iterations: 25,
         river_valleys: 0.0,
+        glaciers: 0.0,
         layers,
         weather: WeatherSnapshot {
             seed: params.seed.wrapping_add(1000),

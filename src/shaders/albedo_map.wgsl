@@ -45,19 +45,19 @@ struct AlbedoParams {
 @group(0) @binding(0) var<storage, read> heightmap: array<f32>;
 @group(0) @binding(1) var<storage, read_write> albedo: array<vec4<f32>>;
 @group(0) @binding(2) var<uniform> params: AlbedoParams;
-// The river map's six faces, one after the other, packed as 2x8unorm in the
-// low half of each word; a single word on planets without rivers.
+// The river map's six faces, one after the other, packed as 4x8unorm;
+// a single word on planets without rivers.
 @group(0) @binding(3) var<storage, read> river_map: array<u32>;
 
-fn river_texel(cell: vec2<i32>, size: i32) -> vec2<f32> {
+fn river_texel(cell: vec2<i32>, size: i32) -> vec3<f32> {
     let at = clamp(cell, vec2<i32>(0), vec2<i32>(size - 1));
-    return unpack4x8unorm(river_map[(i32(params.face) * size + at.y) * size + at.x]).xy;
+    return unpack4x8unorm(river_map[(i32(params.face) * size + at.y) * size + at.x]).xyz;
 }
 
-// Banks and open water, filtered like the preview's cube map.
-fn sample_river(uv: vec2<f32>) -> vec2<f32> {
+// Banks, open water and glacier ice, filtered like the preview's cube map.
+fn sample_river(uv: vec2<f32>) -> vec3<f32> {
     let size = i32(round(sqrt(f32(arrayLength(&river_map) / 6u))));
-    if (size == 0) { return vec2<f32>(0.0); }
+    if (size == 0) { return vec3<f32>(0.0); }
     let place = uv * f32(size) - 0.5;
     let base = vec2<i32>(floor(place));
     let f = fract(place);
@@ -209,8 +209,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let moisture = compute_moisture(sphere_pos, height);
         let land_height = clamp((height - params.ocean_level) / max(1.0 - params.ocean_level, 0.01), 0.0, 1.0);
         let relief = albedo_relief(id.x, id.y, height, uv);
+        let river = sample_river(uv);
         surface_color = surface_land_albedo(sphere_pos, params.seed, mean_temp,
-            moisture, temp, land_height, relief.x, relief.y, params.ocean_fraction, sample_river(uv));
+            moisture, temp, land_height, relief.x, relief.y, params.ocean_fraction, river.xy);
         surface_color = surface_sand_seas(surface_color, sphere_pos, params.seed, land_height,
             relief.x, params.ocean_fraction, params.rocky_dust);
         let snow = material_ramp(0.34, 0.82, land_height) * material_ramp(2.0, -14.0, temp)
@@ -227,6 +228,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             snow_cover *= 1.0 - params.rocky_regolith;
         }
         surface_color = mix(surface_color, snow_color + vec3<f32>(color_var * 0.012), snow_cover);
+        surface_color = mix(surface_color, surface_glacier_albedo(temp, color_var), river.z);
     }
     var ice_albedo = mix(vec3<f32>(0.56, 0.72, 0.82), vec3<f32>(0.90, 0.93, 0.96), cap.snow)
         + vec3<f32>(color_var * 0.012);

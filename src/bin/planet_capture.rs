@@ -167,7 +167,12 @@ fn capture(
     let started = std::time::Instant::now();
     let mut terrain = compute.generate_params(gpu, &plates, res, &tp);
     println!("{name}: terrain {:.1}s", started.elapsed().as_secs_f32());
-    let rivers = scene::rivers(&scene::planet_params(file), &derived, file.river_valleys);
+    let rivers = scene::rivers(
+        &scene::planet_params(file),
+        &derived,
+        file.river_valleys,
+        file.glaciers,
+    );
     let river_map = pollster::block_on(planet_gen::rivers::carve_valleys(
         &mut terrain,
         terrain_ocean_level,
@@ -450,6 +455,7 @@ fn export(gpu: &GpuContext, out: &str, name: &str, file: &PlanetFile, face_resol
             0
         },
         river_valleys: file.river_valleys,
+        glaciers: file.glaciers,
         layers: ExportLayers {
             height: false,
             albedo: true,

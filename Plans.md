@@ -526,3 +526,12 @@ Small, independent improvements before the next long feature, in order of effort
 | 22.16 | Small: the emission map holds magma and the lava glow of plate boundaries, lit from the star's direction in the view | `exported_magma_glows_below_the_star`, `the_star_stands_over_the_point_that_faces_the_light`, `tile_local_gpu_maps_match_monolithic_output` | 22.15 | cc:完了 |
 | 22.17 | Medium: VOLCANIC lights up whole continents, because its glow follows any steep ground; follow the real plate boundaries instead | Glow only along boundaries, preview and export alike | - | cc:完了 |
 | 22.14 | Large: mantle convection (9c, `mantle.rs`), [plan](docs/plans/2026-12-25-001-feat-mantle-convection-plan.md) | `plates_open_over_hot_rock_and_close_over_cold_rock`, `plume_volcanoes_trail_along_the_motion_of_their_plate`, `continents_drift_over_a_living_mantle`, `without_mantle_flow_plates_are_as_before` | - | cc:完了 |
+
+## Phase 23: Ice and Air
+
+R's order of 2026-12-25: glaciers and fjords, then the composition of the atmosphere.
+
+| Task | 内容 | DoD | Depends | Status |
+|------|------|-----|---------|--------|
+| 23.1 | Glaciers, fjords and lakes (`rivers/glaciers.rs`), [plan](docs/plans/2026-12-25-002-feat-glaciers-plan.md) | `ice_opens_fjords_and_leaves_lakes_above_the_sea`, `snow_outlasts_the_summer_near_the_poles_and_on_high_ground`, `hot_worlds_have_no_ice_age`; EARTH with Glaciers 0 identical to the byte | 22.12 | cc:完了 |
+| 23.2 | Atmosphere composition: choose gases and their concentrations | Gases set temperature, sky colour and pressure | 23.1 | cc:TODO |
