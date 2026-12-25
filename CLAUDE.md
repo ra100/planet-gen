@@ -77,6 +77,7 @@ Cloud synthesis (`cloud_synthesis` strength, Clouds > Structure) rebuilds each c
 - Atmosphere strength from escape velocity + greenhouse feedback
 - MMSN isolation mass for plausibility warnings
 - Bimodal elevation (continental +0.3, oceanic -0.4)
+- Circulation follows air pressure (`climate_*` in `climate.wgsl`, neutral at 1 bar): cell width, jets, contrast, rain
 - Cosmic shoreline atmospheric escape; no liquid water below the triple point (6.1 mbar)
 - Stagnant-lid worlds: Pike crater morphometry, Neukum chronology, basins, maria, shields (`rocky.wgsl`)
 

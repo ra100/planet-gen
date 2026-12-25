@@ -218,8 +218,8 @@ fn transport_substeps(resolution: u32) -> f32 {
 }
 
 fn temperature_at(pos: vec3<f32>) -> f32 {
-    return climate_temperature(pos, sample_height(pos), params.ocean_level,
-        params.base_temp_c, params.axial_tilt_rad, params.season);
+    return climate_air_temperature(pos, sample_height(pos), params.ocean_level,
+        params.base_temp_c, params.axial_tilt_rad, params.season, params.surface_pressure_bar);
 }
 
 // Terrain selects where transported marine vapor can settle into a calm deck.
@@ -424,13 +424,11 @@ fn terrain_transect(pos: vec3<f32>, wind_dir: vec3<f32>, wind_speed: f32) -> Ter
 
 fn land_canopy(pos: vec3<f32>, continentality: f32, rain_shadow: f32) -> f32 {
     let elevation_km = max(sample_height(pos) - params.ocean_level, 0.0) * 5.0;
-    let rotation_ratio = max(abs(params.rotation_rate_rad_s) / 0.00007292116, 0.1);
-    var hadley_lat = min(30.0 / pow(rotation_ratio, 0.3), 70.0);
-    hadley_lat += select(1.5 - clamp(params.base_temp_c - 21.0, 0.0, 14.0) * 0.25,
-        clamp(params.base_temp_c - 15.0, -20.0, 6.0) * 0.25, params.base_temp_c <= 21.0);
-    let polar_lat = min(60.0 / pow(rotation_ratio, 0.2), 80.0);
+    let rotation_ratio = abs(params.rotation_rate_rad_s) / 0.00007292116;
+    let hadley_lat = climate_hadley_edge(rotation_ratio, params.base_temp_c, params.surface_pressure_bar);
+    let polar_lat = climate_subpolar_low(rotation_ratio, params.surface_pressure_bar);
     let land_moisture = climate_regional_moisture(pos, climate_latitude(pos, params.axial_tilt_rad),
-        clamp(hadley_lat, 5.0, 75.0), polar_lat, params.surface_seed, params.ocean_fraction)
+        hadley_lat, polar_lat, params.surface_seed, params.ocean_fraction)
         * mix(1.0, 0.55, smooth_step(0.1, 0.7, continentality))
         * (1.0 - rain_shadow * 0.55) * pow(max(params.surface_pressure_bar, 0.05), -0.5);
     let thawed = smoothstep(-15.0, -6.0, temperature_at(pos));
@@ -912,7 +910,10 @@ fn advance_state(pos: vec3<f32>, provenance_mass: f32, enable_vertical: bool) ->
     let divergence_west_wind = textureSampleLevel(wind_tex, spinup_sampler, normalize(pos - east * diagnostic_step), 0.0).xyz * forcing_scale;
     let divergence_north_wind = textureSampleLevel(wind_tex, spinup_sampler, normalize(pos + north * diagnostic_step), 0.0).xyz * forcing_scale;
     let divergence_south_wind = textureSampleLevel(wind_tex, spinup_sampler, normalize(pos - north * diagnostic_step), 0.0).xyz * forcing_scale;
-    let divergence = (dot(divergence_east_wind - divergence_west_wind, east) + dot(divergence_north_wind - divergence_south_wind, north)) / (2.0 * diagnostic_step);
+    // A slow ascent in heavy air still cools its parcel to saturation, it only
+    // takes longer: lift and descent count against the planet's own overturning.
+    let divergence = (dot(divergence_east_wind - divergence_west_wind, east) + dot(divergence_north_wind - divergence_south_wind, north))
+        / (2.0 * diagnostic_step * climate_overturning(params.surface_pressure_bar));
     let wind_dx = (divergence_east_wind - divergence_west_wind) / (2.0 * diagnostic_step);
     let wind_dy = (divergence_north_wind - divergence_south_wind) / (2.0 * diagnostic_step);
     // Symmetric strain stretches filaments; rigid rotation does not. Reuse the
@@ -1148,7 +1149,7 @@ fn advance_state(pos: vec3<f32>, provenance_mass: f32, enable_vertical: bool) ->
         let final_convective_eligibility = budgets.source_envelope * physical_convective_eligibility;
         let deep_fraction = clamp(
             physical_convective_eligibility * (0.30 + catalyst * 0.45)
-                * phase_rainout_modulation(pos),
+                * climate_convection(params.surface_pressure_bar) * phase_rainout_modulation(pos),
             0.0,
             0.75,
         );
@@ -1192,9 +1193,11 @@ fn advance_state(pos: vec3<f32>, provenance_mass: f32, enable_vertical: bool) ->
         // A descending parcel warms and regains vapor capacity. Use the same
         // local capacity as condensation so unsupported trails can dissolve
         // without evaporating cloud cores that are still being lifted.
+        // A heavy column cools slowly, so its descent dries the air more slowly.
+        let drying = climate_contrast(params.surface_pressure_bar);
         let subsidence = smooth_step(0.02, 0.30, divergence);
         let evaporation = min(state.y, max(q_lcl - state.x, 0.0)
-            * (0.012 + subsidence * 0.12) * step_fraction);
+            * (0.012 + subsidence * 0.12) * drying * step_fraction);
         state.x += evaporation;
         state.y -= evaporation;
         let p_low_evaporation = proportional_transfer(state.y + evaporation, aux.z, evaporation);
@@ -1224,7 +1227,7 @@ fn advance_state(pos: vec3<f32>, provenance_mass: f32, enable_vertical: bool) ->
         let entrainment = 0.25 + 0.75 * smooth_step(0.5, 4.0, strain);
         let edge_evaporation = min(min(cloud_water, max(q_sat - state.x, 0.0)),
             exposed_water * smooth_step(0.006, 0.06, cloud_water) * dry_air
-                * (1.0 - catalyst) * entrainment * step_fraction);
+                * (1.0 - catalyst) * entrainment * drying * step_fraction);
         let low_edge = edge_evaporation * low_water / max(cloud_water, 0.0001);
         let deep_edge = edge_evaporation - low_edge;
         let p_low_edge = proportional_transfer(state.y, aux.z, low_edge);
@@ -1244,7 +1247,8 @@ fn advance_state(pos: vec3<f32>, provenance_mass: f32, enable_vertical: bool) ->
         let organizing_eligibility = thermal * smooth_step(0.10, 0.20, organizing_lift)
             * smooth_step(0.12, 0.75, organizing_lift) * humidity_gate;
         let organizing = smooth_step(0.0, CATALYST_TARGET_ORGANIZING_ELIGIBILITY, organizing_eligibility);
-        let target_deep_fraction = clamp(0.30 * physical_convective_eligibility + CATALYST_TARGET_SHARE_ALPHA * catalyst_activation * organizing, 0.0, CATALYST_TARGET_SHARE_MAX);
+        let target_deep_fraction = clamp((0.30 * physical_convective_eligibility + CATALYST_TARGET_SHARE_ALPHA * catalyst_activation * organizing)
+            * climate_convection(params.surface_pressure_bar), 0.0, CATALYST_TARGET_SHARE_MAX);
         let deep_demand = min(vapor_excess + state.y, max(target_deep_fraction * total_condensate - state.z, 0.0));
         let transfer = (1.0 - exp(-CATALYST_TARGET_TRANSFER_K * catalyst_activation * step_fraction)) * deep_demand;
         let vapor_transfer = min(vapor_excess, transfer);
@@ -1304,7 +1308,8 @@ fn advance_state(pos: vec3<f32>, provenance_mass: f32, enable_vertical: bool) ->
             condensate,
             (max(condensate - q_sat * effective_relative_humidity_target, 0.0) * 0.22
                 + state.z * (0.01 + 0.08 * thermal)
-                + state.y * low_dissipation) * step_fraction,
+                + state.y * low_dissipation)
+                * climate_water_cycle(params.surface_pressure_bar) * step_fraction,
         );
         let rainout_scale = rainout / max(condensate, 0.0001);
         // Explicit rain sink: only c_low/c_deep (and their source ownership)

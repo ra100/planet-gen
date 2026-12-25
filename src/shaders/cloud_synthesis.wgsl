@@ -94,6 +94,7 @@ struct CloudSystem {
 struct CloudSynthesisData {
     control: vec4<f32>,
     climate: vec4<f32>,
+    // Dense-air share, and the share of it that superrotates.
     air: vec4<f32>,
     systems: array<CloudSystem, 48>,
 }
@@ -113,7 +114,9 @@ fn cs_wind() -> f32 {
 // fast rotators draw cloud into narrow zonal bands, slow ones into broad,
 // rounder patterns.
 fn cs_banding() -> f32 {
-    return clamp(sqrt(max(cloud_synthesis.climate.w, 0.0)), 0.5, 2.0);
+    // Heavy air narrows the jets the way a faster rotation does.
+    let rotation = max(cloud_synthesis.climate.w, 0.0);
+    return clamp(sqrt(rotation) / climate_cell_scale(rotation, uniforms.atm_pressure), 0.5, 2.0);
 }
 
 // Share of the dense-air regime (dense_air in cloud_synthesis.rs): 0 on Earth.
@@ -636,7 +639,8 @@ fn cs_advect(p: vec3<f32>) -> CsSynoptic {
     let dt = 1.0 / f32(CS_FLOW_STEPS);
     // Narrower jets on fast rotators; their shear grows with the wind.
     let jet_width = CS_JET_WIDTH_DEG / cs_banding();
-    let wind = cs_wind();
+    // Heavy air is stirred by weaker jets.
+    let wind = cs_wind() * climate_contrast(uniforms.atm_pressure);
     // Tropical cyclones wind the noise into their vortex: a rotation about
     // the centre that grows toward it shears features into curved arcs, the
     // way the vortex's differential rotation draws real cloud into bands.
@@ -660,9 +664,10 @@ fn cs_advect(p: vec3<f32>) -> CsSynoptic {
         let jet_offset = (alat - track) / jet_width;
         let lag = wind * (CS_JET_ANGLE * (1.0 - exp(-jet_offset * jet_offset))
             + CS_EASTERLY_ANGLE * smooth_step(subpolar - 4.0, subpolar + 8.0, alat))
-            // Dense air superrotates as a whole, its angular speed growing
-            // poleward: streaks trail away from the equator as on Venus.
-            - cs_dense() * 2.4 * pow(sin(alat / 57.29578), 2.0);
+            // Dense air on a slow rotator superrotates as a whole, its angular
+            // speed growing poleward: streaks trail away from the equator as on
+            // Venus.
+            - cloud_synthesis.air.y * 2.4 * pow(sin(alat / 57.29578), 2.0);
         var next = cs_rotate(q, pole, lag * dt);
         for (var i = 0u; i < count; i++) {
             let system = cloud_synthesis.systems[i];
@@ -948,13 +953,16 @@ fn cs_synthesize(p: vec3<f32>, footprint: f32, solver: vec4<f32>, solver_geometr
         street_axis = flow / flow_speed;
         street = 1.0 + 1.2 * smooth_step(0.1, 0.8, flow_speed) * min(cs_wind(), 2.5);
     }
-    let temperature = climate_temperature(p, height, uniforms.ocean_level, uniforms.base_temp_c,
-        uniforms.axial_tilt_rad, uniforms.season);
+    let temperature = climate_air_temperature(p, height, uniforms.ocean_level, uniforms.base_temp_c,
+        uniforms.axial_tilt_rad, uniforms.season, uniforms.atm_pressure);
     let season_sign = clamp((uniforms.season - 0.5) * 2.0, -1.0, 1.0);
     let local_summer = season_sign * sign(lat + 1.0e-4) * clamp(uniforms.axial_tilt_rad / 0.4091, 0.0, 1.5);
     // ITCZ: the wind field's thermal trough (seasonal, monsoonal over land).
-    let itcz = 5.0 * season_sign * (uniforms.axial_tilt_rad / 0.4084)
-        + snoise(p * 1.5 + noise_seed_offset(seed, 10u)) * 5.0 + continentality * 15.0 * season_sign;
+    let swing = climate_contrast(uniforms.atm_pressure);
+    let itcz = 5.0 * season_sign * swing * (uniforms.axial_tilt_rad / 0.4084)
+        + snoise(p * 1.5 + noise_seed_offset(seed, 10u)) * 5.0
+            * climate_cell_scale(cloud_synthesis.climate.w, uniforms.atm_pressure)
+        + continentality * 15.0 * season_sign * swing;
     let d_itcz = lat - itcz;
     let w_itcz = exp(-0.5 * (d_itcz / 2.8) * (d_itcz / 2.8));
     let w_tropics = exp(-0.5 * (d_itcz / 10.0) * (d_itcz / 10.0));

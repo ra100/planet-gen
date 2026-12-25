@@ -149,8 +149,8 @@ fn physical_latitude(pos: vec3<f32>) -> f32 {
 }
 
 fn temperature_at(pos: vec3<f32>) -> f32 {
-    return climate_temperature(pos, sample_height(pos), params.ocean_level,
-        params.base_temp_c, params.axial_tilt_rad, params.season);
+    return climate_air_temperature(pos, sample_height(pos), params.ocean_level,
+        params.base_temp_c, params.axial_tilt_rad, params.season, params.surface_pressure_bar);
 }
 
 fn convective_catalyst(pos: vec3<f32>) -> f32 {

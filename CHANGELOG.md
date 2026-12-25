@@ -34,8 +34,12 @@ behaviour).
   slider, and at full size as soon as the view settles.
 - Lava glow follows the volcanoes of the plates: rifts, chains above sinking
   plates and plumes. Before, every steep slope on land glowed.
-- Clouds follow the air pressure: above about 1.5 bar storms weaken, the tropical
-  belt widens and broken cloud closes into thick decks streaked by the wind.
+- Winds and weather follow the air pressure. Thick air blows slower, in more and
+  narrower belts, with less contrast between equator and poles, smaller storms,
+  less rain and longer-lived cloud. Thin air has fewer, wider belts, stronger
+  seasons and clearer skies. Earth's weather at 1 bar stays the same.
+- Clouds follow the air pressure: above about 1.5 bar storms weaken and broken
+  cloud closes into thick decks streaked by the wind.
 - Weather fronts meander and break up along their tails instead of ending in
   straight white bars, and thick cloud shows thinner and denser parts, in the
   preview and in exported clouds.
