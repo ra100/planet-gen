@@ -25,6 +25,7 @@ src/
   atmosphere.rs   — Sky tables: sunlight, multiple scattering and skylight for the preview shader
   rivers.rs       — Drainage network of the whole planet: carves valleys, draws the river map
   rivers/mesh.rs  — Evenly scattered points that rivers run between, so that they follow no grid
+  rivers/rain.rs  — Vapor that drifts from the sea with the weather simulation's winds: rain shadows, dry interiors
   rivers/glaciers.rs — Ice-age glaciers on that network: troughs, fjords, lakes, today's valley glaciers
   gullies.rs      — Fine ridges and gullies on an export's terrain, the same as on the preview's close-up tiles
   gases.rs        — Gas mix of the air: greenhouse, scale height, scattering, ozone, smog

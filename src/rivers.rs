@@ -14,9 +14,11 @@
 
 mod glaciers;
 mod mesh;
+mod rain;
 
 use glaciers::Glaciers;
 use mesh::Mesh;
+pub use rain::Winds;
 
 use crate::climate::{hadley_edge_deg, subpolar_low_deg, temperature_contrast, water_cycle};
 use crate::cube_sphere::cube_to_sphere;
@@ -37,6 +39,8 @@ pub struct Rivers {
     pub ocean_fraction: f32,
     /// Heavy air evens out temperatures, narrows the rain belts and rains less.
     pub surface_pressure_bar: f32,
+    /// Relative to Earth. Moves the rain belts.
+    pub rotation_rate: f32,
 }
 
 impl Rivers {
@@ -333,15 +337,26 @@ struct Climate {
     rain: f32,
 }
 
-/// Rain follows the erosion shader's belts without their regional noise.
-fn climate(direction: [f32; 3], height: f32, sea_level: f32, rivers: &Rivers) -> Climate {
+/// Rain follows the belts of `climate.wgsl` without their regional noise.
+/// `wetness` is the share that the winds bring, see [`rain::wetness`].
+fn climate(
+    direction: [f32; 3],
+    height: f32,
+    sea_level: f32,
+    wetness: f32,
+    rivers: &Rivers,
+) -> Climate {
     let pole =
         direction[1] * rivers.axial_tilt_rad.cos() + direction[2] * rivers.axial_tilt_rad.sin();
     let latitude = pole.clamp(-1.0, 1.0).asin().abs();
     let degrees = latitude.to_degrees();
     let belt = |centre: f32, width: f32| (-(degrees - centre).powi(2) / width).exp();
-    let dry = hadley_edge_deg(1.0, 15.0, rivers.surface_pressure_bar);
-    let polar = subpolar_low_deg(1.0, rivers.surface_pressure_bar);
+    let dry = hadley_edge_deg(
+        rivers.rotation_rate,
+        rivers.base_temp_c,
+        rivers.surface_pressure_bar,
+    );
+    let polar = subpolar_low_deg(rivers.rotation_rate, rivers.surface_pressure_bar);
     let belts = (200.0 * belt(0.0, 200.0) - 80.0 * belt(dry, 60.0)
         + 90.0 * belt((dry + polar) * 0.5, 200.0)
         + 90.0
@@ -354,7 +369,7 @@ fn climate(direction: [f32; 3], height: f32, sea_level: f32, rivers: &Rivers) ->
     Climate {
         latitude,
         temperature,
-        rain: 7.0 * belts * supply * water_cycle(rivers.surface_pressure_bar),
+        rain: 7.0 * wetness * belts * supply * water_cycle(rivers.surface_pressure_bar),
     }
 }
 
@@ -369,10 +384,16 @@ fn thermal_drop(angle: f32, rivers: &Rivers) -> f32 {
 /// Annual runoff in units of 400 mm, a little over Earth's mean. What warmth
 /// evaporates (Turc-Pike) never reaches a river, so deserts have few of their
 /// own. Frozen ground sheds none.
-fn annual_runoff(direction: [f32; 3], height: f32, sea_level: f32, rivers: &Rivers) -> f32 {
+fn annual_runoff(
+    direction: [f32; 3],
+    height: f32,
+    sea_level: f32,
+    wetness: f32,
+    rivers: &Rivers,
+) -> f32 {
     let Climate {
         temperature, rain, ..
-    } = climate(direction, height, sea_level, rivers);
+    } = climate(direction, height, sea_level, wetness, rivers);
     let evaporation = (50.0 * (temperature + 5.0)).max(50.0);
     let evaporated = rain / (1.0 + (rain / evaporation).powi(2)).sqrt();
     (rain - evaporated) / 400.0 * smoothstep(-12.0, 4.0, temperature)
@@ -391,15 +412,17 @@ async fn carve(
     mesh: &Mesh,
     heights: &[f32],
     sea_level: f32,
+    wetness: &[f32],
     rivers: &Rivers,
     pacer: &mut Pacer,
 ) -> Carved {
     let runoff: Vec<f32> = heights
         .iter()
         .zip(&mesh.points)
-        .map(|(&height, &direction)| {
+        .zip(wetness)
+        .map(|((&height, &direction), &wetness)| {
             if rivers.strength > 0.0 {
-                annual_runoff(direction, height, sea_level, rivers)
+                annual_runoff(direction, height, sea_level, wetness, rivers)
             } else {
                 0.0
             }
@@ -549,9 +572,15 @@ impl RiverNetwork {
     pub const RELIEF_RESOLUTION: u32 = 768;
 
     /// Lets water and ice run over `relief`, the planet's untouched terrain at
-    /// [`Self::RELIEF_RESOLUTION`]. `None` on worlds without liquid water.
-    pub async fn trace(relief: &TectonicTerrain, sea_level: f32, rivers: &Rivers) -> Option<Self> {
-        Self::trace_on_grid(RESOLUTION, relief, sea_level, rivers).await
+    /// [`Self::RELIEF_RESOLUTION`]. Without `winds` every place gets the rain of
+    /// its latitude. `None` on worlds without liquid water.
+    pub async fn trace(
+        relief: &TectonicTerrain,
+        sea_level: f32,
+        rivers: &Rivers,
+        winds: Option<&Winds>,
+    ) -> Option<Self> {
+        Self::trace_on_grid(RESOLUTION, relief, sea_level, rivers, winds).await
     }
 
     async fn trace_on_grid(
@@ -559,6 +588,7 @@ impl RiverNetwork {
         relief: &TectonicTerrain,
         sea_level: f32,
         rivers: &Rivers,
+        winds: Option<&Winds>,
     ) -> Option<Self> {
         if !rivers.flow() {
             return None;
@@ -573,14 +603,19 @@ impl RiverNetwork {
             .map(|&point| relief.height_at(point))
             .collect();
         pacer.pause_if_due().await;
-        let carved = carve(&mesh, &heights, sea_level, rivers, &mut pacer).await;
+        let wetness = match winds {
+            Some(winds) => rain::wetness(&mesh, relief, sea_level, winds, &mut pacer).await,
+            None => vec![1.0; heights.len()],
+        };
+        pacer.pause_if_due().await;
+        let carved = carve(&mesh, &heights, sea_level, &wetness, rivers, &mut pacer).await;
         pacer.pause_if_due().await;
         let valleys: Vec<f32> = heights
             .iter()
             .zip(&carved.change)
             .map(|(height, change)| height + change)
             .collect();
-        let glaciers = Glaciers::new(&mesh, &valleys, sea_level, rivers);
+        let glaciers = Glaciers::new(&mesh, &valleys, sea_level, &wetness, rivers);
         pacer.pause_if_due().await;
         let land = match &glaciers {
             Some(glaciers) => glaciers.sea.iter().map(|sea| !sea).collect(),
@@ -1062,6 +1097,7 @@ mod tests {
         axial_tilt_rad: 0.41,
         ocean_fraction: 0.7,
         surface_pressure_bar: 1.0,
+        rotation_rate: 1.0,
     };
 
     /// A lumpy continent around +X that spreads over five cube faces, with
@@ -1086,7 +1122,7 @@ mod tests {
     }
 
     pub(super) fn carve_on_grid(terrain: &mut TectonicTerrain, rivers: &Rivers) {
-        let network = RiverNetwork::trace_on_grid(65, terrain, 0.0, rivers);
+        let network = RiverNetwork::trace_on_grid(65, terrain, 0.0, rivers, None);
         if let Some(network) = pollster::block_on(network) {
             network.carve(terrain);
         }
@@ -1171,7 +1207,13 @@ mod tests {
     fn runoff_is_rich_in_the_tropics_and_scarce_in_deserts() {
         let at = |latitude: f32, rivers: &Rivers| {
             let latitude = latitude.to_radians();
-            annual_runoff([latitude.cos(), latitude.sin(), 0.0], 0.05, 0.0, rivers)
+            annual_runoff(
+                [latitude.cos(), latitude.sin(), 0.0],
+                0.05,
+                0.0,
+                1.0,
+                rivers,
+            )
         };
         let earth = Rivers {
             axial_tilt_rad: 0.0,
@@ -1272,7 +1314,7 @@ mod tests {
     fn valleys_do_not_depend_on_the_resolution() {
         let (mut coarse, mut fine) = (terrain(129), terrain(257));
         let (coarse_before, fine_before) = (coarse.clone(), fine.clone());
-        let network = RiverNetwork::trace_on_grid(65, &coarse, 0.0, &EARTH);
+        let network = RiverNetwork::trace_on_grid(65, &coarse, 0.0, &EARTH, None);
         let network = pollster::block_on(network).expect("a world with rivers");
         network.carve(&mut coarse);
         network.carve(&mut fine);

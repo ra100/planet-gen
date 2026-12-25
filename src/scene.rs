@@ -7,7 +7,9 @@ use crate::planet_file::PlanetFile;
 use crate::plates::PlateGenParams;
 use crate::preview::{GiantUniforms, PreviewUniforms, RockyUniforms};
 use crate::rivers::Rivers;
-use crate::terrain_compute::{RockyTerrainParams, TerrainGenerationParams};
+use crate::terrain_compute::{
+    RockyTerrainParams, TerrainGenerationParams, earth_relative_rotation_rate,
+};
 use crate::weather::{WeatherSnapshot, transport_resolution};
 
 pub fn planet_params(file: &PlanetFile) -> PlanetParams {
@@ -56,6 +58,7 @@ pub fn rivers(
         axial_tilt_rad: params.axial_tilt_deg.to_radians(),
         ocean_fraction: derived.ocean_fraction,
         surface_pressure_bar: derived.surface_pressure_bar,
+        rotation_rate: earth_relative_rotation_rate(derived.rotation_rate_rad_s),
     }
 }
 

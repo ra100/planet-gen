@@ -4405,7 +4405,10 @@ async fn export_planet(
                 &terrain_params,
             )
             .await?;
-        RiverNetwork::trace(&relief, ocean_level, &rivers).await
+        let winds = WindFieldPipeline::new(gpu)?
+            .prevailing_winds(gpu, &relief, ocean_level, &rivers)
+            .await?;
+        RiverNetwork::trace(&relief, ocean_level, &rivers, Some(&winds)).await
     } else {
         None
     };

@@ -272,7 +272,12 @@ fn file_planet(gpu: &GpuContext, path: &str) -> Planet {
         file.glaciers,
     );
     // The preview has the resolution that rivers are traced on.
-    let network = RiverNetwork::trace(&terrain, terrain_ocean_level, &rivers);
+    let winds = rivers.flow().then(|| {
+        let pipeline = WindFieldPipeline::new(gpu).expect("create wind pipeline");
+        let winds = pipeline.prevailing_winds(gpu, &terrain, terrain_ocean_level, &rivers);
+        pollster::block_on(winds).expect("prevailing winds")
+    });
+    let network = RiverNetwork::trace(&terrain, terrain_ocean_level, &rivers, winds.as_ref());
     if let Some(network) = pollster::block_on(network) {
         network.carve(&mut terrain);
     }

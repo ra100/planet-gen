@@ -1,5 +1,6 @@
 use crate::gpu::GpuContext;
 use crate::plates::PlateGpu;
+use crate::rivers::{Rivers, Winds};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
@@ -1851,6 +1852,7 @@ pub struct WindField {
     pub resolution: u32,
 }
 
+#[derive(Clone)]
 pub struct WindFieldPipeline {
     pipeline: wgpu::ComputePipeline,
     bind_group_layout: wgpu::BindGroupLayout,
@@ -2396,6 +2398,7 @@ impl WindFieldPipeline {
         clippy::too_many_arguments,
         reason = "terrain passes take the GPU context, grid layout and generation inputs explicitly"
     )]
+    /// Returns the wind as three floats per texel, for those who read it back.
     pub fn generate_gpu(
         &self,
         gpu: &GpuContext,
@@ -2409,7 +2412,7 @@ impl WindFieldPipeline {
         base_temp_c: f32,
         atm_pressure: f32,
         wind_scale: f32,
-    ) {
+    ) -> wgpu::Buffer {
         textures
             .nearly_all_ocean
             .set(terrain_is_nearly_all_ocean(terrain, ocean_level));
@@ -2448,7 +2451,7 @@ impl WindFieldPipeline {
         let wind = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("wind output"),
             size: (total * 3 * std::mem::size_of::<f32>()) as u64,
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
 
@@ -2541,6 +2544,59 @@ impl WindFieldPipeline {
                 &textures.wind_continentality_storage,
             );
         }
+        wind
+    }
+
+    /// Winds that carry rain over the untouched relief, at both solstices. They
+    /// follow the planet alone, not the settings of its clouds, so that moving
+    /// a cloud slider leaves the rivers where they are.
+    pub async fn prevailing_winds(
+        &self,
+        gpu: &GpuContext,
+        relief: &TectonicTerrain,
+        sea_level: f32,
+        rivers: &Rivers,
+    ) -> Result<Winds, String> {
+        let resolution = Winds::RESOLUTION;
+        let textures = self.create_textures(gpu, resolution, relief, sea_level);
+        let staged = [0.0, 1.0].map(|season| {
+            let wind = self.generate_gpu(
+                gpu,
+                relief,
+                &textures,
+                rivers.seed,
+                sea_level,
+                rivers.axial_tilt_rad,
+                season,
+                rivers.rotation_rate,
+                rivers.base_temp_c,
+                rivers.surface_pressure_bar,
+                1.0,
+            );
+            let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("prevailing wind staging"),
+                size: wind.size(),
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(&wind, 0, &staging, 0, wind.size());
+            gpu.queue.submit(std::iter::once(encoder.finish()));
+            staging
+        });
+        drop(textures);
+        let mut seasons = [Vec::new(), Vec::new()];
+        for (season, staging) in seasons.iter_mut().zip(staged) {
+            crate::gpu::map_read(gpu, staging.slice(..), None)
+                .await
+                .map_err(|error| format!("prevailing winds: {error}"))?;
+            let mapped = staging.slice(..).get_mapped_range();
+            *season = bytemuck::cast_slice(&mapped).to_vec();
+        }
+        Ok(Winds {
+            resolution,
+            seasons,
+        })
     }
 
     fn readback_1c(&self, gpu: &GpuContext, buf: &wgpu::Buffer, total: usize) -> Vec<f32> {
@@ -2601,6 +2657,53 @@ mod tests {
             }),
             resolution,
         }
+    }
+
+    #[test]
+    fn prevailing_winds_blow_from_the_east_in_the_tropics_and_turn_with_the_seasons_gpu() {
+        let gpu = GpuContext::new().unwrap();
+        let resolution = 129;
+        let relief = TectonicTerrain {
+            faces: std::array::from_fn(|_| vec![-0.5; resolution * resolution]),
+            resolution: resolution as u32,
+        };
+        let earth = Rivers {
+            strength: 1.0,
+            glaciers: 0.0,
+            seed: 42,
+            base_temp_c: 15.0,
+            axial_tilt_rad: 0.41,
+            ocean_fraction: 0.7,
+            surface_pressure_bar: 1.0,
+            rotation_rate: 1.0,
+        };
+        let pipeline = WindFieldPipeline::new(&gpu).unwrap();
+        let winds = pollster::block_on(pipeline.prevailing_winds(&gpu, &relief, 0.0, &earth));
+        let winds = winds.expect("winds");
+        let size = winds.resolution as usize;
+        let axis = [0.0, earth.axial_tilt_rad.cos(), earth.axial_tilt_rad.sin()];
+        for season in &winds.seasons {
+            assert_eq!(season.len(), 6 * size * size);
+            let (mut eastward, mut count) = (0.0, 0);
+            for (index, wind) in season.iter().enumerate() {
+                let place = |index: usize| index as f32 / (size - 1) as f32;
+                let (u, v) = (place(index % size), place(index / size % size));
+                let at = crate::cube_sphere::cube_to_sphere((index / (size * size)) as u32, u, v);
+                let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                assert!(dot(*wind, at).abs() < 0.01 && dot(*wind, *wind) < 1.01);
+                if dot(axis, at).abs() < 0.1 {
+                    let east = [
+                        axis[1] * at[2] - axis[2] * at[1],
+                        axis[2] * at[0],
+                        -axis[1] * at[0],
+                    ];
+                    eastward += dot(*wind, east);
+                    count += 1;
+                }
+            }
+            assert!(eastward / (count as f32) < -0.3, "trade winds blow west");
+        }
+        assert_ne!(winds.seasons[0], winds.seasons[1]);
     }
 
     #[test]
