@@ -1298,10 +1298,52 @@ fn height_color(h: f32, ocean_level: f32) -> vec3<f32> {
 }
 
 // ---- Terrain normal from height cubemap ----
+// Steepest slope the lighting shows.
+const STEEPEST_RELIEF: f32 = 1.2;
+// Slopes that carry the light and shade seen from orbit are a few hundred
+// metres long, far finer than the height map.
+const LIT_RELIEF_KM: f32 = 0.25;
+// Whole mountain ranges, in steps of the finest slope.
+const RANGE_STEPS: f32 = 4.0;
+// Share of the unresolved relief on ground at sea level.
+const PLAINS_RELIEF: f32 = 0.35;
+// Turns of 15 and 45 degrees keep the slope samples off the lines of the
+// height map and spread them over twelve directions.
+const FINE_RING: vec2<f32> = vec2<f32>(0.9659258, 0.2588190);
+const RANGE_RING: vec2<f32> = vec2<f32>(0.7071068, 0.7071068);
+
+// Eroded land is rough at every scale: over a distance d its height changes by
+// about d^0.5 (Hurst exponent 0.5), so slopes grow as d^-0.5 when the ruler
+// shrinks. Restores the slope that a step this long averages away.
+fn unresolved_relief_gain(step: f32) -> f32 {
+    return sqrt(max(step * uniforms.planet_radius_km / LIT_RELIEF_KM, 1.0));
+}
+
+// Height gradient (xy) and mean height (z) on a ring of radius `step` around
+// `p`. Three axes 60 degrees apart weigh every direction alike; a cross of four
+// points favours its own axes and draws squares. `turn` (cosine, sine) rotates
+// the ring. The ring is stable at cube seams and bounded at the limb.
+fn terrain_gradient(p: vec3<f32>, east: vec3<f32>, north: vec3<f32>, step: f32, turn: vec2<f32>) -> vec3<f32> {
+    var axis = turn;
+    var gradient = vec2<f32>(0.0);
+    var total = 0.0;
+    for (var i = 0; i < 3; i++) {
+        let offset = (east * axis.x + north * axis.y) * step;
+        let ahead = sample_frozen_surface(p + offset);
+        let behind = sample_frozen_surface(p - offset);
+        gradient += axis * (ahead - behind);
+        total += ahead + behind;
+        // Next axis, 60 degrees on.
+        axis = vec2<f32>(0.5 * axis.x - 0.8660254 * axis.y, 0.8660254 * axis.x + 0.5 * axis.y);
+    }
+    return vec3<f32>(gradient / (3.0 * step), total / 6.0);
+}
+
 fn compute_terrain_normal(sphere_pos: vec3<f32>, geo_normal: vec3<f32>, footprint: f32) -> vec3<f32> {
-    // A geodesic central difference is stable at cube seams and does not turn
-    // an arbitrary texture-value delta into an unbounded limb normal.
-    let step = max(2.0 / surface_resolution(), footprint);
+    // Craters and shields of dry crusts are resolved and lit as they are.
+    let eroded = 1.0 - uniforms.rocky_regolith;
+    // A ring of one and a half texels also blurs the squares of the height map.
+    let step = max(mix(2.0, 3.0, eroded) / surface_resolution(), footprint);
 
     // Build tangent frame in CUBEMAP space (consistent with height sampling)
     var up = vec3<f32>(0.0, 1.0, 0.0);
@@ -1309,19 +1351,24 @@ fn compute_terrain_normal(sphere_pos: vec3<f32>, geo_normal: vec3<f32>, footprin
     let tan_world = normalize(cross(up, sphere_pos));
     let bitan_world = normalize(cross(sphere_pos, tan_world));
 
-    // Sample 4 neighbors in cubemap space
-    let h_right = sample_frozen_surface(sphere_pos + tan_world * step);
-    let h_left  = sample_frozen_surface(sphere_pos - tan_world * step);
-    let h_up    = sample_frozen_surface(sphere_pos + bitan_world * step);
-    let h_down  = sample_frozen_surface(sphere_pos - bitan_world * step);
-
-    // Central differences → height gradient in cubemap space
-    let height_scale = clamp(uniforms.height_scale, 0.0, 5.0) * 5.0 / max(uniforms.planet_radius_km, 1.0);
-    let dx = (h_right - h_left) * height_scale / (2.0 * step);
-    let dy = (h_up - h_down) * height_scale / (2.0 * step);
+    var gradient = terrain_gradient(sphere_pos, tan_world, bitan_world, step, FINE_RING).xy;
+    if (eroded > 0.0) {
+        // Each scale gets its own gain, so ranges stand out from the grain.
+        let range_step = RANGE_STEPS * step;
+        let range = terrain_gradient(sphere_pos, tan_world, bitan_world, range_step, RANGE_RING);
+        let gain = unresolved_relief_gain(step);
+        let restored = gradient * gain + range.xy * (unresolved_relief_gain(range_step) - gain);
+        // High ground is cut deeply; plains stay calm.
+        let rugged = mix(PLAINS_RELIEF, 1.0, smooth_step(0.0, 0.4, range.z - uniforms.ocean_level));
+        gradient = mix(gradient, restored * rugged, eroded);
+    }
+    gradient *= clamp(uniforms.height_scale, 0.0, 10.0) * 5.0 / max(uniforms.planet_radius_km, 1.0);
+    // Steep ground leans over ever more slowly, so cliffs do not turn black.
+    let steepness = dot(gradient, gradient) / (STEEPEST_RELIEF * STEEPEST_RELIEF);
+    gradient /= sqrt(1.0 + eroded * steepness);
 
     // Perturbed normal in cubemap/world space
-    let perturbed_world = normalize(sphere_pos - tan_world * dx - bitan_world * dy);
+    let perturbed_world = normalize(sphere_pos - tan_world * gradient.x - bitan_world * gradient.y);
 
     // Transform back to view space using inverse rotation (transpose of orthogonal matrix)
     let inv_rot = transpose(uniforms.rotation);
@@ -1601,7 +1648,7 @@ fn rocky_horizon(p: vec3<f32>, direction: vec3<f32>, height: f32) -> f32 {
     if (sin_e > 0.5 || sin_e < -0.1) {
         return 1.0;
     }
-    let scale = clamp(uniforms.height_scale, 0.0, 5.0) * 5.0 / max(uniforms.planet_radius_km, 1.0);
+    let scale = clamp(uniforms.height_scale, 0.0, 10.0) * 5.0 / max(uniforms.planet_radius_km, 1.0);
     let tangent = direction - p * sin_e;
     let toward = tangent / max(length(tangent), 1.0e-6);
     let tan_e = sin_e / max(sqrt(max(1.0 - sin_e * sin_e, 0.0)), 1.0e-4);

@@ -483,6 +483,27 @@ async fn carve(
     }
 }
 
+/// Rounds the slopes between neighbouring cells, as soil creep does. Water that
+/// chooses among eight neighbours cuts combs of parallel valleys one cell apart,
+/// which would show as squares.
+fn rounded(grid: &Grid, change: &[f32]) -> Vec<f32> {
+    (0..change.len())
+        .map(|cell| {
+            // Weights of 4 for the cell, 2 beside it and 1 across its corners.
+            let beside = grid
+                .around(cell)
+                .map(|n| grid.closeness(cell, n))
+                .fold(0.0, f32::max);
+            let start = (2.0 * change[cell], 2.0);
+            let (sum, weight) = grid.around(cell).fold(start, |(sum, weight), n| {
+                let share = (grid.closeness(cell, n) / beside).powi(2);
+                (sum + share * change[n], weight + share)
+            });
+            sum / weight
+        })
+        .collect()
+}
+
 /// Coarse grid on which the crust carries its load.
 struct Crust {
     grid: Grid,
@@ -582,7 +603,7 @@ async fn carve_on_grid(
     apply(
         &grid,
         &course,
-        &carved.change,
+        &rounded(&grid, &carved.change),
         glaciers.as_ref(),
         terrain,
         sea_level,
@@ -1208,6 +1229,30 @@ mod tests {
             "mean change {}",
             sum / land as f32
         );
+    }
+
+    #[test]
+    fn rounding_removes_combs_and_keeps_wide_valleys() {
+        let grid = Grid::new(17);
+        let across = |width: usize| -> Vec<f32> {
+            let mut change = vec![0.0; grid.directions.len()];
+            for (texel, &cell) in grid.cell_of.iter().enumerate() {
+                change[cell as usize] = ((texel % 17) / width % 2) as f32;
+            }
+            change
+        };
+        // The middle of the first face, far from its edges.
+        let middle = |change: &[f32]| -> Vec<f32> {
+            (6..11)
+                .map(|x| change[grid.cell_of[8 * 17 + x] as usize])
+                .collect()
+        };
+        for comb in middle(&rounded(&grid, &across(1))) {
+            assert!((comb - 0.5).abs() < 0.05, "a comb is left: {comb}");
+        }
+        let valley = middle(&rounded(&grid, &across(3)));
+        let deepest = valley.iter().copied().fold(0.0, f32::max);
+        assert!(deepest > 0.95, "the valley lost its depth: {deepest}");
     }
 
     #[test]

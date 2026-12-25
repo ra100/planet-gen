@@ -3271,7 +3271,7 @@ impl PlanetGenApp {
             0.5..=10.0,
             Param::new(
                 "Relief",
-                "How pronounced terrain relief appears in lighting. 1 = subtle, 5 = dramatic",
+                "How strongly sunlight brings out mountains and valleys. 1 = subtle, 10 = dramatic",
                 3.0,
             )
             .with(1, ""),

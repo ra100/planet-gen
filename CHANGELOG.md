@@ -53,6 +53,11 @@ behaviour).
 - Clouds appear sooner: at full Structure the weather moves on a coarser grid,
   about 18 times less work with a software GPU, and the clouds look the same.
   Below full Structure, and for `cloud_drivers.exr`, it keeps the fine grid.
+- Mountains and valleys show from orbit: sunlight picks out relief that the height
+  map is too coarse to hold, strongest on high ground. The Relief slider now works
+  up to 10. The Moon, Mars and other cratered worlds look as before.
+- River valleys have round slopes instead of a square pattern, in the preview and in
+  exported heights.
 - Shield volcanoes no longer rise from a crust with a crater age near zero.
 
 ## [0.6.0] - 2026-12-25
