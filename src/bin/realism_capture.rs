@@ -303,7 +303,7 @@ fn main() {
     u.cloud_coverage = snapshot.coverage;
     u.cloud_seed = snapshot.seed;
     u.surface_seed = params.seed;
-    u.star_color_temp = 0.5;
+    u.star_radius = 0.004_65;
     u.show_ao = 1.0;
     u.show_water = 1.0;
     u.show_ice = 1.0;

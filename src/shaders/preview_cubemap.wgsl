@@ -20,7 +20,7 @@ struct Uniforms {
     cloud_coverage: f32,     // 0.0 = clear, 1.0 = overcast
     cloud_seed: u32,
     night_lights: f32,       // 0.0 = pristine, 1.0 = urbanized
-    star_color_temp: f32,    // 0.0 = blue, 0.5 = sun, 1.0 = red dwarf
+    star_radius: f32,        // half the apparent size of the star, radians
     city_light_hue: f32,    // 0.0 = warm amber, 0.5 = white, 1.0 = cool blue
     show_ao: f32,           // 1.0 = enabled, 0.0 = disabled
     // Layer toggles (1.0 = enabled, 0.0 = disabled)
@@ -91,7 +91,11 @@ struct Uniforms {
     aurora_patchy: f32,    // 1 = no global field, patches instead of ovals
     aurora_padding: f32,
     cloud_column_margin: f32, // pixels that the cloud columns reach beyond each edge of the view
-    layers_padding: f32,
+    camera_distance: f32,  // from the planet's centre in its radii, 0 = infinitely far
+    star_red: f32,         // colour of the starlight, times the exposure
+    star_green: f32,
+    star_blue: f32,
+    air_refraction: f32,   // angle by which the air bends a ray that grazes the ground
     high_layers: array<AirLayer, 4>,
 }
 
@@ -432,24 +436,11 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
 }
 
-// Star color from temperature slider: 0=blue O-star, 0.5=sun G-star, 1.0=red M-dwarf
-fn star_color(temp: f32) -> vec3<f32> {
-    // Blue (O/B) → White (A/F) → Yellow (G) → Orange (K) → Red (M)
-    let blue = vec3<f32>(0.6, 0.7, 1.0);
-    let white = vec3<f32>(1.0, 1.0, 1.0);
-    // Daylight white balance: the Sun is near-white from space, not amber.
-    let yellow = vec3<f32>(1.0, 0.98, 0.96);
-    let orange = vec3<f32>(1.0, 0.75, 0.5);
-    let red = vec3<f32>(1.0, 0.5, 0.3);
+// Colour of the starlight; the Sun's is the shader's white.
+const SUNLIGHT: vec3<f32> = vec3<f32>(1.0, 0.98, 0.96);
 
-    if (temp < 0.25) {
-        return mix(blue, white, temp * 4.0);
-    } else if (temp < 0.5) {
-        return mix(white, yellow, (temp - 0.25) * 4.0);
-    } else if (temp < 0.75) {
-        return mix(yellow, orange, (temp - 0.5) * 4.0);
-    }
-    return mix(orange, red, (temp - 0.75) * 4.0);
+fn star_color() -> vec3<f32> {
+    return vec3<f32>(uniforms.star_red, uniforms.star_green, uniforms.star_blue);
 }
 
 fn smooth_step(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -465,6 +456,98 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOutput {
     out.position = vec4<f32>(x, y, 0.0, 1.0);
     out.uv = vec2<f32>(x, -y) * 0.5 + 0.5;
     return out;
+}
+
+// ---- Camera ----
+// Everything below draws what a ray along -z meets, starting far above the
+// planet, at `ndc` in planet radii from its middle. For a camera at a distance
+// each pixel gets a frame of its own, turned so that its ray runs that way.
+
+// Turns the frame of this pixel's ray into the planet's.
+var<private> eye_rotation: mat4x4<f32>;
+// Direction of the star in that frame.
+var<private> eye_sun: vec3<f32>;
+
+struct Look {
+    ndc: vec2<f32>,
+    // Place in the picture, 1 at the planet's edge.
+    picture: vec2<f32>,
+    // Height of the camera on the ray; the ray points into the sky if it is
+    // not above the ray's closest point to the planet.
+    camera_z: f32,
+    // Angle that one unit of the picture spans.
+    scale: f32,
+}
+
+// Tangent of half the planet's apparent size. The sky of a far camera, whose
+// rays are parallel, is the one ten radii away.
+fn planet_edge_tangent() -> f32 {
+    let distance = select(uniforms.camera_distance, 10.0, uniforms.camera_distance <= 0.0);
+    return 1.0 / sqrt(max(distance * distance - 1.0, 1.0e-6));
+}
+
+// Axes of the smallest turn that takes the z axis to `toward`.
+fn turned_axes(toward: vec3<f32>) -> mat3x3<f32> {
+    let share = 1.0 / max(1.0 + toward.z, 1.0e-6);
+    let mixed = -toward.x * toward.y * share;
+    return mat3x3<f32>(
+        vec3<f32>(1.0 - toward.x * toward.x * share, mixed, -toward.x),
+        vec3<f32>(mixed, 1.0 - toward.y * toward.y * share, -toward.y),
+        toward,
+    );
+}
+
+// Where the picture's middle points, and the camera's axes there: right, down
+// and back.
+fn camera_axes() -> mat3x3<f32> {
+    let aim = -vec2<f32>(uniforms.pan_x, uniforms.pan_y) / uniforms.zoom * planet_edge_tangent();
+    return turned_axes(normalize(vec3<f32>(-aim, 1.0)));
+}
+
+fn camera_scale() -> f32 {
+    let tangent = planet_edge_tangent();
+    let aim = vec2<f32>(uniforms.pan_x, uniforms.pan_y) / uniforms.zoom * tangent;
+    return tangent / sqrt(1.0 + dot(aim, aim));
+}
+
+// Aims the frame at the pixel at `uv` and returns its ray.
+fn look(uv: vec2<f32>) -> Look {
+    let pan = vec2<f32>(uniforms.pan_x, uniforms.pan_y);
+    let picture = ((uv - 0.5) * 2.0 / 0.85 - pan) / uniforms.zoom;
+    if (uniforms.camera_distance <= 0.0) {
+        eye_rotation = uniforms.rotation;
+        eye_sun = normalize(uniforms.light_dir);
+        return Look(picture, picture, 1.0e6, 1.0);
+    }
+    let scale = camera_scale();
+    let offset = (picture + pan / uniforms.zoom) * scale;
+    let ray = normalize(camera_axes() * vec3<f32>(offset, -1.0));
+    let frame = turned_axes(-ray);
+    eye_rotation = uniforms.rotation * mat4x4<f32>(vec4<f32>(frame[0], 0.0), vec4<f32>(frame[1], 0.0),
+        vec4<f32>(frame[2], 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
+    eye_sun = normalize(uniforms.light_dir) * frame;
+    return Look(uniforms.camera_distance * ray.xy, picture, -uniforms.camera_distance * ray.z, scale);
+}
+
+// Place in the picture of a point given in the planet's frame.
+fn picture_place(point: vec3<f32>) -> vec2<f32> {
+    let view = (vec4<f32>(point, 0.0) * uniforms.rotation).xyz;
+    if (uniforms.camera_distance <= 0.0) { return view.xy; }
+    let seen = (view - vec3<f32>(0.0, 0.0, uniforms.camera_distance)) * camera_axes();
+    return seen.xy / max(-seen.z, 1.0e-3) / camera_scale()
+        - vec2<f32>(uniforms.pan_x, uniforms.pan_y) / uniforms.zoom;
+}
+
+// The camera in the planet's frame.
+fn camera_place() -> vec3<f32> {
+    return uniforms.rotation[2].xyz * uniforms.camera_distance;
+}
+
+// Size of a pixel in planet radii where the ray `eye` meets the ground, or
+// passes the planet. `picture_pixel` is its size in the picture.
+fn ground_pixel(eye: Look, picture_pixel: f32) -> f32 {
+    let distance = eye.camera_z - sqrt(max(1.0 - dot(eye.ndc, eye.ndc), 0.0));
+    return picture_pixel * eye.scale * max(distance, 1.0e-3);
 }
 
 // ---- Ray-marched atmosphere ----
@@ -547,12 +630,22 @@ fn sample_air_table(table: texture_2d<f32>, place: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(table, height_sampler, uv, 0.0).rgb;
 }
 
-// Half the sun's apparent size, in radians.
-const SUN_RADIUS: f32 = 0.0047;
+// Part of the star's disk above a horizon that lies `depression` below level,
+// where the disk's middle stands at the sine `elevation`.
+fn star_above_horizon(elevation: f32, depression: f32) -> f32 {
+    return clamp((elevation + depression) / (2.0 * max(uniforms.star_radius, 1.0e-5)) + 0.5, 0.0, 1.0);
+}
+
+// Mean cosine between a surface and the part of the star's disk that it faces.
+fn star_cosine(cosine: f32) -> f32 {
+    let half_disk = uniforms.star_radius;
+    return select(max(0.5 * (cosine + half_disk), 0.0), cosine, cosine > half_disk);
+}
 
 fn atmosphere_sun_transmittance(pos: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     if (!has_visible_air()) {
-        return vec3<f32>(select(1.0, 0.0, ray_sphere_positive_intersection(pos, sun, 1.0) >= 0.0));
+        let r = max(length(pos), 1.0);
+        return vec3<f32>(star_above_horizon(dot(pos, sun) / r, sqrt(max(1.0 - 1.0 / (r * r), 0.0))));
     }
     let radius = max(length(pos), 1.0);
     let top = 1.0 + uniforms.atmosphere_height;
@@ -560,8 +653,7 @@ fn atmosphere_sun_transmittance(pos: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     let mu = dot(pos, sun) / radius;
     let horizon = sqrt(altitude * (2.0 + altitude));
     let tangent = sqrt(uniforms.atmosphere_height * (2.0 + uniforms.atmosphere_height));
-    // Part of the sun's disk above the horizon.
-    let disk = clamp((mu + horizon / radius) / (2.0 * SUN_RADIUS) + 0.5, 0.0, 1.0);
+    let disk = star_above_horizon(mu, horizon / radius);
     let shell = max(top * top - radius * radius * (1.0 - mu * mu), 0.0);
     let nearest = uniforms.atmosphere_height - altitude;
     let distance = max(sqrt(shell) - radius * mu, 0.0);
@@ -597,7 +689,7 @@ fn atmosphere_segment(pos: vec3<f32>, distance: f32, sun: vec3<f32>) -> ScatterR
     // Light that was scattered or reflected before arrives from everywhere.
     let ambient = sample_air_table(air_multiple_scattering_tex, vec2<f32>(
         0.5 * dot(normalize(pos), sun) + 0.5, sqrt(altitude / uniforms.atmosphere_height)));
-    let source = (scattering * atmosphere_sun_transmittance(pos, sun) + total_scattering * ambient) * star_color(uniforms.star_color_temp) * sun_irradiance();
+    let source = (scattering * atmosphere_sun_transmittance(pos, sun) + total_scattering * ambient) * star_color() * sun_irradiance();
     result.transmittance = exp(-extinction * abs(distance));
     result.in_scatter = source / max(extinction, vec3<f32>(1.0e-8)) * (vec3<f32>(1.0) - result.transmittance);
     return result;
@@ -862,13 +954,13 @@ fn cloud_column_radius(direction: vec3<f32>) -> f32 {
 // the first of the cloud samples.
 fn cloud_column_direction(ndc: vec2<f32>, front_z: f32, back_z: f32) -> vec3<f32> {
     let z = front_z - 0.5 * (front_z - back_z) / f32(CLOUD_RAY_SAMPLES);
-    return (uniforms.rotation * vec4<f32>(normalize(vec3<f32>(ndc, z)), 0.0)).xyz;
+    return (eye_rotation * vec4<f32>(normalize(vec3<f32>(ndc, z)), 0.0)).xyz;
 }
 
-// Place of a view position in the columns' textures, in pixels.
-fn cloud_column_pixel(ndc: vec2<f32>) -> vec2<f32> {
+// Place in the columns' textures of a place in the picture, in pixels.
+fn cloud_column_pixel(place: vec2<f32>) -> vec2<f32> {
     let view_size = f32(textureDimensions(cloud_column_depth_tex).x) - 2.0 * uniforms.cloud_column_margin;
-    let uv = (ndc * uniforms.zoom + vec2<f32>(uniforms.pan_x, uniforms.pan_y)) * 0.425 + 0.5;
+    let uv = (place * uniforms.zoom + vec2<f32>(uniforms.pan_x, uniforms.pan_y)) * 0.425 + 0.5;
     return uv * view_size + uniforms.cloud_column_margin;
 }
 
@@ -881,8 +973,7 @@ struct CloudColumn3d {
 
 // The column over a point of the surface, averaged over 2^level pixels.
 fn cloud_column_over(direction: vec3<f32>, level: f32) -> CloudColumn3d {
-    let view = (vec4<f32>(direction, 0.0) * uniforms.rotation).xyz;
-    let pixel = cloud_column_pixel(view.xy * cloud_column_radius(direction));
+    let pixel = cloud_column_pixel(picture_place(direction * cloud_column_radius(direction)));
     let uv = pixel / vec2<f32>(textureDimensions(cloud_column_depth_tex));
     let depth = textureSampleLevel(cloud_column_depth_tex, height_sampler, uv, level).rgb;
     // Most of the sky is clear, and there the heights don't matter.
@@ -897,16 +988,23 @@ struct CloudColumns {
 
 @fragment
 fn fs_cloud_columns(in: VertexOutput) -> CloudColumns {
-    let ndc = ((in.uv - 0.5) * 2.0 / 0.85 - vec2<f32>(uniforms.pan_x, uniforms.pan_y)) / uniforms.zoom;
-    let footprint = cloud_sphere_pixel_footprint(ndc, dpdx(ndc), dpdy(ndc));
+    let eye = look(in.uv);
+    let ndc = eye.ndc;
+    var pixel_dx = dpdx(eye.picture);
+    var pixel_dy = dpdy(eye.picture);
+    if (uniforms.camera_distance > 0.0) {
+        pixel_dx = vec2<f32>(ground_pixel(eye, length(pixel_dx)), 0.0);
+        pixel_dy = pixel_dx.yx;
+    }
+    let footprint = cloud_sphere_pixel_footprint(ndc, pixel_dx, pixel_dy);
     // The place on the cloud tops behind the pixel. Rays that miss the ground
     // follow the same rule, or clouds would jump at the planet's edge.
     let r2 = dot(ndc, ndc);
     let ground = normalize(vec3<f32>(ndc, sqrt(max(1.0 - r2, 0.0))));
-    let radius = cloud_column_radius((uniforms.rotation * vec4<f32>(ground, 0.0)).xyz);
-    if (r2 > (radius + 0.01) * (radius + 0.01)) { return CloudColumns(vec4<f32>(0.0), vec4<f32>(0.0)); }
+    let radius = cloud_column_radius((eye_rotation * vec4<f32>(ground, 0.0)).xyz);
+    if (r2 > (radius + 0.01) * (radius + 0.01) || eye.camera_z <= 0.0) { return CloudColumns(vec4<f32>(0.0), vec4<f32>(0.0)); }
     let place = normalize(vec3<f32>(ndc, sqrt(max(radius * radius - r2, 0.0))));
-    let direction = (uniforms.rotation * vec4<f32>(place, 0.0)).xyz;
+    let direction = (eye_rotation * vec4<f32>(place, 0.0)).xyz;
     let cloud = cloud_synthesis_cloud(direction, footprint);
     var noise = CloudDetailNoise(vec3<f32>(0.0), 1.0, 0.0, vec3<f32>(0.0));
     // Billows erode only what is left of the solver's own field.
@@ -964,10 +1062,12 @@ const CLOUD_SHADE_LEVEL: f32 = 1.0;
 // ice cloud dims what lies below far less than it shows itself.
 const CLOUD_ICE_SHADE: f32 = 0.3;
 
-// Size of a pixel at the centre of the view in planet radii.
-fn cloud_column_pixel_angle() -> f32 {
+// Size of the columns' pixels at `place` in planet radii.
+fn cloud_column_pixel_size(place: vec3<f32>) -> f32 {
     let view_size = f32(textureDimensions(cloud_column_depth_tex).x) - 2.0 * uniforms.cloud_column_margin;
-    return 1.0 / (0.425 * uniforms.zoom * view_size);
+    let picture_pixel = 1.0 / (0.425 * uniforms.zoom * view_size);
+    if (uniforms.camera_distance <= 0.0) { return picture_pixel; }
+    return picture_pixel * camera_scale() * length(place - camera_place());
 }
 
 // Optical depth of the clouds between a point (world space, planet radii) and
@@ -978,7 +1078,10 @@ fn cloud_column_pixel_angle() -> f32 {
 fn cloud_sun_depth(start: vec3<f32>, sun: vec3<f32>, radius_km: f32, most_steps: f32, finest_level: f32) -> f32 {
     let top_km = sample_weather_cube(weather_geometry_tex, normalize(start)).a;
     let exit = max(ray_sphere_positive_intersection(start, sun, 1.0 + top_km / radius_km), 0.0);
-    let across = length((vec4<f32>(sun, 0.0) * uniforms.rotation).xy) * exit / cloud_column_pixel_angle();
+    // What the view sees of the way toward the sun, in pixels.
+    var sideways = length((vec4<f32>(sun, 0.0) * uniforms.rotation).xy);
+    if (uniforms.camera_distance > 0.0) { sideways = length(cross(sun, normalize(start - camera_place()))); }
+    let across = sideways * exit / cloud_column_pixel_size(start);
     let steps = clamp(across, 6.0, most_steps);
     var depth = 0.0;
     var near = start;
@@ -1033,6 +1136,13 @@ fn cloud_detail_surface_shadow(
     return mix(solver_shadow, exp(-depth * shadow_scale * slant), amount);
 }
 
+// Share of the light that clouds turn to a sun at this sine of its elevation.
+// Their sides and tops still face a sun that is level with them, and high ones
+// see it from 3 degrees behind the horizon; the air dims and reddens it.
+fn cloud_sun_facing(sun_elevation_sine: f32) -> f32 {
+    return smooth_step(-0.06, 0.08, sun_elevation_sine);
+}
+
 // Skylight relative to a sky with the sun overhead.
 fn twilight_sky(sun_elevation_sine: f32) -> vec3<f32> {
     if (!has_visible_air()) { return vec3<f32>(smooth_step(-0.025, 0.16, sun_elevation_sine)); }
@@ -1050,7 +1160,7 @@ fn ray_march_clouds(
     let step_len = (z_start - z_end) / f32(CLOUD_RAY_SAMPLES);
     let radius_km = max(uniforms.planet_radius_km, 1.0);
     let display_scale = cloud_display_scale();
-    let sun_world = normalize((uniforms.rotation * vec4<f32>(sun_dir, 0.0)).xyz);
+    let sun_world = normalize((eye_rotation * vec4<f32>(sun_dir, 0.0)).xyz);
     var transmittance = vec3<f32>(1.0);
     var in_scatter = vec3<f32>(0.0);
     let detail_amount = cloud_detail_amount();
@@ -1068,7 +1178,7 @@ fn ray_march_clouds(
         let pos = vec3<f32>(ndc, z);
         let altitude_km = max((length(pos) - 1.0) * radius_km, 0.0);
         let direction = normalize(pos);
-        let world = (uniforms.rotation * vec4<f32>(direction, 0.0)).xyz;
+        let world = (eye_rotation * vec4<f32>(direction, 0.0)).xyz;
         var lookup = world;
         if (detail_amount > 0.0) {
             lookup = normalize(world + detail_noise.warp * detail_amount);
@@ -1127,8 +1237,8 @@ fn ray_march_clouds(
         let world_pos = world * (1.0 + light_altitude / radius_km);
         let light_transmittance = cloud_sun_path_transmittance(world_pos, sun_world, radius_km, sample);
         let sun_transmit = atmosphere_sun_transmittance(pos, sun_dir);
-        let sun_facing = smooth_step(-0.025, 0.16, dot(direction, sun_dir));
-        let star = star_color(uniforms.star_color_temp) / star_color(0.5);
+        let sun_facing = cloud_sun_facing(dot(direction, sun_dir));
+        let star = star_color() / SUNLIGHT;
         // Orthographic rays are all +Z to the camera; phase must not vary with
         // screen position.  Incident energy is zero in the planet's shadow,
         // leaving only a deliberately tiny blue night ambient.
@@ -1208,8 +1318,8 @@ fn ray_march_cloud_columns(
 ) -> ScatterResult {
     let step_len = (z_start - z_end) / f32(CLOUD_VIEW_STEPS);
     let radius_km = max(uniforms.planet_radius_km, 1.0);
-    let sun_world = normalize((uniforms.rotation * vec4<f32>(sun_dir, 0.0)).xyz);
-    let star = star_color(uniforms.star_color_temp) / star_color(0.5);
+    let sun_world = normalize((eye_rotation * vec4<f32>(sun_dir, 0.0)).xyz);
+    let star = star_color() / SUNLIGHT;
     let phase = mix(0.8, 1.2, min(cloud_phase(-sun_dir.z) * (4.0 * 3.14159), 2.5) / 2.5);
     let sky = vec3<f32>(0.42, 0.58, 1.0) * star * CLOUD_SKYLIGHT * clamp(uniforms.atmosphere_density, 0.0, 1.5)
         * cloud_detail_amount() * CLOUD_IRRADIANCE;
@@ -1220,7 +1330,7 @@ fn ray_march_cloud_columns(
         let end = vec3<f32>(ndc, z_start - f32(i + 1u) * step_len);
         let middle = 0.5 * (start + end);
         let direction = normalize(middle);
-        let column = cloud_column_over((uniforms.rotation * vec4<f32>(direction, 0.0)).xyz, 0.0);
+        let column = cloud_column_over((eye_rotation * vec4<f32>(direction, 0.0)).xyz, 0.0);
         let depths = cloud_segment_depth(column, start, end, radius_km) * cloud_display_scale();
         let depth = dot(depths, vec3<f32>(1.0));
         let passed = exp(-depth);
@@ -1246,9 +1356,9 @@ fn ray_march_cloud_columns(
                 select(seen, 1.0 - seen, start_km >= end_km));
             let light_km = dot(centres, depths) / depth;
             let place = point_at_altitude(start, end, start_km, end_km, light_km);
-            let lit_from = (uniforms.rotation * vec4<f32>(place, 0.0)).xyz;
+            let lit_from = (eye_rotation * vec4<f32>(place, 0.0)).xyz;
             let sunlight = cloud_sunlight(cloud_sun_depth(lit_from, sun_world, radius_km, CLOUD_SHADE_STEPS, CLOUD_SHADE_LEVEL), phase)
-                * smooth_step(-0.025, 0.16, dot(direction, sun_dir)) * CLOUD_IRRADIANCE;
+                * cloud_sun_facing(dot(direction, sun_dir)) * CLOUD_IRRADIANCE;
             let sun_color = star * atmosphere_sun_transmittance(middle, sun_dir) * sunlight;
             let sky_light = sky * twilight_sky(dot(direction, sun_dir));
             let share = depths / depth;
@@ -1268,17 +1378,18 @@ fn ray_march_cloud_columns(
 // Composite from the background toward the camera. The cloud interval includes
 // its own air; integrate only the remaining atmosphere outside that interval.
 fn composite_volumes(background: vec3<f32>, ndc: vec2<f32>, surface_z: f32,
-    cloud_radius: f32, sun: vec3<f32>, footprint: f32) -> vec3<f32> {
+    cloud_radius: f32, sun: vec3<f32>, footprint: f32, camera_z: f32) -> vec3<f32> {
     let r2 = dot(ndc, ndc);
     let atm_radius = 1.0 + max(uniforms.atmosphere_height, 0.0);
-    let za = sqrt(max(atm_radius * atm_radius - r2, 0.0));
-    let back = select(-za, surface_z, surface_z >= 0.0);
+    let rim = sqrt(max(atm_radius * atm_radius - r2, 0.0));
+    let za = min(rim, camera_z);
+    let back = select(-rim, surface_z, surface_z >= 0.0);
     var color = background;
     if (WITH_CLOUDS && cloud_display_scale() > 0.0 && r2 < cloud_radius * cloud_radius) {
         let zc = sqrt(max(cloud_radius * cloud_radius - r2, 0.0));
         let cloud_back = select(-zc, surface_z, surface_z >= 0.0);
-        if (surface_z < 0.0 && za > zc) {
-            let far_air = ray_march_atmosphere(ndc, -zc, -za, sun);
+        if (surface_z < 0.0 && rim > zc) {
+            let far_air = ray_march_atmosphere(ndc, -zc, -rim, sun);
             color = color * far_air.transmittance + far_air.in_scatter;
         }
         var clouds: ScatterResult;
@@ -1372,7 +1483,7 @@ fn composite_haze(background: vec3<f32>, ndc: vec2<f32>, sun: vec3<f32>, s_color
     let mu0 = dot(normal, sun);
     let lit = 0.5 * (mu0 + sqrt(mu0 * mu0 + twilight * twilight * 0.25))
         * smooth_step(-twilight, twilight * 0.5, mu0);
-    let p = (uniforms.rotation * vec4<f32>(normal, 0.0)).xyz;
+    let p = (eye_rotation * vec4<f32>(normal, 0.0)).xyz;
     // Minnaert's law for a thick scattering deck, with forward scattering
     // that brightens the crescent.
     let k = mix(0.92, 0.80, uniforms.haze_tint);
@@ -1512,16 +1623,16 @@ fn aurora_emission(
         + aurora_colour(at.w, bright * halo, zone * 0.035)) * night;
 }
 
-fn aurora_glow(ndc: vec2<f32>, sun_view: vec3<f32>, pixel: f32) -> vec3<f32> {
+fn aurora_glow(ndc: vec2<f32>, sun_view: vec3<f32>, pixel: f32, camera_z: f32) -> vec3<f32> {
     let r2 = dot(ndc, ndc);
     let top = uniforms.aurora_top;
     if (r2 >= top * top) {
         return vec3<f32>(0.0);
     }
     let bottom = 1.0 + uniforms.aurora_base - 0.5 * uniforms.aurora_scale;
-    let z_top = sqrt(top * top - r2);
+    let z_top = min(sqrt(top * top - r2), camera_z);
     let z_bottom = sqrt(max(bottom * bottom - r2, 0.0));
-    let sun = (uniforms.rotation * vec4<f32>(sun_view, 0.0)).xyz;
+    let sun = (eye_rotation * vec4<f32>(sun_view, 0.0)).xyz;
     // In front of the planet, then, past its edge, the far side.
     let near = z_top - z_bottom;
     let sides = select(1.0, 2.0, r2 >= 1.0);
@@ -1552,7 +1663,7 @@ fn aurora_glow(ndc: vec2<f32>, sun_view: vec3<f32>, pixel: f32) -> vec3<f32> {
         // Along the ground a step covers this much, less the slant upward.
         let slide = stride * sqrt(max(1.0 - z * z / (radius * radius), 0.0));
         let at = vec4<f32>(
-            (uniforms.rotation * vec4<f32>(point / radius, 0.0)).xyz,
+            (eye_rotation * vec4<f32>(point / radius, 0.0)).xyz,
             (radius - 1.0 - uniforms.aurora_base) / uniforms.aurora_scale,
         );
         let moved = select(at - last, vec4<f32>(0.0), lane == AURORA_NO_LANE);
@@ -1635,7 +1746,7 @@ fn composite_high_layers(background: vec3<f32>, ndc: vec2<f32>, sun: vec3<f32>, 
         for (var side = select(1u, 0u, r > 1.0); side < 2u; side++) {
             let seen = select(past_edge, 1.0, side == 1u);
             let point = vec3<f32>(ndc, select(-z, z, side == 1u));
-            let q = normalize((uniforms.rotation * vec4<f32>(point, 0.0)).xyz);
+            let q = normalize((eye_rotation * vec4<f32>(point, 0.0)).xyz);
             var amount = seen * path;
             if (layer.hemisphere != 0.0) {
                 amount *= smooth_step(layer.from_latitude, layer.from_latitude + 0.12,
@@ -1658,7 +1769,7 @@ fn composite_high_layers(background: vec3<f32>, ndc: vec2<f32>, sun: vec3<f32>, 
                         smooth_step(level, -level, elevation));
                 }
                 let alpha = 1.0 - exp(-layer.depth * amount);
-                let light = layer.color * star_color(uniforms.star_color_temp) * sun_irradiance()
+                let light = layer.color * star_color() * sun_irradiance()
                     * henyey_greenstein(-sun.z, layer.asymmetry) * sunlight;
                 color = color * (1.0 - alpha * (1.0 - layer.asymmetry)) + light * alpha;
             }
@@ -1938,7 +2049,7 @@ fn compute_terrain_normal(sphere_pos: vec3<f32>, geo_normal: vec3<f32>, footprin
     let perturbed_world = normalize(sphere_pos - tan_world * gradient.x - bitan_world * gradient.y);
 
     // Transform back to view space using inverse rotation (transpose of orthogonal matrix)
-    let inv_rot = transpose(uniforms.rotation);
+    let inv_rot = transpose(eye_rotation);
     let perturbed_view = normalize((inv_rot * vec4<f32>(perturbed_world, 0.0)).xyz);
     return perturbed_view;
 }
@@ -2125,14 +2236,134 @@ fn compute_urban_density(sphere_pos: vec3<f32>, height: f32) -> f32 {
 }
 
 // ---- Starfield + sun orb background ----
-fn starfield(ndc: vec2<f32>, sun_dir: vec3<f32>, sun_color: vec3<f32>) -> vec3<f32> {
+// Angle from where the ray points in the sky to the star, in the ray's frame,
+// for a sky at `picture`. The air bends rays toward the planet, which lifts and
+// flattens a setting sun.
+fn star_offset(eye: Look) -> vec2<f32> {
+    var toward = eye_sun.xy / -eye_sun.z;
+    if (uniforms.camera_distance <= 0.0) { toward -= eye.picture * planet_edge_tangent(); }
+    let r = length(eye.ndc);
+    if (r > 1.0) { toward += eye.ndc / r * uniforms.air_refraction * exp((1.0 - r) / atmosphere_scale_height()); }
+    return toward;
+}
+
+// The star's disk as bright as it is: against a white surface under its light,
+// the more the smaller it looks. `pixel` is an angle.
+fn star_disk(eye: Look, pixel: f32) -> vec3<f32> {
+    if (eye_sun.z >= 0.0 || uniforms.star_radius <= 0.0) { return vec3<f32>(0.0); }
+    // A star smaller than a pixel keeps its light, spread over the pixel.
+    let drawn = max(uniforms.star_radius, 0.7 * pixel);
+    let away = length(star_offset(eye));
+    let cover = 1.0 - smooth_step(drawn - 0.5 * pixel, drawn + 0.5 * pixel, away);
+    if (cover <= 0.0) { return vec3<f32>(0.0); }
+    // The edge shows higher, cooler layers: darker, and most of all in blue.
+    let across = min(away / drawn, 1.0);
+    let darkening = vec3<f32>(0.5, 0.6, 0.75);
+    let limb = (1.0 - darkening * (1.0 - sqrt(1.0 - across * across))) / (1.0 - darkening / 3.0);
+    return star_color() * limb * cover * sun_irradiance() / (3.14159 * drawn * drawn);
+}
+
+// The disk is so bright that the tone curve would turn even a red one white.
+// Its brightest channel stops just short of that, and the others follow.
+fn keep_star_color(color: vec3<f32>, disk: vec3<f32>) -> vec3<f32> {
+    let brightest = max(max(color.r, color.g), color.b);
+    return color * select(1.0, min(24.0 / max(brightest, 1.0e-6), 1.0), disk.r > 0.0);
+}
+
+// Light left of a ray that grazes the planet at distance `r` from its middle,
+// after the whole way through the air.
+fn past_air(r: f32) -> vec3<f32> {
+    if (r <= 1.0) { return vec3<f32>(0.0); }
+    var light = vec3<f32>(1.0);
+    let altitude = r - 1.0;
+    if (has_visible_air() && altitude < uniforms.atmosphere_height) {
+        let horizon = sqrt(altitude * (2.0 + altitude));
+        let tangent = sqrt(uniforms.atmosphere_height * (2.0 + uniforms.atmosphere_height));
+        let nearest = uniforms.atmosphere_height - altitude;
+        let shell = nearest * (2.0 + uniforms.atmosphere_height + altitude);
+        let half_way = sample_air_table(air_transmittance_tex, vec2<f32>(
+            (sqrt(max(shell, 0.0)) - nearest) / max(horizon + tangent - nearest, 1.0e-6), horizon / tangent));
+        light = half_way * half_way;
+    }
+    if (WITH_HAZE && uniforms.haze > 0.0) { light *= past_haze(r); }
+    return light;
+}
+
+struct VisibleStar {
+    // Relative to the light above the air.
+    light: vec3<f32>,
+    // Direction in which the camera sees it.
+    toward: vec3<f32>,
+}
+
+// Starlight that reaches the camera past the planet and its air.
+fn starlight_at_camera() -> VisibleStar {
+    let distance = select(uniforms.camera_distance, 10.0, uniforms.camera_distance <= 0.0);
+    let sun = normalize(uniforms.light_dir);
+    if (sun.z >= -0.01) { return VisibleStar(vec3<f32>(0.0), sun); }
+    let from_middle = atan2(length(sun.xy), -sun.z);
+    var light = vec3<f32>(0.0);
+    var weights = 0.0;
+    var lifted = 0.0;
+    for (var i = 0u; i < 11u; i++) {
+        let across = (f32(i) - 5.0) / 5.5;
+        let weight = sqrt(1.0 - across * across);
+        let angle = from_middle + across * uniforms.star_radius;
+        // The lowest point of the bent ray from that part of the disk.
+        let straight = distance * sin(angle);
+        let reach = max(distance * cos(angle), 0.0) * uniforms.air_refraction;
+        var low = straight;
+        var high = straight + reach;
+        for (var k = 0u; k < 8u; k++) {
+            let r = 0.5 * (low + high);
+            if (r - reach * exp((1.0 - max(r, 1.0)) / atmosphere_scale_height()) < straight) { low = r; } else { high = r; }
+        }
+        let part = weight * past_air(low);
+        light += part;
+        lifted += dot(part, vec3<f32>(1.0)) * (asin(min(low / distance, 1.0)) - asin(min(straight / distance, 1.0)));
+        weights += weight;
+    }
+    let seen = from_middle + lifted / max(dot(light, vec3<f32>(1.0)), 1.0e-6);
+    let sideways = sun.xy / max(length(sun.xy), 1.0e-6);
+    return VisibleStar(light / weights, vec3<f32>(sideways * sin(seen), -cos(seen)));
+}
+
+// Light that the lens scatters around the star. It depends on the picture, not
+// on the sky, like the glare in a photograph.
+fn star_glare(picture: vec2<f32>) -> vec3<f32> {
+    let star = starlight_at_camera();
+    let light = star_color() * star.light;
+    let sun = star.toward;
+    if (all(light <= vec3<f32>(0.0))) { return vec3<f32>(0.0); }
+    var place: vec2<f32>;
+    if (uniforms.camera_distance <= 0.0) {
+        place = sun.xy / -sun.z / planet_edge_tangent();
+    } else {
+        let seen = sun * camera_axes();
+        if (seen.z >= -0.01) { return vec3<f32>(0.0); }
+        place = seen.xy / -seen.z / camera_scale() - vec2<f32>(uniforms.pan_x, uniforms.pan_y) / uniforms.zoom;
+    }
+    // Distance on the picture, 1 from its middle to its edge.
+    let away = length(picture - place) * uniforms.zoom * 0.85;
+    let bloom = STAR_BLOOM / pow(1.0 + away * away / (STAR_BLOOM_SIZE * STAR_BLOOM_SIZE), 1.5);
+    let veil = STAR_VEIL * exp(-3.0 * away);
+    // Grain keeps the faint slope from showing steps.
+    let grain = fract(sin(dot(picture * uniforms.zoom, vec2<f32>(127.1, 311.7))) * 43758.5453) - 0.5;
+    return light * (bloom + veil) * (1.0 + 0.1 * grain);
+}
+
+const STAR_BLOOM: f32 = 3.0;
+const STAR_BLOOM_SIZE: f32 = 0.02;
+const STAR_VEIL: f32 = 0.004;
+
+fn starfield(picture: vec2<f32>) -> vec3<f32> {
     var bg = vec3<f32>(0.0, 0.0, 0.0); // pure black space
 
     // Stars: hash-based bright dots at pseudo-random positions
-    // Quantize ndc to a grid, hash each cell to decide if it has a star
+    // Quantize picture to a grid, hash each cell to decide if it has a star
     let star_scale = 120.0; // density: higher = more stars
-    let cell = floor(ndc * star_scale);
-    let cell_uv = fract(ndc * star_scale); // position within cell [0,1]
+    let cell = floor(picture * star_scale);
+    let cell_uv = fract(picture * star_scale); // position within cell [0,1]
 
     // Hash cell coordinates to get pseudo-random star position + brightness
     let h1 = fract(sin(dot(cell, vec2<f32>(127.1, 311.7))) * 43758.5453);
@@ -2150,21 +2381,6 @@ fn starfield(ndc: vec2<f32>, sun_dir: vec3<f32>, sun_color: vec3<f32>) -> vec3<f
         if (h3 < 0.3) { star_color = vec3<f32>(1.0, 0.9, 0.7); }
         else if (h3 > 0.7) { star_color = vec3<f32>(0.7, 0.85, 1.0); }
         bg += star_color * brightness;
-    }
-
-    // Sun orb: project sun direction to screen space for perfect circle
-    if (sun_dir.z < -0.01) { // sun is behind the planet (visible in background)
-        let sun_screen = vec2<f32>(sun_dir.x, sun_dir.y) / (-sun_dir.z);
-        let sun_dist = length(ndc - sun_screen);
-
-        // Sun disc — colored by star type
-        let sun_radius = 0.06;
-        let sun_core = 1.0 - smooth_step(0.0, sun_radius, sun_dist);
-        bg += sun_color * 3.0 * sun_core;
-
-        // Tight glow halo
-        let glow = exp(-sun_dist * sun_dist * 30.0) * 0.2;
-        bg += sun_color * glow;
     }
 
     return bg;
@@ -2299,8 +2515,8 @@ fn giant_params() -> GiantParams {
 // carried through the view rotation.
 fn ring_normal() -> vec3<f32> {
     let pole = vec3<f32>(0.0, cos(uniforms.axial_tilt_rad), sin(uniforms.axial_tilt_rad));
-    return normalize(pole * mat3x3<f32>(uniforms.rotation[0].xyz, uniforms.rotation[1].xyz,
-        uniforms.rotation[2].xyz));
+    return normalize(pole * mat3x3<f32>(eye_rotation[0].xyz, eye_rotation[1].xyz,
+        eye_rotation[2].xyz));
 }
 
 fn ring_hash(x: f32) -> f32 {
@@ -2427,10 +2643,11 @@ fn shade_planet(in: VertexOutput) -> vec4<f32> {
         || uniforms.ring_outer <= uniforms.ring_inner) {
         return body;
     }
-    let pan = vec2<f32>(uniforms.pan_x, uniforms.pan_y);
-    let ndc = ((in.uv - 0.5) * 2.0 / 0.85 - pan) / uniforms.zoom;
-    let ring = ring_sample(ndc, normalize(uniforms.light_dir), star_color(uniforms.star_color_temp));
-    if (!ring.hit) {
+    let eye = look(in.uv);
+    let ndc = eye.ndc;
+    let ring = ring_sample(ndc, eye_sun, star_color());
+    // A ring behind the camera is out of sight.
+    if (!ring.hit || ring.depth >= eye.camera_z) {
         return body;
     }
     let r2 = dot(ndc, ndc);
@@ -2447,24 +2664,36 @@ fn shade_planet(in: VertexOutput) -> vec4<f32> {
 const EDGE_RAYS: u32 = 4u;
 
 fn shade_body(in: VertexOutput) -> vec4<f32> {
-    let pan = vec2<f32>(uniforms.pan_x, uniforms.pan_y);
-    let ndc = ((in.uv - 0.5) * 2.0 / 0.85 - pan) / uniforms.zoom;
+    let eye = look(in.uv);
+    let ndc = eye.ndc;
     // Compute derivatives before branch divergence; shared density receives this explicitly.
-    let angular_pixel_footprint = cloud_sphere_pixel_footprint(ndc, dpdx(ndc), dpdy(ndc));
+    var pixel_dx = dpdx(eye.picture);
+    var pixel_dy = dpdy(eye.picture);
+    let picture_pixel = max(length(pixel_dx), length(pixel_dy));
     // Keep terrain's existing filter unchanged in this cloud-only refinement.
     let terrain_pixel_ray = normalize(vec3<f32>(ndc, 0.5));
-    let terrain_pixel_footprint = max(length(dpdx(terrain_pixel_ray)), length(dpdy(terrain_pixel_ray)));
-    let pixel_width = max(length(dpdx(ndc)), length(dpdy(ndc)));
+    var terrain_pixel_footprint = max(length(dpdx(terrain_pixel_ray)), length(dpdy(terrain_pixel_ray)));
+    var pixel_width = picture_pixel;
+    if (uniforms.camera_distance > 0.0) {
+        // The frame turns from pixel to pixel, so derivatives do not hold.
+        pixel_width = ground_pixel(eye, picture_pixel);
+        pixel_dx = vec2<f32>(pixel_width, 0.0);
+        pixel_dy = pixel_dx.yx;
+        terrain_pixel_footprint = max(
+            length(normalize(vec3<f32>(ndc + pixel_dx, 0.5)) - terrain_pixel_ray),
+            length(normalize(vec3<f32>(ndc + pixel_dy, 0.5)) - terrain_pixel_ray));
+    }
+    let angular_pixel_footprint = cloud_sphere_pixel_footprint(ndc, pixel_dx, pixel_dy);
     let r2 = dot(ndc, ndc);
 
-    let sun_dir = normalize(uniforms.light_dir);
-    let s_color = star_color(uniforms.star_color_temp);
+    let sun_dir = eye_sun;
+    let s_color = star_color();
 
     // Shell cutoff is supplied from temperature/gravity, separate from density.
     let atm_h = max(uniforms.atmosphere_height, 0.0);
     let atm_radius = 1.0 + atm_h;
     let has_atm = uniforms.atmosphere_density > 0.001 && atm_h > 0.000001;
-    let limb_direction = (uniforms.rotation * vec4<f32>(normalize(vec3<f32>(ndc, 0.0001)), 0.0)).xyz;
+    let limb_direction = (eye_rotation * vec4<f32>(normalize(vec3<f32>(ndc, 0.0001)), 0.0)).xyz;
     let limb_geometry = sample_weather_cube(weather_geometry_tex, limb_direction);
     let cloud_top_radius = 1.0 + limb_geometry.a / max(uniforms.planet_radius_km, 1.0);
     let visible_cloud_top = select(1.0, cloud_top_radius, WITH_CLOUDS && cloud_display_scale() > 0.0);
@@ -2485,17 +2714,20 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
     }
 
     // Miss everything — outside both planet and atmosphere → show starfield
-    if (r2 > outer_r * outer_r) {
-        var bg = starfield(ndc, sun_dir, s_color);
-        let bg_tm = bg / (bg + vec3<f32>(1.0)); // tonemap sun HDR
-        return vec4<f32>(bg_tm, 1.0);
+    let sky_pixel = picture_pixel * camera_scale();
+    let disk = star_disk(eye, sky_pixel);
+    let stars = starfield(eye.picture) + disk;
+    var glare = vec3<f32>(0.0);
+    if (VIEW == 0u) { glare = star_glare(eye.picture); }
+    if (r2 > outer_r * outer_r || eye.camera_z <= 0.0) {
+        let bg = keep_star_color(stars + glare, disk);
+        return vec4<f32>(bg / (bg + vec3<f32>(1.0)), 1.0);
     }
 
     let hit_planet = r2 < 1.0;
 
     // Outside the planet's edge only stars lie behind the clouds and air.
     // Limb and disk share one volume composite, which is slow to compile.
-    let stars = starfield(ndc, sun_dir, s_color);
     var surface = stars;
     var cloud_radius = visible_cloud_top;
     // At the edge a pixel shows ground, cloud tops and air side by side, and
@@ -2511,7 +2743,7 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
         if (VIEW != 0u) {
             return vec4<f32>(surface, 1.0);
         }
-        let rotated = (uniforms.rotation * vec4<f32>(normalize(vec3<f32>(ground, sqrt(1.0 - dot(ground, ground)))), 0.0)).xyz;
+        let rotated = (eye_rotation * vec4<f32>(normalize(vec3<f32>(ground, sqrt(1.0 - dot(ground, ground)))), 0.0)).xyz;
         let geometry = sample_weather_cube(weather_geometry_tex, rotated);
         cloud_radius = 1.0 + geometry.a / max(uniforms.planet_radius_km, 1.0);
     }
@@ -2526,7 +2758,7 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
             let ray2 = dot(ray, ray);
             let hit = ray2 < 1.0;
             color += composite_volumes(select(stars, surface, hit), ray, select(-1.0, sqrt(max(1.0 - ray2, 0.0)), hit),
-                cloud_radius, sun_dir, angular_pixel_footprint);
+                cloud_radius, sun_dir, angular_pixel_footprint, eye.camera_z);
         }
         color /= f32(rays);
         if (WITH_HAZE) {
@@ -2536,17 +2768,21 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
             color = composite_high_layers(color, ndc, sun_dir, pixel_width);
         }
         if (aurora) {
-            color += aurora_glow(ndc, sun_dir, pixel_width);
+            color += aurora_glow(ndc, sun_dir, pixel_width, eye.camera_z);
         }
+        color += glare;
     }
 
+    color = keep_star_color(color, disk);
     // Tonemap (Reinhard)
     color = color / (color + vec3<f32>(1.0));
 
     // Edge AA at planet boundary (when no atmosphere provides the transition)
     if (hit_planet && !has_atm) {
-        let stars_tm = stars / (stars + vec3<f32>(1.0));
-        let edge_aa = 1.0 - smooth_step(0.99, 1.0, sqrt(r2));
+        let sky = stars + glare;
+        let stars_tm = sky / (sky + vec3<f32>(1.0));
+        let edge = select(0.01, min(0.01, 2.0 * pixel_width), uniforms.camera_distance > 0.0);
+        let edge_aa = 1.0 - smooth_step(1.0 - edge, 1.0, sqrt(r2));
         color = mix(stars_tm, color, edge_aa);
     }
 
@@ -2559,7 +2795,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     angular_pixel_footprint: f32, terrain_pixel_footprint: f32) -> vec3<f32> {
     let r2 = dot(ndc, ndc);
     let normal = normalize(vec3<f32>(ndc.x, ndc.y, sqrt(1.0 - r2)));
-    let rotated = (uniforms.rotation * vec4<f32>(normal, 0.0)).xyz;
+    let rotated = (eye_rotation * vec4<f32>(normal, 0.0)).xyz;
 
     // Sample height from pre-computed cubemap
     var height = sample_surface_height(rotated);
@@ -2820,7 +3056,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
                 debug_color = vec3<f32>(urban, urban * 0.8, urban * 0.3);
                 let solid = 1.0 - giant_envelope();
                 if (rocky_regolith() > 0.0) {
-                    debug_color += preview_magma(rotated, normal, normalize(uniforms.light_dir)).glow
+                    debug_color += preview_magma(rotated, normal, eye_sun).glow
                         * rocky_regolith() * solid;
                 }
                 if (uniforms.lava_glow > 0.0 && !is_ocean) {
@@ -2947,7 +3183,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
 
     // ---- PBR Lighting ----
     let is_water = is_ocean || lake > 0.5;
-    let light = normalize(uniforms.light_dir);
+    let light = eye_sun;
     let view_dir = vec3<f32>(0.0, 0.0, 1.0); // Camera looks along -Z, view = +Z
     let half_sum = light + view_dir;
     let half_vec = half_sum / max(length(half_sum), 1.0e-6);
@@ -2964,7 +3200,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     }
 
     // PBR inputs
-    let n_dot_l = max(dot(shading_normal, light), 0.0) * smooth_step(0.0, 0.002, dot(normal, light));
+    let n_dot_l = star_cosine(dot(shading_normal, light));
     let n_dot_v = max(dot(shading_normal, view_dir), 0.001);
     let n_dot_h = max(dot(shading_normal, half_vec), 0.0);
     let h_dot_v = max(dot(half_vec, view_dir), 0.0);
@@ -3014,7 +3250,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
         // them to the sphere so back-facing facets do not speckle the
         // evenly bright full-phase limb.
         let limb_normal = normalize(mix(shading_normal, normal, 1.0 - smooth_step(0.0, 0.3, normal.z)));
-        let mu0 = max(dot(limb_normal, light), 0.0) * smooth_step(0.0, 0.002, dot(normal, light));
+        let mu0 = star_cosine(dot(limb_normal, light));
         let mu = max(dot(limb_normal, view_dir), 0.001);
         let cos_phase = clamp(dot(light, view_dir), -1.0, 1.0);
         let regolith = rk_regolith_light(surface_color, mu0, mu, cos_phase, uniforms.rocky_ice)
@@ -3024,7 +3260,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     }
     if (giant > 0.0) {
         // Cloud-deck limb darkening instead of Lambert; no glossy highlight.
-        let mu0 = max(dot(normal, light), 0.0);
+        let mu0 = star_cosine(dot(normal, light));
         let phase = degrees(acos(clamp(dot(light, view_dir), -1.0, 1.0)));
         let deck = gg_photometry(mu0, max(normal.z, 0.0), phase, uniforms.giant_haze);
         direct = mix(direct, diffuse * deck, giant);
@@ -3034,8 +3270,8 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
         direct *= ring_sun_transmittance(normal, light);
     }
     if (rocky_regolith() > 0.0 && !pure_elevation) {
-        let sun_world = normalize((uniforms.rotation * vec4<f32>(light, 0.0)).xyz);
-        let view_world = normalize((uniforms.rotation * vec4<f32>(view_dir, 0.0)).xyz);
+        let sun_world = normalize((eye_rotation * vec4<f32>(light, 0.0)).xyz);
+        let view_world = normalize((eye_rotation * vec4<f32>(view_dir, 0.0)).xyz);
         direct *= rocky_terrain_shadow(rotated, sun_world, view_world, height);
     }
 
@@ -3051,7 +3287,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     var lit_color = ambient + direct * s_color * sun_irradiance() * sun_transmittance;
     // Cloud shadow on surface (independent from visible cloud self-shading)
     if (WITH_CLOUDS && uniforms.show_cloud_shadows > 0.5) {
-        let sun_world = normalize((uniforms.rotation * vec4<f32>(sun_dir, 0.0)).xyz);
+        let sun_world = normalize((eye_rotation * vec4<f32>(sun_dir, 0.0)).xyz);
         let surface_shadow = cloud_detail_surface_shadow(rotated, sun_world, max(uniforms.planet_radius_km, 1.0), angular_pixel_footprint);
         lit_color *= mix(1.0, surface_shadow, 0.85);
     }

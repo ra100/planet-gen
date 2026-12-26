@@ -2,6 +2,7 @@ use eframe::egui;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::camera;
 use crate::cloud_synthesis::{
     CloudSynthesisGpu, DEFAULT_STORM_INTENSITY, MAX_TROPICAL_CYCLONES, weather_systems_with_storms,
 };
@@ -15,7 +16,8 @@ use crate::planet_file::{self, PlanetFile};
 use crate::presets;
 use crate::preview::{Compiled, PreviewRenderer, PreviewUniforms};
 use crate::rivers::{RiverMap, RiverNetwork, Rivers, Winds};
-use crate::scene;
+use crate::scene::{self, SunView};
+use crate::star::{self, Star};
 use crate::task::{Pacer, Pending};
 use crate::terrain_compute::{
     DynamicsTextures, ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline,
@@ -106,6 +108,7 @@ pub struct PlanetGenApp {
     erosion_iterations: u32,
     light_azimuth: f32,    // sun horizontal angle in radians
     light_elevation: f32,  // sun vertical angle in radians
+    exposure: f32,         // stops
     height_scale: f32,     // normal map height exaggeration
     show_atmosphere: bool, // toggle atmosphere rendering
     show_ao: bool,         // toggle ambient occlusion
@@ -118,8 +121,9 @@ pub struct PlanetGenApp {
     show_wind_effects: bool, // false makes weather transport calm; continentality remains active
     show_cities: bool,
     show_erosion: bool,
-    zoom: f32,     // viewport zoom level
-    pan: [f32; 2], // viewport pan in NDC units
+    zoom: f32,          // viewport zoom level
+    pan: [f32; 2],      // viewport pan in NDC units
+    camera_height: f32, // over the ground in planet radii, see camera.rs
     // Advanced terrain tweaks
     mountain_scale: f32,
     boundary_width: f32,
@@ -152,7 +156,6 @@ pub struct PlanetGenApp {
     aurora: f32,
     high_layers: f32,
     night_lights: f32,
-    star_color_temp: f32,
     haze: f32,
     haze_tint: f32,
     city_light_hue: f32,
@@ -335,6 +338,7 @@ impl PlanetGenApp {
             erosion_iterations: 25,
             light_azimuth: planet_file::DEFAULT_LIGHT_AZIMUTH,
             light_elevation: planet_file::DEFAULT_LIGHT_ELEVATION,
+            exposure: 0.0,
             height_scale: 3.0,
             show_atmosphere: true,
             show_ao: true,
@@ -348,6 +352,7 @@ impl PlanetGenApp {
             show_erosion: false,
             zoom: 1.0,
             pan: [0.0, 0.0],
+            camera_height: camera::FAR,
             mountain_scale: 1.0,
             boundary_width: 0.10,
             warp_strength: 1.0,
@@ -379,7 +384,6 @@ impl PlanetGenApp {
             aurora: 0.0,
             high_layers: 0.0,
             night_lights: 0.0,
-            star_color_temp: 0.5,
             haze: 0.0,
             haze_tint: 0.0,
             city_light_hue: 0.0,
@@ -1525,6 +1529,7 @@ impl PlanetGenApp {
         self.rot = IDENTITY3;
         self.zoom = 1.0;
         self.pan = [0.0, 0.0];
+        self.camera_height = camera::FAR;
         self.needs_render = true;
     }
 
@@ -1664,6 +1669,10 @@ impl PlanetGenApp {
 use crate::ui::theme;
 use crate::ui::widgets::{self, Param};
 use eframe::egui::RichText;
+
+/// Distances from the star to choose from, in AU.
+const NEAREST_AU: f32 = 0.005;
+const FARTHEST_AU: f32 = 50.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum ViewGroup {
@@ -1860,6 +1869,9 @@ impl PlanetGenApp {
             format: planet_file::FILE_FORMAT.to_owned(),
             version: planet_file::FILE_VERSION,
             star_distance_au: self.params.star_distance_au,
+            star_temperature_k: self.params.star.temperature_k,
+            star_radius: self.params.star.radius,
+            star_color_temp: None,
             mass_earth: self.params.mass_earth,
             metallicity: self.params.metallicity,
             axial_tilt_deg: self.params.axial_tilt_deg,
@@ -1872,6 +1884,7 @@ impl PlanetGenApp {
             erosion_iterations: self.erosion_iterations,
             light_azimuth: self.light_azimuth,
             light_elevation: self.light_elevation,
+            exposure: self.exposure,
             height_scale: self.height_scale,
             show_atmosphere: self.show_atmosphere,
             show_ao: self.show_ao,
@@ -1923,7 +1936,6 @@ impl PlanetGenApp {
             aurora: self.aurora,
             high_layers: self.high_layers,
             night_lights: self.night_lights,
-            star_color_temp: self.star_color_temp,
             haze: self.haze,
             haze_tint: self.haze_tint,
             city_light_hue: self.city_light_hue,
@@ -1931,6 +1943,7 @@ impl PlanetGenApp {
             rot: self.rot,
             zoom: self.zoom,
             pan: self.pan,
+            camera_height: self.camera_height,
             planet_name: self.planet_name.clone(),
         }
     }
@@ -1941,14 +1954,7 @@ impl PlanetGenApp {
     /// restored verbatim from the file. Weather rebuild rides the existing
     /// two-frame defer inside `regenerate_terrain()`.
     fn apply_settings(&mut self, file: &PlanetFile) {
-        self.params = PlanetParams {
-            star_distance_au: file.star_distance_au,
-            mass_earth: file.mass_earth,
-            metallicity: file.metallicity,
-            axial_tilt_deg: file.axial_tilt_deg,
-            rotation_period_h: file.rotation_period_h,
-            seed: file.seed,
-        };
+        self.params = scene::planet_params(file);
         self.continental_scale = file.continental_scale;
         self.water_loss = file.water_loss;
         self.climate_moisture = file.climate_moisture;
@@ -1956,6 +1962,7 @@ impl PlanetGenApp {
         self.erosion_iterations = file.erosion_iterations;
         self.light_azimuth = file.light_azimuth;
         self.light_elevation = file.light_elevation;
+        self.exposure = file.exposure;
         self.height_scale = file.height_scale;
         self.show_atmosphere = file.show_atmosphere;
         self.show_ao = file.show_ao;
@@ -2000,7 +2007,6 @@ impl PlanetGenApp {
         self.aurora = file.aurora;
         self.high_layers = file.high_layers;
         self.night_lights = file.night_lights;
-        self.star_color_temp = file.star_color_temp;
         self.haze = file.haze;
         self.haze_tint = file.haze_tint;
         self.city_light_hue = file.city_light_hue;
@@ -2008,6 +2014,7 @@ impl PlanetGenApp {
         self.rot = file.rot;
         self.zoom = file.zoom;
         self.pan = file.pan;
+        self.camera_height = file.camera_height;
         self.planet_name = file.planet_name.clone();
         self.update_derived();
         self.needs_terrain = true;
@@ -2563,7 +2570,7 @@ impl PlanetGenApp {
         changed |= widgets::slider_row(
             ui,
             &mut self.params.star_distance_au,
-            0.01..=50.0,
+            NEAREST_AU..=FARTHEST_AU,
             Param::new(
                 "Distance",
                 "Distance from star. Closer = hotter/smoother, farther = colder/rougher",
@@ -2572,6 +2579,7 @@ impl PlanetGenApp {
             .with(2, " AU")
             .log_scale(),
         );
+        self.star_controls(ui, &mut changed);
         changed |= widgets::slider_row(
             ui,
             &mut self.params.mass_earth,
@@ -2666,6 +2674,73 @@ impl PlanetGenApp {
             self.update_derived();
             self.needs_terrain = true;
         }
+    }
+
+    /// The star's type and size. A star of another type keeps the light on the
+    /// planet: the planet moves nearer or farther, and nothing else changes.
+    fn star_controls(&mut self, ui: &mut egui::Ui, changed: &mut bool) {
+        let before = self.params.star;
+        let light_before = self.params.sunlike_distance_au();
+        if widgets::slider_row(
+            ui,
+            &mut self.params.star.temperature_k,
+            star::COOLEST_K..=star::HOTTEST_K,
+            Param::new(
+                "Star",
+                "Surface temperature of the star: red dwarfs 3000 K, the Sun 5772 K, blue stars above 10 000 K. The planet's distance follows, so that it keeps its light",
+                star::SUN_TEMPERATURE_K,
+            )
+            .with(0, " K")
+            .log_scale(),
+        ) {
+            let star = self.params.star;
+            self.params.star_distance_au = star
+                .distance_with_light_of(before, self.params.star_distance_au)
+                .clamp(NEAREST_AU, FARTHEST_AU);
+            // Only a distance at the end of its range changes the light.
+            *changed |= (self.params.sunlike_distance_au() / light_before - 1.0).abs() > 1.0e-4;
+            self.needs_render = true;
+        }
+        let star = self.params.star;
+        *changed |= widgets::override_row(
+            ui,
+            &mut self.params.star.radius,
+            Star { radius: None, ..star }.radius(),
+            0.1..=100.0,
+            Param::new(
+                "Star size",
+                "Radius of the star in Suns. A larger star is brighter and warms the planet. AUTO: a normal star of this temperature",
+                1.0,
+            )
+            .with(2, " R☉")
+            .log_scale(),
+        );
+        let degrees = 2.0
+            * star
+                .angular_radius(self.params.star_distance_au)
+                .to_degrees();
+        let light = self.params.sunlike_distance_au().powi(-2);
+        ui.label(
+            egui::RichText::new(format!(
+                "{}, {degrees:.2}° wide in the sky, {light:.2}× Earth's sunlight",
+                star.class()
+            ))
+            .small()
+            .color(theme::TEXT_DIM),
+        );
+    }
+
+    /// Sets the camera, light and exposure of a ready-made view.
+    fn show_sun_view(&mut self, view: SunView) {
+        let file = scene::sun_view(&self.collect_settings(), view);
+        self.view_mode = file.view_mode;
+        self.light_azimuth = file.light_azimuth;
+        self.light_elevation = file.light_elevation;
+        self.exposure = file.exposure;
+        self.camera_height = file.camera_height;
+        self.zoom = file.zoom;
+        self.pan = file.pan;
+        self.needs_render = true;
     }
 
     fn tab_terrain(&mut self, ui: &mut egui::Ui) {
@@ -3027,7 +3102,7 @@ impl PlanetGenApp {
             }
             if let Some(warning) = mix.instability(
                 self.derived.escape_velocity_kms,
-                255.0 / self.params.star_distance_au.sqrt(),
+                255.0 / self.params.sunlike_distance_au().sqrt(),
             ) {
                 ui.label(egui::RichText::new(warning).small().color(theme::TEXT_DIM));
             }
@@ -3324,7 +3399,7 @@ impl PlanetGenApp {
         if widgets::angle_row(
             ui,
             &mut self.light_elevation,
-            0.0..=180.0,
+            -90.0..=180.0,
             Param::new(
                 "Sun elevation",
                 "Height of the sun: 0° = horizon, 90° = overhead, 180° = below",
@@ -3335,17 +3410,54 @@ impl PlanetGenApp {
         }
         if widgets::slider_row(
             ui,
-            &mut self.star_color_temp,
-            0.0..=1.0,
+            &mut self.exposure,
+            -4.0..=8.0,
             Param::new(
-                "Star color",
-                "Star type: 0 = hot blue (O/B), 0.5 = sun-like (G), 1.0 = red dwarf (M)",
-                0.5,
+                "Exposure",
+                "Brightness of the picture in stops. Raise it for dawns and dusks, which are far dimmer than the day side",
+                0.0,
             )
-            .with(2, ""),
+            .with(1, " EV"),
         ) {
             self.needs_render = true;
         }
+        if widgets::slider_row(
+            ui,
+            &mut self.camera_height,
+            camera::LOWEST..=camera::FAR,
+            Param::new(
+                "Camera height",
+                "Height of the camera in planet radii. Low: the planet curves away and the sun can stand at its edge. All the way up: seen from far away",
+                camera::FAR,
+            )
+            .with(2, " R")
+            .log_scale(),
+        ) {
+            self.needs_render = true;
+        }
+        ui.horizontal(|ui| {
+            for (name, tip, view) in [
+                (
+                    "DAY",
+                    "The usual view, from far away with the sun at your side",
+                    SunView::Day,
+                ),
+                (
+                    "DAWN",
+                    "The sun just risen over the planet's edge, seen from a low orbit",
+                    SunView::Dawn,
+                ),
+                (
+                    "DUSK",
+                    "The sun half set behind the planet's edge",
+                    SunView::Dusk,
+                ),
+            ] {
+                if ui.button(name).on_hover_text(tip).clicked() {
+                    self.show_sun_view(view);
+                }
+            }
+        });
         if widgets::slider_row(
             ui,
             &mut self.height_scale,

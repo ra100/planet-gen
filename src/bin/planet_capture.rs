@@ -4,7 +4,7 @@
 //!
 //! cargo run --release --bin planet_capture -- OUT_DIR [--preset NAME]... [--file PLANET.json]...
 //!     [--size 768] [--res 768] [--seed N] [--set FIELD=JSON]... [--terrain-only]
-//!     [--export FACE_RES] [--time FRAMES]
+//!     [--export FACE_RES] [--time FRAMES] [--view FIELDS_JSON]...
 //!
 //! Writes per planet: `NAME-globe.png` (the file's own light), `NAME-full.png`
 //! (zero phase, four longitudes), `NAME-terminator.png` (low sun),
@@ -15,6 +15,10 @@
 //! `--export FACE_RES` instead runs the app's export (albedo and the cloud
 //! maps the Blender bridge reads) into `OUT_DIR/NAME/`, at FACE_RES per cube
 //! face (4096 is the app's 4K).
+//!
+//! `--view FIELDS_JSON` instead draws the planet as its file frames it, with
+//! these fields of the view, light and look changed, into `NAME-view1.png` and
+//! so on. The weather is solved once for all of them.
 //!
 //! `--time FRAMES` also prints the GPU time of the app's frames, turning (the
 //! clouds are drawn anew) and with only the light moving (they are kept).
@@ -145,6 +149,22 @@ fn montage(tiles: &[Vec<u8>; 4], size: u32) -> Vec<u8> {
     out
 }
 
+/// `file` with some of its fields changed.
+fn with_fields<'a>(
+    file: &PlanetFile,
+    fields: impl Iterator<Item = (&'a String, &'a serde_json::Value)>,
+) -> PlanetFile {
+    let mut json = serde_json::to_value(file).expect("serialize planet file");
+    for (field, value) in fields {
+        assert!(
+            json.get(field).is_some(),
+            "unknown planet file field {field}"
+        );
+        json[field] = value.clone();
+    }
+    serde_json::from_value(json).expect("invalid field value")
+}
+
 fn percentile(sorted: &[f32], p: f64) -> f32 {
     sorted[((sorted.len() - 1) as f64 * p).round() as usize]
 }
@@ -162,6 +182,7 @@ fn capture(
     res: u32,
     terrain_only: bool,
     timed_frames: u32,
+    views: &[serde_json::Value],
 ) {
     let derived = scene::derived(file);
     let ocean_level = scene::sea_level(&derived, file.water_loss);
@@ -289,6 +310,19 @@ fn capture(
             size,
         )
     };
+    if !views.is_empty() {
+        for (index, fields) in views.iter().enumerate() {
+            let fields = fields.as_object().expect("--view is a JSON object");
+            let view = with_fields(file, fields.iter());
+            let uniforms = scene::preview_uniforms(&view, &scene::derived(&view), Some(snapshot));
+            save(
+                &format!("{out}/{name}-view{}.png", index + 1),
+                size,
+                &render(&uniforms),
+            );
+        }
+        return;
+    }
     if timed_frames > 0 {
         let median = |view: &dyn Fn(f32) -> PreviewUniforms| {
             let mut times: Vec<f64> = (0..=timed_frames)
@@ -574,7 +608,7 @@ fn main() {
         .expect(
             "planet_capture OUT_DIR [--preset NAME]... [--file PLANET.json]... [--size 768] \
              [--res 768] [--seed N] [--set FIELD=JSON]... [--terrain-only] [--export FACE_RES] \
-             [--time FRAMES]",
+             [--time FRAMES] [--view FIELDS_JSON]...",
         )
         .clone();
     let value = |flag: &str| {
@@ -608,6 +642,12 @@ fn main() {
         "size must be 64..1536 and divisible by 64"
     );
     std::fs::create_dir_all(&out).expect("create output directory");
+
+    let views: Vec<serde_json::Value> = args
+        .windows(2)
+        .filter(|pair| pair[0] == "--view")
+        .map(|pair| serde_json::from_str(&pair[1]).expect("--view value must be JSON"))
+        .collect();
 
     let mut planets = Vec::new();
     for pair in args.windows(2) {
@@ -647,17 +687,7 @@ fn main() {
             file.seed = seed;
             file.cloud_seed = seed.wrapping_add(1000);
         }
-        if !overrides.is_empty() {
-            let mut json = serde_json::to_value(&file).expect("serialize planet file");
-            for (field, value) in &overrides {
-                assert!(
-                    json.get(field).is_some(),
-                    "unknown planet file field {field}"
-                );
-                json[field] = value.clone();
-            }
-            file = serde_json::from_value(json).expect("invalid --set value");
-        }
+        file = with_fields(&file, overrides.iter().map(|(field, value)| (field, value)));
         if let Some(face_resolution) = export_resolution {
             export(&gpu, &out, &name, &file, face_resolution);
         } else {
@@ -670,6 +700,7 @@ fn main() {
                 res,
                 terrain_only,
                 timed_frames,
+                &views,
             );
         }
     }

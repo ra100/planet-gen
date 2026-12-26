@@ -244,7 +244,7 @@ fn generate_planet_png(
         cloud_coverage: 0.0,
         cloud_seed: 0,
         night_lights: 0.0,
-        star_color_temp: 0.5,
+        star_radius: 0.004_65,
         city_light_hue: 0.0,
         show_ao: 1.0,
         show_water: 1.0,
@@ -7673,7 +7673,7 @@ fn run_weather_validation_with_pipeline(
     base_uniforms.zoom = 1.0;
     base_uniforms.cloud_coverage = 0.5;
     base_uniforms.cloud_seed = 42;
-    base_uniforms.star_color_temp = 0.5;
+    base_uniforms.star_radius = 0.004_65;
     base_uniforms.show_ao = 1.0;
     base_uniforms.show_water = 1.0;
     base_uniforms.show_ice = 1.0;
@@ -8479,7 +8479,7 @@ fn run_native_default_cloud_validation(
     uniforms.zoom = 1.0;
     uniforms.cloud_coverage = 0.5;
     uniforms.cloud_seed = 1042;
-    uniforms.star_color_temp = 0.5;
+    uniforms.star_radius = 0.004_65;
     uniforms.show_ao = 1.0;
     uniforms.show_water = 1.0;
     uniforms.show_ice = 1.0;
@@ -8689,7 +8689,7 @@ fn main() {
         uniforms.zoom = 1.0;
         uniforms.cloud_coverage = 0.5;
         uniforms.cloud_seed = 42;
-        uniforms.star_color_temp = 0.5;
+        uniforms.star_radius = 0.004_65;
         uniforms.show_ao = 1.0;
         uniforms.show_water = 1.0;
         uniforms.show_ice = 1.0;
@@ -8799,7 +8799,7 @@ fn main() {
         cloud_coverage: 0.6,
         cloud_seed: 42,
         night_lights: 0.0,
-        star_color_temp: 0.5,
+        star_radius: 0.004_65,
         city_light_hue: 0.0,
         show_ao: 1.0,
         show_water: 1.0,

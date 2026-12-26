@@ -12,6 +12,7 @@ use std::time::Duration;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
+use crate::camera::Camera;
 use crate::gpu::{GpuContext, SubmittedWork};
 use crate::plates::PlateGpu;
 use crate::preview::PreviewUniforms;
@@ -43,8 +44,7 @@ const VIEW_SAMPLES: u32 = 256;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DetailView {
     rotation: [[f32; 4]; 4],
-    zoom: f32,
-    pan: [f32; 2],
+    camera: Camera,
     /// Pixels along one side of the viewport.
     size: u32,
 }
@@ -53,8 +53,11 @@ impl DetailView {
     pub fn new(uniforms: &PreviewUniforms, size: u32) -> Self {
         Self {
             rotation: uniforms.rotation,
-            zoom: uniforms.zoom,
-            pan: [uniforms.pan_x, uniforms.pan_y],
+            camera: Camera {
+                distance: uniforms.camera_distance,
+                zoom: uniforms.zoom,
+                pan: [uniforms.pan_x, uniforms.pan_y],
+            },
             size,
         }
     }
@@ -63,7 +66,8 @@ impl DetailView {
     /// middle of the planet, or `None` if the coarse terrain is fine enough.
     fn tiles_per_side(&self, coarse_resolution: u32) -> Option<u32> {
         // The planet's radius in pixels: a face spans two radii at its centre.
-        let points = 0.85 * self.size as f32 * self.zoom;
+        // Near ground is magnified for a camera close to it.
+        let points = 0.85 * self.size as f32 * self.camera.zoom / self.nearest_scale();
         if points <= coarse_resolution as f32 {
             return None;
         }
@@ -74,27 +78,34 @@ impl DetailView {
         (tiles * TILE_STEPS > coarse_resolution).then_some(tiles)
     }
 
+    /// Points of the ground across the viewport, as `Camera::ground_at` gives them.
+    fn ground(&self) -> impl Iterator<Item = ([f32; 3], f32)> + '_ {
+        let place = |sample: u32| sample as f32 / (VIEW_SAMPLES - 1) as f32;
+        (0..VIEW_SAMPLES).flat_map(move |row| {
+            (0..VIEW_SAMPLES)
+                .filter_map(move |column| self.camera.ground_at([place(column), place(row)]))
+        })
+    }
+
+    /// Size of the picture's unit on the nearest ground in view, in planet
+    /// radii; 1 for a far camera.
+    fn nearest_scale(&self) -> f32 {
+        if self.camera.distance <= 0.0 {
+            return 1.0;
+        }
+        self.ground()
+            .map(|(_, scale)| scale)
+            .reduce(f32::min)
+            .unwrap_or(1.0)
+    }
+
     /// Tiles of a level that the viewport shows.
     fn visible_tiles(&self, tiles: u32) -> BTreeSet<Tile> {
         let mut visible = BTreeSet::new();
-        let place = |sample: u32, pan: f32| {
-            let across = sample as f32 / (VIEW_SAMPLES - 1) as f32;
-            ((across - 0.5) * 2.0 / 0.85 - pan) / self.zoom
-        };
-        for row in 0..VIEW_SAMPLES {
-            let y = place(row, self.pan[1]);
-            for column in 0..VIEW_SAMPLES {
-                let x = place(column, self.pan[0]);
-                let distance_squared = x * x + y * y;
-                if distance_squared >= 1.0 {
-                    continue;
-                }
-                let z = (1.0 - distance_squared).sqrt();
-                let [right, up, toward, _] = &self.rotation;
-                let direction =
-                    [0, 1, 2].map(|axis| right[axis] * x + up[axis] * y + toward[axis] * z);
-                visible.insert(Tile::containing(direction, tiles));
-            }
+        for ([x, y, z], _) in self.ground() {
+            let [right, up, toward, _] = &self.rotation;
+            let direction = [0, 1, 2].map(|axis| right[axis] * x + up[axis] * y + toward[axis] * z);
+            visible.insert(Tile::containing(direction, tiles));
         }
         visible
     }
@@ -664,8 +675,11 @@ mod tests {
                 [0.0, 0.0, 1.0, 0.0],
                 [0.0, 0.0, 0.0, 1.0],
             ],
-            zoom,
-            pan,
+            camera: Camera {
+                distance: 0.0,
+                zoom,
+                pan,
+            },
             size: 800,
         }
     }
