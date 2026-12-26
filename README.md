@@ -212,7 +212,7 @@ The app opens with a tabbed control rail on the left, the 3D preview in the midd
 - **Clouds** — Coverage, Opacity, Detail (0 = raw weather field, 1 = billowed margins and bright cores), Structure (0 = the solver's raw field, 1 = weather systems and cloud regimes, preview and export), Advanced > Thin lift, wind strength and transport
 - **Storms** — storm count and size
 
-**Look:** day, dawn and dusk views, sun azimuth and elevation, exposure, camera height, relief, auroras, night-side development and light color, ring radii and density, lava glow, and per-layer surface and sky toggles.
+**Look:** day, dawn and dusk views, sun azimuth and elevation, exposure, lens glare, camera height, relief, auroras, night-side development and light color, ring radii and density, lava glow, and per-layer surface and sky toggles.
 
 **Preview:** Drag to rotate, scroll to zoom, middle-click to pan, double-click to reset. SAVE IMAGE writes the current view, map views included, as a PNG. The view bar switches between the lit planet (ALL), texture maps (height, roughness, clouds, cloud density, cloud height, emission, normals, AO), and debug views (plates, temperature, moisture, biome, ocean/ice, boundaries, snow, wind, currents, continentality, pressure).
 

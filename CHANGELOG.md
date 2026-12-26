@@ -16,6 +16,8 @@ behaviour).
   color, its light on the planet and the size of its disk. Older planets keep their
   climate.
 - Camera height, from low orbit to far away, and exposure, in the Look tab
+- Lens glare: a switch in the Look tab adds the glow of a camera's lens around the sun.
+  It is off at first.
 - Clouds are lit in three dimensions: they shade themselves, each other and the ground,
   most visibly in low sun and close up. Low, deep and ice cloud each have a density
   profile of their own. The exported heights of thick clouds change slightly.
@@ -47,6 +49,7 @@ behaviour).
 - Dry plains, as on DESERT, no longer have short dashes of glacier lakes.
 - The ice on lakes has a smooth edge when you zoom in close.
 - The line between ground and air at the planet's edge is smooth up close.
+- Stars in the background no longer look cut in half when you zoom in.
 
 ## [0.6.0] - 2026-12-26
 
