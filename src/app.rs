@@ -2786,7 +2786,7 @@ impl PlanetGenApp {
             &mut self.params.star.radius,
             Star { radius: None, ..star }.radius(),
             0.1..=100.0,
-            Param::new(
+            Param::advanced(
                 "Star size",
                 "Radius of the star in Suns. A larger star is brighter and warms the planet. AUTO: a normal star of this temperature",
                 1.0,
@@ -3529,7 +3529,7 @@ impl PlanetGenApp {
             ui,
             &mut self.exposure,
             -4.0..=8.0,
-            Param::new(
+            Param::advanced(
                 "Exposure",
                 "Brightness of the picture in stops. Raise it for dawns and dusks, which are far dimmer than the day side",
                 0.0,
@@ -3538,9 +3538,10 @@ impl PlanetGenApp {
         ) {
             self.needs_render = true;
         }
-        if widgets::toggle_row(
+        if widgets::advanced_toggle_row(
             ui,
             &mut self.lens_glare,
+            false,
             "Lens glare",
             "The glow that a camera's lens adds around the sun. It shows when the sun itself is in the picture",
         ) {
@@ -3550,7 +3551,7 @@ impl PlanetGenApp {
             ui,
             &mut self.camera_height,
             camera::LOWEST..=camera::FAR,
-            Param::new(
+            Param::advanced(
                 "Camera height",
                 "Height of the camera in planet radii. Low: the planet curves away and the sun can stand at its edge. All the way up: seen from far away",
                 camera::FAR,
