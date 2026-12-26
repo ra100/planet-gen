@@ -67,7 +67,7 @@ struct Uniforms {
     giant_bands: f32,
     giant_haze: f32,
     giant_storms: f32,
-    giant_equator: f32,
+    giant_storm_strength: f32,
     haze: f32,             // global haze opacity, 1 = hides the ground
     haze_tint: f32,        // 0 = sulphuric acid, 1 = organic smog
     ozone: f32,            // ozone column relative to Earth's
@@ -2567,7 +2567,8 @@ fn giant_params() -> GiantParams {
     prm.haze = uniforms.giant_haze;
     prm.storms = uniforms.giant_storms;
     prm.storm_size = uniforms.storm_size;
-    prm.equator = uniforms.giant_equator;
+    prm.storm_strength = uniforms.giant_storm_strength;
+    prm.equator = 1.0 - 2.0 * uniforms.giant_ice;
     prm.tilt = uniforms.axial_tilt_rad;
     prm.season = uniforms.season;
     return prm;

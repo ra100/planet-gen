@@ -112,9 +112,9 @@ pub struct GiantUniforms {
     pub haze: f32,
     /// Vortex activity: 0 none, 1 the natural number, up to 2 for the most.
     pub storms: f32,
-    /// Prograde equatorial superrotation (+1, deep jets) or retrograde
-    /// equator (-1, shallow jets).
-    pub equator: f32,
+    /// How hard the vortices swirl and stand out: 0 not at all, 1 natural
+    /// (the default Intensity), about 1.4 at the most.
+    pub storm_strength: f32,
 }
 
 /// Jupiter's rotation (9.925 h) and radius (69,911 km), the band-count
@@ -166,8 +166,9 @@ impl GiantUniforms {
             temperature_k: derived.giant_temperature_k,
             bands,
             haze,
-            storms: (storm_intensity * 1.6).clamp(0.0, 1.0) * giant_storm_share(storm_count),
-            equator: 1.0 - 2.0 * derived.ice_giant,
+            storms: giant_storm_share(storm_count),
+            storm_strength: storm_intensity.clamp(0.0, 1.0)
+                / crate::cloud_synthesis::DEFAULT_STORM_INTENSITY,
         }
     }
 }

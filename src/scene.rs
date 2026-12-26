@@ -609,4 +609,22 @@ mod tests {
         };
         assert!(records(0.0) == records(1.0));
     }
+
+    #[test]
+    fn storm_count_and_intensity_set_different_things_on_giants() {
+        let giant = |storm_count, storm_intensity| {
+            let file = PlanetFile {
+                storm_count,
+                storm_intensity,
+                ..crate::presets::preset_file("JUPITER")
+            };
+            let giant = preview_uniforms(&file, &derived(&file), None).giant;
+            (giant.storms, giant.storm_strength)
+        };
+        assert_eq!(giant(2, 0.7), (1.0, 1.0));
+        assert_eq!(giant(0, 0.7), (0.0, 1.0));
+        assert_eq!(giant(8, 0.7), (2.0, 1.0));
+        assert_eq!(giant(2, 0.0), (1.0, 0.0));
+        assert!(giant(2, 1.0).1 > 1.4);
+    }
 }

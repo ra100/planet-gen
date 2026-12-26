@@ -3433,7 +3433,7 @@ impl PlanetGenApp {
                 0.0..=1.0,
                 Param::advanced(
                     "Intensity",
-                    "Storm strength, shown with Structure on: 0 = tropical storms (curved bands round an exposed centre), 0.5 = dense overcast without an eye, 1 = major hurricanes with a clear eye. Storms vary around this value. On giants: how active the ovals and spots are",
+                    "Storm strength, shown with Structure on: 0 = tropical storms (curved bands round an exposed centre), 0.5 = dense overcast without an eye, 1 = major hurricanes with a clear eye. Storms vary around this value. On giants: how strongly the ovals and spots swirl and stand out",
                     DEFAULT_STORM_INTENSITY,
                 )
                 .with(2, ""),
