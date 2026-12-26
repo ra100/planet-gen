@@ -3289,8 +3289,42 @@ mod tests {
             r#"
 @group(1) @binding(0) var<storage, read_write> output: array<f32, 96>;
 
+// Brightness of a smooth regolith globe, per area of its whole disk.
+fn regolith_disk(phase_deg: f32) -> f32 {
+    let sun = vec3<f32>(sin(radians(phase_deg)), 0.0, cos(radians(phase_deg)));
+    var sum = 0.0;
+    var count = 0.0;
+    for (var i = 0u; i < 4096u; i += 1u) {
+        let at = (vec2<f32>(f32(i % 64u), f32(i / 64u)) + 0.5) / 32.0 - 1.0;
+        let z2 = 1.0 - dot(at, at);
+        if (z2 > 0.0) {
+            let n = vec3<f32>(at, sqrt(z2));
+            sum += rk_regolith_light(vec3<f32>(0.13), dot(n, sun), n.z, sun.z, 0.0).x;
+            count += 1.0;
+        }
+    }
+    return sum / count;
+}
+
 @compute @workgroup_size(1)
 fn layer_profile_oracle() {
+    output[24] = regolith_disk(0.0);
+    output[25] = regolith_disk(10.0);
+    output[26] = regolith_disk(45.0);
+    output[27] = regolith_disk(90.0);
+    output[28] = regolith_disk(120.0);
+    let moon = vec3<f32>(0.13);
+    output[29] = rk_regolith_light(moon, 1.0, 1.0, 1.0, 0.0).x;
+    output[30] = rk_regolith_light(moon, 0.3, 0.3, 1.0, 0.0).x;
+    output[31] = rk_regolith_light(vec3<f32>(0.6), 1.0, 1.0, 1.0, 1.0).x;
+    output[32] = rk_regolith_light(moon, 0.4, 0.8, 0.6, 0.0).x / 0.4;
+    output[33] = rk_regolith_light(moon, 0.8, 0.4, 0.6, 0.0).x / 0.8;
+    output[34] = rk_phase_exposure(1.0, 0.0);
+    // Unresolved slopes, sun at 85 and viewer at 9 degrees: in line, then askew.
+    let away = sin(radians(85.0)) * sin(radians(9.0));
+    let across = cos(radians(85.0)) * cos(radians(9.0));
+    output[35] = rk_rough(cos(radians(85.0)), cos(radians(9.0)), across + away, 0.4327).z;
+    output[36] = rk_rough(cos(radians(85.0)), cos(radians(9.0)), across + away * cos(0.6), 0.4327).z;
     output[0] = layer_profile_segment_mean(vec3<f32>(2.0, 0.0, 0.0), vec3<f32>(3.0, 0.0, 0.0), 1.0, 2.0, 1.0);
     output[1] = layer_profile_segment_mean(vec3<f32>(2.0, 0.0, 0.0), vec3<f32>(2.09, 0.0, 0.0), 1.0, 2.0, 1.0);
     output[2] = layer_profile_segment_mean(vec3<f32>(2.18, 0.0, 0.0), vec3<f32>(2.78, 0.0, 0.0), 1.0, 2.0, 1.0);
@@ -3762,6 +3796,34 @@ fn layer_profile_oracle() {
         assert!(values[71] > 0.0 && values[72] < 0.0);
         assert!(values[73].is_finite() && values[73] <= 0.0);
         assert!(values[75] > values[74] && values[77] > values[76] && values[77] <= 0.04);
+    }
+
+    /// The regolith law against the real Moon: Allen's phase curve in the form
+    /// of Krisciunas & Schaefer (1991), which leaves the opposition surge out,
+    /// so it is compared from 10 degrees on.
+    #[test]
+    fn regolith_light_gpu_follows_the_moons_phase_curve() {
+        let values = layer_profile_oracle(&GpuContext::new().expect("GPU init failed"));
+        let moon = |phase: f32| 10f32.powf(-0.4 * (0.026 * phase + 4.0e-9 * phase.powi(4)));
+        for (index, phase) in [(26, 45.0), (27, 90.0), (28, 120.0)] {
+            let model = values[index] / values[25];
+            let measured = moon(phase) / moon(10.0);
+            assert!(
+                (model / measured - 1.0).abs() < 0.2,
+                "phase {phase}: {model} against {measured}"
+            );
+        }
+        // An opposition surge, and a full disk that is bright to its edge.
+        assert!((1.3..1.8).contains(&(values[24] / values[25])));
+        assert!((values[30] / values[29] - 1.0).abs() < 0.05);
+        // Surface colours come back at full phase, for rock and for ice.
+        assert!((values[29] / (0.13 * 1.4) - 1.0).abs() < 0.01);
+        assert!((values[31] / (0.6 * 1.3) - 1.0).abs() < 0.01);
+        // Swapping the sun and the viewer changes nothing (Helmholtz).
+        assert!((values[32] / values[33] - 1.0).abs() < 0.001);
+        assert_eq!(values[34], 1.0);
+        // No bright line where the sun and the viewer stand on one bearing.
+        assert!((1.0..1.06).contains(&(values[35] / values[36])));
     }
 
     #[test]
