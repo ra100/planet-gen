@@ -321,8 +321,8 @@ fn flood(mesh: &Mesh, heights: &[f32], bed: &[f32], sea_level: f32) -> Vec<bool>
 
 #[cfg(test)]
 mod tests {
-    use super::super::RiverNetwork;
     use super::super::tests::{EARTH, carve_on_grid, heights, mesh, sea_of, terrain};
+    use super::super::{MeshCache, RiverNetwork};
     use super::*;
     use crate::terrain_compute::TectonicTerrain;
 
@@ -482,7 +482,9 @@ mod tests {
             ..ice_only
         };
         let dry = terrain(33);
-        let network = RiverNetwork::trace(&dry, 0.0, &nothing, None);
+        let meshes = MeshCache::default();
+        let mut pacer = Pacer::default();
+        let network = RiverNetwork::trace(&meshes, &dry, 0.0, &nothing, None, &mut pacer);
         assert!(pollster::block_on(network).is_none());
     }
 }

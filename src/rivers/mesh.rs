@@ -6,7 +6,9 @@
 //! method), and those whose Voronoi cells touch are neighbours. That leaves no
 //! direction that water prefers.
 
-use super::{Grid, NONE, dot, minus, normalized, squared_distance, unit_noise};
+use std::sync::{Arc, Mutex};
+
+use super::{Grid, NONE, TRACED, dot, minus, normalized, squared_distance, unit_noise};
 use crate::task::{Pacer, for_all};
 
 /// Scattered points and which of them are neighbours. Point `i` belongs to
@@ -21,6 +23,48 @@ pub(super) struct Mesh {
     closeness: Vec<f32>,
     /// Mean distance between grid cells, in radians.
     pub spacing: f32,
+}
+
+/// The points of the last planet. They depend on its seed alone, so a change to
+/// anything else only sends water over them again. Clones share the points.
+#[derive(Clone, Default)]
+pub struct MeshCache(Arc<Mutex<Option<Scattered>>>);
+
+#[derive(Clone)]
+struct Scattered {
+    size: usize,
+    seed: u32,
+    grid: Arc<Grid>,
+    mesh: Arc<Mesh>,
+}
+
+impl MeshCache {
+    /// The points for `seed` on a grid with `size` cells along a face edge.
+    pub(super) async fn scattered(
+        &self,
+        size: usize,
+        seed: u32,
+        pacer: &mut Pacer,
+    ) -> (Arc<Grid>, Arc<Mesh>) {
+        let kept = self.slot().clone();
+        if let Some(kept) = kept.filter(|kept| kept.size == size && kept.seed == seed) {
+            return (kept.grid, kept.mesh);
+        }
+        let grid = Arc::new(Grid::new(size));
+        pacer.pause_if_due().await;
+        let mesh = Arc::new(Mesh::scatter(&grid, seed, pacer).await);
+        *self.slot() = Some(Scattered {
+            size,
+            seed,
+            grid: Arc::clone(&grid),
+            mesh: Arc::clone(&mesh),
+        });
+        (grid, mesh)
+    }
+
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<Scattered>> {
+        self.0.lock().expect("copying the points does not panic")
+    }
 }
 
 impl Mesh {
@@ -42,6 +86,8 @@ impl Mesh {
         .await
         .concat();
 
+        // This was the first half of the way to flowing rivers.
+        pacer.reached(0.5 * TRACED.start);
         // The links of every point, and how many there are.
         let traced = trace_all(grid, &points, pacer, |outline, _, links| {
             let first = links.len();
@@ -269,6 +315,20 @@ mod tests {
         let expected = 6 * mesh.len() - 12;
         let off = mesh.links.len().abs_diff(expected);
         assert!(off * 200 < expected, "{} links", mesh.links.len());
+    }
+
+    #[test]
+    fn a_kept_mesh_serves_its_own_seed_and_size_only() {
+        let meshes = MeshCache::default();
+        let scattered = |size, seed| {
+            let (_, mesh) = pollster::block_on(meshes.scattered(size, seed, &mut Pacer::default()));
+            mesh
+        };
+        let first = scattered(17, 7);
+        assert!(Arc::ptr_eq(&first, &scattered(17, 7)));
+        assert_ne!(first.points, scattered(17, 8).points);
+        assert_ne!(first.len(), scattered(33, 8).len());
+        assert_eq!(first.points, scattered(17, 7).points);
     }
 
     #[test]

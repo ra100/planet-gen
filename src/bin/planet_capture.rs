@@ -31,7 +31,7 @@ use planet_gen::{
     planet_file::{self, PlanetFile},
     presets,
     preview::{PreviewRenderer, PreviewUniforms},
-    rivers::RiverNetwork,
+    rivers::{MeshCache, RiverNetwork},
     scene,
     terrain_compute::{
         ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline,
@@ -212,7 +212,16 @@ fn capture(
         pollster::block_on(pipeline.prevailing_winds(gpu, relief, terrain_ocean_level, &rivers))
             .expect("prevailing winds")
     });
-    let network = RiverNetwork::trace(relief, terrain_ocean_level, &rivers, winds.as_ref());
+    let meshes = MeshCache::default();
+    let mut pacer = Pacer::default();
+    let network = RiverNetwork::trace(
+        &meshes,
+        relief,
+        terrain_ocean_level,
+        &rivers,
+        winds.as_ref(),
+        &mut pacer,
+    );
     let river_map = pollster::block_on(network).map(|network| {
         let mut pacer = Pacer::default();
         pollster::block_on(network.carve(&mut terrain, &mut pacer));
