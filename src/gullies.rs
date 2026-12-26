@@ -43,7 +43,7 @@ pub async fn add_gullies(
     }
     // Gullies follow the slopes that the preview's terrain can show.
     let coarse = resampled(terrain, RiverNetwork::RELIEF_RESOLUTION);
-    let coarse = carving_texture(gpu, &coarse, &coarse);
+    let coarse = carving_texture(gpu, &coarse, &coarse, sea_level);
     let pipeline = pipeline(gpu);
     let bytes = u64::from(TILE_POINTS * TILE_POINTS) * 4;
     let buffer = |label, usage| {

@@ -71,6 +71,9 @@ behaviour).
   did before. The number stays readable while you drag it.
 - Dry plains, as on DESERT, no longer have short dashes of glacier lakes.
 - The ice on lakes has a smooth edge when you zoom in close.
+- Rivers and lakes have crisp edges at every zoom that follow the fine terrain. Up close,
+  lakes had stair-stepped shores, rivers were blurry bands, and ragged patches of sea
+  showed on low land. Exports draw the same rivers and lakes without the steps.
 - The line between ground and air at the planet's edge is smooth up close.
 - Stars in the background no longer look cut in half when you zoom in.
 - No bright dot on the planet's edge below a rising sun.
