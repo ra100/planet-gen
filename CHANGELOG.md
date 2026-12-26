@@ -55,6 +55,7 @@ behaviour).
 - The ice on lakes has a smooth edge when you zoom in close.
 - The line between ground and air at the planet's edge is smooth up close.
 - Stars in the background no longer look cut in half when you zoom in.
+- No bright dot on the planet's edge below a rising sun.
 
 ## [0.6.0] - 2026-12-26
 
