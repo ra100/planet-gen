@@ -61,7 +61,7 @@ behaviour).
 - Rivers appear in about half the time after a planet opens or changes, with shorter
   pauses in the browser.
 - The notice over the planet says what is being added, such as rivers and glaciers, and
-  a bar shows how much of it is done.
+  a bar shows how much of it is done. It also appears while the mouse rests.
 - Changes that keep the seed bring the rivers back sooner, by a quarter on a desktop
   processor and more in the browser. A change stops river work that it outdates.
 

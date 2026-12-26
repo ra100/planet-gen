@@ -708,6 +708,21 @@ impl PlanetGenApp {
         self.rivers_due || self.rivers_job.is_some() || self.erosion_remaining > 0
     }
 
+    /// The terrain is on its way, and no export holds it up.
+    fn terrain_is_coming(&self) -> bool {
+        (self.terrain_pending || self.terrain_job.is_some() || self.terrain_is_eroding())
+            && self.export_handle.is_none()
+    }
+
+    /// Quick edits never flash the notice.
+    fn terrain_notice_is_due(&self) -> bool {
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+        self.terrain_is_coming()
+            && self
+                .terrain_start
+                .is_some_and(|start| start.elapsed() > PATIENCE)
+    }
+
     /// What the terrain is waiting for, and how much of that is done if it can
     /// be told, for the notice over the planet.
     fn terrain_notice(&self) -> (&'static str, Option<f32>) {
@@ -4621,14 +4636,7 @@ impl eframe::App for PlanetGenApp {
                 }
 
                 // Loading scrim — only after 1s so quick edits never flash.
-                let gen_elapsed = self
-                    .terrain_start
-                    .map(|t| t.elapsed().as_secs_f32())
-                    .unwrap_or(0.0);
-                if (self.terrain_pending || self.terrain_job.is_some() || self.terrain_is_eroding())
-                    && self.export_handle.is_none()
-                    && gen_elapsed > 1.0
-                {
+                if self.terrain_notice_is_due() {
                     ui.painter().rect_filled(
                         ui.max_rect(),
                         0.0,
@@ -4638,14 +4646,7 @@ impl eframe::App for PlanetGenApp {
             });
 
         // Loading pill floats over the scrim (elevated, instrument style).
-        let gen_elapsed = self
-            .terrain_start
-            .map(|t| t.elapsed().as_secs_f32())
-            .unwrap_or(0.0);
-        if (self.terrain_pending || self.terrain_job.is_some() || self.terrain_is_eroding())
-            && self.export_handle.is_none()
-            && gen_elapsed > 1.0
-        {
+        if self.terrain_notice_is_due() {
             let (text, share) = self.terrain_notice();
             widgets::hud_chip(
                 ctx,
@@ -4713,6 +4714,11 @@ impl eframe::App for PlanetGenApp {
             ctx.request_repaint();
         } else if self.erosion_remaining > 0 && self.rivers_job.is_none() {
             ctx.request_repaint(); // retry next frame when mouse released
+        }
+        if self.terrain_is_coming() {
+            // The notice has to appear and its bar to grow while nobody moves the mouse.
+            const NOTICE_REFRESH: std::time::Duration = std::time::Duration::from_millis(100);
+            ctx.request_repaint_after(NOTICE_REFRESH);
         }
         // Weather spinup is paused while an export runs: start_export released
         // the weather cubemaps, and restore_preview_after_export re-requests them.
