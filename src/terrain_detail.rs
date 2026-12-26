@@ -1,7 +1,7 @@
 //! Sharp terrain where the camera looks. The height cubemap covers the whole
 //! planet at one resolution; zoomed in, this cache adds tiles as fine as the
 //! screen's pixels, only for the part in view. They come from the same terrain
-//! shader, plus the valleys and erosion that shaped the coarse planet.
+//! shader, plus the valleys that shaped the coarse planet.
 //!
 //! A level divides each cube face into `tiles` × `tiles` tiles. A tile holds
 //! 256 × 256 points and shares its edge points with its neighbours.
@@ -233,7 +233,7 @@ struct Source {
     num_plates: u32,
     coarse_resolution: u32,
     sea_level: f32,
-    /// What rivers and erosion changed, once they are done.
+    /// What rivers changed, once they are done.
     carving: Option<wgpu::TextureView>,
 }
 
@@ -374,7 +374,7 @@ impl TerrainDetail {
         });
     }
 
-    /// Takes over what rivers and erosion did to the coarse terrain: `raw` is
+    /// Takes over what rivers did to the coarse terrain: `raw` is
     /// the terrain before them, `None` when nothing shaped it.
     pub fn set_carving(
         &mut self,

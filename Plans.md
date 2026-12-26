@@ -583,6 +583,7 @@ Heavy steps made faster, by less work first and by small learned models where th
 | 26.9 | Light through the clouds' real shape, with density profiles per layer, [plan](docs/plans/2026-12-26-001-feat-cloud-columns-plan.md) | Before/after pictures for R's review | 26.8 | cc:完了 [PR #62] |
 | 26.10 | The scattered points that rivers run between are kept while the seed stays (`MeshCache`), dropped river work ends at its next pause (`Pending::compute`), and the notice names the step and shows a bar (`Progress`) | Carved terrain and river map identical to the byte on EARTH and DESERT; `progress_only_grows_while_rivers_carve` | - | cc:完了 |
 | 26.11 | Storm controls that shape the clouds: every storm asked for where the climate allows any (`storm_obstacle`), whole at low Coverage and in dry air, larger and with clearer bands; Storm count and Storm size also set a giant's vortices; SHOW NEXT turns the view to a storm | `a_climate_gives_all_the_requested_storms_or_none`, `storm_controls_set_count_size_and_intensity`; before/after pictures for R's review | - | cc:完了 |
+| 26.12 | Hydraulic erosion removed (R, 2026-12-26): water moved too few texels to form valleys, so it cut unconnected scratches; rivers, glaciers and gullies took over its work | `planets_saved_with_the_former_hydraulic_erosion_still_load`; pictures with and without, 8 presets measured | - | cc:完了 |
 
 ## Phase 27: Light from Published Photometry
 

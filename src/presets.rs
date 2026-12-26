@@ -53,7 +53,6 @@ fn preset_base(file: &mut PlanetFile) {
     file.water_loss = 0.5;
     file.climate_moisture = 1.0;
     file.season = 0.5;
-    file.erosion_iterations = 25;
     file.height_scale = 3.0;
     file.mountain_scale = 1.0;
     file.boundary_width = 0.10;
@@ -112,7 +111,6 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.water_loss = 0.85;
             file.climate_moisture = 0.15;
             file.cloud_coverage = 0.15;
-            file.erosion_iterations = 5;
             file.detail_scale = 1.3;
             file.mountain_scale = 1.2;
             file.height_scale = 4.0;
@@ -127,7 +125,6 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.water_loss = 1.0;
             file.climate_moisture = 0.0;
             file.cloud_coverage = 0.0;
-            file.erosion_iterations = 0;
             file.height_scale = 4.0;
         }
         "MERCURY" => {
@@ -139,7 +136,6 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.water_loss = 1.0;
             file.climate_moisture = 0.0;
             file.cloud_coverage = 0.0;
-            file.erosion_iterations = 0;
             file.height_scale = 4.0;
         }
         "VENUS" => {
@@ -152,7 +148,6 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.water_loss = 1.0;
             file.climate_moisture = 0.0;
             file.cloud_coverage = 0.0;
-            file.erosion_iterations = 0;
             file.pressure_override = Some(92.0);
             file.tectonics_override = Some(0.1);
             file.volcanism_override = Some(0.8);
@@ -168,7 +163,6 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.water_loss = 1.0;
             file.climate_moisture = 0.0;
             file.cloud_coverage = 0.0;
-            file.erosion_iterations = 0;
             file.pressure_override = Some(1.47);
             file.haze = 1.0;
             file.haze_tint = 1.0;
@@ -192,7 +186,6 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.water_loss = 1.0;
             file.climate_moisture = 0.05;
             file.cloud_coverage = 0.12;
-            file.erosion_iterations = 15;
             file.mountain_scale = 1.3;
             file.dust_override = Some(0.7);
         }
@@ -209,7 +202,6 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.cloud_coverage = 0.65;
             file.num_continents = 2;
             file.continent_size_variety = 0.25;
-            file.erosion_iterations = 30;
         }
         "SNOWBALL" => {
             // Snowball: far and frozen over, with enough water to stay buried.
@@ -220,7 +212,6 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.climate_moisture = 0.9;
             file.cloud_coverage = 0.2;
             file.tectonics_override = Some(0.9);
-            file.erosion_iterations = 10;
             file.season = 0.15;
         }
         "HOTHOUSE" => {
@@ -231,7 +222,6 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.climate_moisture = 0.95;
             file.cloud_coverage = 0.6;
             file.water_loss = 0.35;
-            file.erosion_iterations = 40;
             file.season = 0.85;
         }
         "VOLCANIC" => {
@@ -243,7 +233,6 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.detail_scale = 1.6;
             file.water_loss = 0.65;
             file.cloud_coverage = 0.3;
-            file.erosion_iterations = 8;
         }
         "RINGED" => {
             // Ringed world: massive planet with prominent ring system.
@@ -298,7 +287,6 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.water_loss = 1.0;
             file.climate_moisture = 0.0;
             file.cloud_coverage = 0.0;
-            file.erosion_iterations = 0;
             file.pressure_override = Some(0.0);
             file.envelope_override = Some(0.0);
             file.crater_age_override = Some(0.1);
@@ -323,7 +311,6 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.water_loss = 1.0;
             file.climate_moisture = 0.0;
             file.cloud_coverage = 0.0;
-            file.erosion_iterations = 0;
             file.height_scale = 1.5;
             file.pressure_override = Some(0.0);
             file.ice_override = Some(0.0);
@@ -388,7 +375,6 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.water_loss = 1.0;
             file.climate_moisture = 0.0;
             file.cloud_coverage = 0.0;
-            file.erosion_iterations = 0;
             file.height_scale = 4.0;
             let (mass, day_h, crater_age, resurfaced) = match name {
                 "EUROPA" => (0.008, 85.2, 0.06, 0.3),

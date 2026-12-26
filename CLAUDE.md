@@ -55,7 +55,7 @@ src/
     cloud_synthesis.wgsl — Shared weather systems, cloud regimes and resolution-free cloud detail
     cloud_export.wgsl    — Direct optical-depth and reconstruction-channel export
     cloud_column_mips.wgsl — Coarser levels of the view's cloud columns, for soft far shadows
-    terrain_detail.wgsl  — Finishes a fine terrain tile: adds valleys, erosion and gullies, packs the heights
+    terrain_detail.wgsl  — Finishes a fine terrain tile: adds valleys and gullies, packs the heights
     gullies.wgsl         — Ridges and gullies that run downhill, shared by the fine tiles and the export
     plate_motion.wgsl    — Plate lookup shared by preview and emission export; lava along boundaries
     rocky.wgsl           — Stagnant-lid crust (craters, basins, maria, volcanoes, dichotomy), regolith albedo, sulphur, magma, frost, Hapke light
@@ -92,7 +92,7 @@ Cloud synthesis (`cloud_synthesis` strength, Clouds > Structure) rebuilds each c
 - Atmosphere strength from escape velocity + greenhouse feedback
 - MMSN isolation mass for plausibility warnings
 - Bimodal elevation (continental +0.3, oceanic -0.4)
-- Circulation follows air pressure (`climate_*` in `climate.wgsl`, neutral at 1 bar): cell width, jets, contrast, rain; the ground (snow, ice, biomes, erosion, rivers) uses the same functions
+- Circulation follows air pressure (`climate_*` in `climate.wgsl`, neutral at 1 bar): cell width, jets, contrast, rain; the ground (snow, ice, biomes, rivers) uses the same functions
 - Cosmic shoreline atmospheric escape; no liquid water below the triple point (6.1 mbar)
 - Stagnant-lid worlds: Pike crater morphometry, Neukum chronology, basins, maria, shields (`rocky.wgsl`)
 

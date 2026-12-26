@@ -1,5 +1,5 @@
 // Ridges and gullies finer than the preview's terrain, running down the slopes
-// that rivers and erosion left. Preview tiles and exports add the same ones.
+// that rivers left. Preview tiles and exports add the same ones.
 // Includes noise.wgsl and cube_sphere.wgsl (concatenated at load time).
 
 // Spacing of the widest gullies in radians, about 40 km on Earth. The coarse

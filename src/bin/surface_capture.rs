@@ -135,7 +135,6 @@ fn main() {
             tile_size: size.min(256),
             output_dir: out.into(),
             planet_name: "export".into(),
-            erosion_iterations: 0,
             river_valleys: 0.0,
             glaciers: 0.0,
             layers: ExportLayers {
