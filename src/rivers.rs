@@ -79,8 +79,15 @@ const FLOOD_LEVELS: usize = 1 << 14;
 /// Share of the ground around a place that lies under a lake at its shore.
 const LAKE_SHORE: f32 = 0.4;
 
-/// Largest squared distance to a river that the river map holds, in cells.
-const RIVER_REACH: f32 = 1.5;
+/// Largest squared distance to the water of a river that the river map holds,
+/// in cells, and the range that its channel spans, see [`Reaches::cover`]. The
+/// same as in `water_edges.wgsl`.
+const RIVER_REACH: f32 = 1.8;
+const RIVER_SPAN: f32 = 2.0;
+
+/// Share of the ground below sea level around a place that has to belong to the
+/// sea. Less is a hollow that slipped between the points of the network.
+const LEAST_SEA: f32 = 0.02;
 
 /// Runoff cells a river gathers before it shows, about 500 m³/s on Earth, and
 /// those of the largest ones, near the Congo.
@@ -698,6 +705,8 @@ pub struct RiverNetwork {
     carved: Carved,
     /// Hollows below sea level that are land, see [`Inland`].
     filled: Vec<bool>,
+    /// Rivers fill them; without rivers they stay as they are.
+    fills: bool,
     /// Water surface of the lakes, and minus infinity elsewhere.
     lakes: Vec<f32>,
     glaciers: Option<Glaciers>,
@@ -781,6 +790,7 @@ impl RiverNetwork {
             places: Places { grid, points },
             carved,
             filled: inland.filled,
+            fills: rivers.strength > 0.0,
             lakes,
             glaciers,
             land,
@@ -795,14 +805,14 @@ impl RiverNetwork {
         let sea_level = self.sea_level;
         let resolution = terrain.resolution as usize;
         let place = |index: usize| index as f32 / (resolution - 1) as f32;
-        let near_hollow = self.places.near(&self.filled);
+        let near_land = self.places.near(&self.land);
         let carve_row = |(face, row, heights): (usize, usize, &mut [f32])| {
             let mut finder = self.places.finder(REACH);
             let mut near_finder = self.places.finder(ICE_REACH);
             for (column, height) in heights.iter_mut().enumerate() {
                 let (u, v) = (place(column), place(row));
                 if *height <= sea_level {
-                    if !near_hollow[self.places.grid.nearest(face, u, v)] {
+                    if !self.fills || !near_land[self.places.grid.nearest(face, u, v)] {
                         continue;
                     }
                     let shares = near_finder.shares(face, u, v);
@@ -810,7 +820,7 @@ impl RiverNetwork {
                     let sea = mean(shares, |point| {
                         f32::from(!self.land[point] && !self.filled[point])
                     });
-                    if hollow <= sea {
+                    if hollow.max(LEAST_SEA) <= sea {
                         continue;
                     }
                     *height = sea_level + inland::FLOOR;
@@ -1009,15 +1019,18 @@ fn mean(shares: &[(usize, f32)], of: impl Fn(usize) -> f32) -> f32 {
     shares.iter().map(|&(point, share)| of(point) * share).sum()
 }
 
-/// Weights of the four samples around a place `f` of the way from the second to
+/// Weights of the four texels around a place `f` of the way from the second to
 /// the third, as `water_weights` in `water_edges.wgsl`.
-fn catmull_rom(f: f32) -> [f32; 4] {
-    [
-        f * (-0.5 + f * (1.0 - 0.5 * f)),
-        1.0 + f * f * (-2.5 + 1.5 * f),
-        f * (0.5 + f * (2.0 - 1.5 * f)),
-        f * f * (-0.5 + 0.5 * f),
-    ]
+fn water_weights(f: f32) -> [f32; 4] {
+    let near = |f: f32| (4.0 + f * f * (3.0 * f - 6.0)) / 6.0;
+    let far = |f: f32| f * f * f / 6.0;
+    [far(1.0 - f), near(f), near(1.0 - f), far(f)]
+}
+
+/// Half of the width of a river's water up close, in cells of the network; the
+/// same as in `water_edges.wgsl`. The map holds no narrower rivers.
+fn half_width(size: f32) -> f32 {
+    (0.04 + 0.21 * size * size).max(0.08)
 }
 
 /// Cube map of the rivers for the surface colour, about 10 km per texel on
@@ -1037,23 +1050,29 @@ impl RiverMap {
     /// How much of a place on a face a lake covers, for a map of this many
     /// pixels along a face; the same as `lake_cover` in `water_edges.wgsl`.
     pub fn lake_at(&self, face: usize, u: f32, v: f32, face_resolution: u32) -> f32 {
-        let place = |u: f32| u * Self::RESOLUTION as f32 - 0.5;
-        let (x, y) = (place(u), place(v));
-        let (columns, rows) = (catmull_rom(x - x.floor()), catmull_rom(y - y.floor()));
-        let mut share = 0.0;
-        for (j, row) in rows.iter().enumerate() {
-            for (i, column) in columns.iter().enumerate() {
-                let texel = |start: f32, step: usize| start.floor() as i32 + step as i32 - 1;
-                share += column * row * self.lake_share(face, texel(x, i), texel(y, j));
-            }
-        }
+        let share = self.filtered(3, face, u, v);
         let pixel = std::f32::consts::FRAC_PI_2 / face_resolution as f32;
         let half_width = (100.0 * pixel).clamp(0.02, 0.1);
         smoothstep(LAKE_SHORE - half_width, LAKE_SHORE + half_width, share)
     }
 
-    /// Lake channel of a texel; past the edge of a face, of the one on the next.
-    fn lake_share(&self, face: usize, column: i32, row: i32) -> f32 {
+    /// A channel at a place on a face, from 0 to 1, filtered as in the shaders.
+    fn filtered(&self, channel: usize, face: usize, u: f32, v: f32) -> f32 {
+        let place = |u: f32| u * Self::RESOLUTION as f32 - 0.5;
+        let (x, y) = (place(u), place(v));
+        let (columns, rows) = (water_weights(x - x.floor()), water_weights(y - y.floor()));
+        let mut sum = 0.0;
+        for (j, row) in rows.iter().enumerate() {
+            for (i, column) in columns.iter().enumerate() {
+                let texel = |start: f32, step: usize| start.floor() as i32 + step as i32 - 1;
+                sum += column * row * self.texel(channel, face, texel(x, i), texel(y, j));
+            }
+        }
+        sum
+    }
+
+    /// Channel of a texel; past the edge of a face, of the one on the next.
+    fn texel(&self, channel: usize, face: usize, column: i32, row: i32) -> f32 {
         let size = Self::RESOLUTION;
         let inside = |index: i32| usize::try_from(index).ok().filter(|&index| index < size);
         let (face, column, row) = match (inside(column), inside(row)) {
@@ -1066,7 +1085,7 @@ impl RiverMap {
                 (face, texel(u), texel(v))
             }
         };
-        f32::from(self.faces[face][row * size + column][3]) / 255.0
+        f32::from(self.faces[face][row * size + column][channel]) / 255.0
     }
 
     /// Draws every river and glacier as a smooth line that widens with its
@@ -1097,6 +1116,7 @@ impl RiverMap {
         let near_lake = places.near(&is_lake);
         let draw_row = |(face, row): (usize, usize)| {
             let mut finder = places.finder(ICE_REACH);
+            let mut block = Block::default();
             let mut texels = vec![[0; 4]; size];
             for (column, texel) in texels.iter_mut().enumerate() {
                 let place = |index: usize| (index as f32 + 0.5) / size as f32;
@@ -1105,7 +1125,15 @@ impl RiverMap {
                 let cell = grid.nearest(face, u, v);
                 let mut cover = [0.0_f32; 4];
                 if rivers.near[cell] {
-                    [cover[0], cover[1]] = rivers.cover(grid, cell, point());
+                    let (point, step) = (point(), 1.0 / size as f32);
+                    let steps = [(step, 0.0), (0.0, step)]
+                        .map(|(du, dv)| minus(cube_to_sphere(face as u32, u + du, v + dv), point));
+                    cover[..2].copy_from_slice(&rivers.cover(
+                        grid,
+                        block.around(grid, cell),
+                        point,
+                        steps,
+                    ));
                 }
                 if near_lake[cell]
                     && let Some((_, share)) = lake_share(lakes, finder.shares(face, u, v))
@@ -1131,6 +1159,23 @@ impl RiverMap {
     }
 }
 
+/// The cells around the last one asked for, see [`Grid::block`].
+#[derive(Default)]
+struct Block {
+    cell: Option<usize>,
+    cells: Vec<u32>,
+}
+
+impl Block {
+    fn around(&mut self, grid: &Grid, cell: usize) -> &[u32] {
+        if self.cell != Some(cell) {
+            self.cell = Some(cell);
+            grid.block(cell, &mut self.cells);
+        }
+        &self.cells
+    }
+}
+
 /// A short straight piece of a river or glacier between two points on the unit sphere.
 struct Reach {
     from: [f32; 3],
@@ -1144,7 +1189,7 @@ struct Reaches {
     pieces: Vec<Reach>,
     /// Pieces of cell `c` are `starts[c]..starts[c + 1]`.
     starts: Vec<u32>,
-    /// Cells that have one or touch one that does.
+    /// Cells within two rows and columns of one that has some.
     near: Vec<bool>,
 }
 
@@ -1169,6 +1214,7 @@ impl Reaches {
         }
         let mut placed: Vec<(u32, Reach)> = Vec::new();
         let mut near = vec![false; points.len()];
+        let mut block = Block::default();
         // Every river runs from the middle between two points through the next
         // one to the middle beyond, bent smoothly at the point.
         let mut bend = |from: [f32; 3], point: usize| {
@@ -1195,9 +1241,8 @@ impl Reaches {
                 let [x, y, z] = mix(reach.from, reach.to, 0.5);
                 let (face, u, v) = direction_to_face_uv(x, y, z);
                 let cell = grid.nearest(face, u, v);
-                near[cell] = true;
-                for neighbor in grid.around(cell) {
-                    near[neighbor] = true;
+                for &around in block.around(grid, cell) {
+                    near[around as usize] = true;
                 }
                 placed.push((cell as u32, reach));
             }
@@ -1226,26 +1271,39 @@ impl Reaches {
         }
     }
 
-    /// Size of the river around `cell` whose water comes nearest to `point`,
-    /// and how near its middle is: one minus the squared distance in cells over
-    /// [`RIVER_REACH`], which stays smooth across the river. Zero is no river.
-    fn cover(&self, grid: &Grid, cell: usize, point: [f32; 3]) -> [f32; 2] {
+    /// Size of the river in the `block` of cells whose water comes nearest to
+    /// `point`, and how near that is. Zero is no river.
+    ///
+    /// Nearness falls with the squared distance to the middle of the river less
+    /// that to its bank, which stays smooth across a river and where two meet.
+    /// Filtering the map blurs it, and that raises a squared distance by a third
+    /// of the squared spacing of the texels across the river; this is taken off
+    /// here. `steps` lead from `point` to the next texels.
+    fn cover(&self, grid: &Grid, block: &[u32], point: [f32; 3], steps: [[f32; 3]; 2]) -> [f32; 2] {
         let cell_width = grid.spacing();
-        let mut nearest = f32::INFINITY;
-        let mut cover = [0.0_f32; 2];
-        for cell in std::iter::once(cell).chain(grid.around(cell)) {
-            let pieces = self.starts[cell] as usize..self.starts[cell + 1] as usize;
-            for reach in &self.pieces[pieces] {
-                let distance = distance_to(point, reach.from, reach.to) / cell_width;
-                let from_water = distance - 0.21 * reach.size * reach.size;
-                let near = 1.0 - distance * distance / RIVER_REACH;
-                if from_water < nearest && near > 0.0 {
-                    nearest = from_water;
-                    cover = [0.2 + 0.8 * reach.size, near];
-                }
-            }
-        }
-        cover
+        let pieces = block.iter().flat_map(|&cell| {
+            let cell = cell as usize;
+            &self.pieces[self.starts[cell] as usize..self.starts[cell + 1] as usize]
+        });
+        let from_water = |reach: &Reach| {
+            let distance = distance_to(point, reach.from, reach.to) / cell_width;
+            distance * distance - half_width(reach.size).powi(2)
+        };
+        let nearest = pieces
+            .map(|reach| (from_water(reach), reach))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((from_water, reach)) = nearest.filter(|nearest| nearest.0 < RIVER_REACH) else {
+            return [0.0; 2];
+        };
+        let across = normalized(rain::cross(point, minus(reach.to, reach.from)));
+        let blur: f32 = steps
+            .map(|step| (dot(step, across) / cell_width).powi(2) / 3.0)
+            .iter()
+            .sum();
+        [
+            0.2 + 0.8 * reach.size,
+            ((RIVER_REACH - from_water + blur) / RIVER_SPAN).min(1.0),
+        ]
     }
 
     /// Ice that the glaciers around `cell` put on `point`.
@@ -1342,6 +1400,7 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     pub(super) const EARTH: Rivers = Rivers {
         strength: 1.0,
@@ -1743,5 +1802,101 @@ mod tests {
                 assert_eq!(cover, water, "step {step}, side {side}");
             }
         }
+    }
+
+    #[test]
+    fn thin_rivers_have_no_gaps_on_the_coarse_map() {
+        let (grid, mesh) = mesh(RESOLUTION);
+        let heights = heights(&mesh);
+        let land: Vec<bool> = heights.iter().map(|&height| height > 0.0).collect();
+        let drainage = drained(&mesh, &heights);
+        let carved = Carved {
+            change: Vec::new(),
+            flow: accumulate(&drainage, &vec![1.0; heights.len()]),
+            receiver: drainage.receiver,
+        };
+        let places = Places {
+            grid: Arc::new(grid),
+            points: pollster::block_on(smooth_courses(&mesh, &carved, &mut Pacer::default())),
+        };
+        let map = pollster::block_on(RiverMap::draw(
+            &places,
+            &carved,
+            &vec![f32::NEG_INFINITY; land.len()],
+            None,
+            &land,
+            &mut Pacer::default(),
+        ));
+        let shown = VISIBLE_FLOW..GREAT_FLOW;
+        let rivers = Reaches::new(&places, &carved.receiver, &carved.flow, &land, shown);
+        let place = |point: [f32; 3]| point.map(f32::to_bits);
+        // Rivers begin and end a little within their first and last piece.
+        let (mut begins, mut ends) = (HashSet::new(), HashSet::new());
+        for reach in &rivers.pieces {
+            begins.insert(place(reach.from));
+            ends.insert(place(reach.to));
+        }
+        let spacing = places.grid.spacing();
+        let tips: Vec<[f32; 3]> = rivers
+            .pieces
+            .iter()
+            .flat_map(|reach| {
+                let begin = (!ends.contains(&place(reach.from))).then_some(reach.from);
+                let end = (!begins.contains(&place(reach.to))).then_some(reach.to);
+                begin.into_iter().chain(end)
+            })
+            .collect();
+        let (mut dry, mut checked) = (0, 0);
+        for reach in rivers.pieces.iter().step_by(101) {
+            let middle = mix(reach.from, reach.to, 0.5);
+            let near_tip = |tip: &[f32; 3]| squared_distance(*tip, middle) < spacing * spacing;
+            if tips.iter().any(near_tip) {
+                continue;
+            }
+            let [x, y, z] = middle;
+            let (face, u, v) = direction_to_face_uv(x, y, z);
+            checked += 1;
+            dry += usize::from(RIVER_REACH > map.filtered(1, face, u, v) * RIVER_SPAN);
+        }
+        assert!(checked > 1000, "only {checked} places");
+        assert!(dry * 500 < checked, "{dry} of {checked} are dry");
+    }
+
+    #[test]
+    fn hollows_that_slip_between_the_points_of_the_network_are_filled() {
+        let relief = terrain(65);
+        let meshes = MeshCache::default();
+        let mut pacer = Pacer::default();
+        let network =
+            RiverNetwork::trace_on_grid(&meshes, 65, &relief, 0.0, &EARTH, None, &mut pacer);
+        let network = pollster::block_on(network).expect("a world with rivers");
+        let resolution = 513;
+        let place = |index: usize| (index % resolution, index / resolution);
+        let mut ground = terrain(resolution as u32);
+        // A pit in the middle of the continent, half as wide as the network's meshes.
+        let in_pit = |index: usize| {
+            let (x, y) = place(index);
+            (254..258).contains(&x) && (254..258).contains(&y)
+        };
+        for (index, height) in ground.faces[0].iter_mut().enumerate() {
+            if in_pit(index) {
+                assert!(*height > 0.0);
+                *height = -0.05;
+            }
+        }
+        let sea = |terrain: &TectonicTerrain| {
+            let heights = terrain.faces.iter().flatten();
+            heights.filter(|&&height| height <= 0.0).count()
+        };
+        let before = sea(&ground);
+        pollster::block_on(network.carve(&mut ground, &mut Pacer::default()));
+        let filled = |(index, &height): (usize, &f32)| !in_pit(index) || height > 0.0;
+        assert!(ground.faces[0].iter().enumerate().all(filled));
+        // The sea and its bays stay.
+        assert!(
+            sea(&ground) > before * 98 / 100,
+            "{} of {before}",
+            sea(&ground)
+        );
     }
 }

@@ -555,6 +555,7 @@ R's order of 2026-12-25: glaciers and fjords, then the composition of the atmosp
 | 24.2 | Atmosphere composition: choose gases and their concentrations (`gases.rs`), [plan](docs/plans/2026-12-25-003-feat-gases-plan.md) | `greenhouse_tells_the_solar_system_apart`, `the_typical_air_changes_nothing_when_chosen`; AUTO identical to the byte | 24.1 | cc:完了 |
 | 24.3 | Rivers wind instead of following the grid's squares (R's feedback) | `a_bent_grid_finds_its_own_cells` | 22.12 | cc:完了 |
 | 24.4 | One edge for all water: the river map holds smooth quantities (size and nearness of rivers, share of lakes) instead of edges, and the shaders draw the edges as sharp as the picture (`water_edges.wgsl`); low land no longer rounds to below the sea in the fine tiles | `a_shore_on_the_coarse_river_map_is_smooth_across_faces`, `low_valleys_stay_above_the_sea_in_16_bits`; R's planet 983484686 and EARTH before/after | - | cc:完了 |
+| 24.5 | Leftovers of 24.4 from the RTX 4090 check: a B-spline instead of a Catmull-Rom filter for the river map, whose blur the map takes off beforehand, and nearness to a river's water instead of its middle; hollows below sea level that slip between the points of the river network are filled | `thin_rivers_have_no_gaps_on_the_coarse_map` (14 % of the places along rivers were dry before), `hollows_that_slip_between_the_points_of_the_network_are_filled`; EARTH, DESERT and planet 983484686 before/after | 24.4 | cc:完了 |
 
 ## Phase 25: Detail Where the Camera Looks
 

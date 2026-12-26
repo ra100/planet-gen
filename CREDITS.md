@@ -113,7 +113,8 @@ them.
 - McEwan, Sheets, Gustavson & Richardson (2012). [Efficient Computational Noise in GLSL](https://doi.org/10.1080/2151237X.2012.649621). *Journal of Graphics Tools*. The simplex noise in `noise.wgsl`, see [Code](#code).
 - Musgrave, Kolb & Mace (1989). [The synthesis and rendering of eroded fractal terrains](https://doi.org/10.1145/74333.74337). *SIGGRAPH*. Fractal mountains.
 - Worley (1996). [A cellular texture basis function](https://doi.org/10.1145/237170.237267). *SIGGRAPH*. Cloud cells and billows.
-- Catmull & Rom (1974). [A class of local interpolating splines](https://doi.org/10.1016/B978-0-12-079050-0.50020-5). In *Computer Aided Geometric Design*, Academic Press. Smooth shores and river edges from the coarse river map.
+- Catmull & Rom (1974). [A class of local interpolating splines](https://doi.org/10.1016/B978-0-12-079050-0.50020-5). In *Computer Aided Geometric Design*, Academic Press. Valleys of the coarse terrain on the fine terrain tiles.
+- Sigg & Hadwiger (2005). Fast third-order texture filtering. In *GPU Gems 2*, chapter 20, Addison-Wesley. Cubic B-spline from four texture reads: smooth coasts, shores and rivers from coarse maps.
 - Rong & Tan (2006). [Jump flooding in GPU with applications to Voronoi diagram and distance transform](https://doi.org/10.1145/1111411.1111431). *Symposium on Interactive 3D Graphics and Games*. Distances to plate boundaries.
 - Smith (1967). [Geometrical shadowing of a random rough surface](https://doi.org/10.1109/TAP.1967.1138991). *IEEE Transactions on Antennas and Propagation*. Sunlight on water and wet ground, with the two below.
 - Schlick (1994). [An Inexpensive BRDF Model for Physically-based Rendering](https://doi.org/10.1111/1467-8659.1330233). *Computer Graphics Forum*.

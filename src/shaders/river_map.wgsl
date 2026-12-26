@@ -39,7 +39,7 @@ fn sample_river(face: u32, uv: vec2<f32>) -> vec4<f32> {
                 * river_texel(face, base + vec2<i32>(i, j) - 1, size);
         }
     }
-    return clamp(sum, vec4<f32>(0.0), vec4<f32>(1.0));
+    return sum;
 }
 
 // Angle that a pixel of an export spans.
