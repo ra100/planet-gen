@@ -32,6 +32,8 @@ behaviour).
 - Simple and advanced controls, with a switch at the top left. The app starts with the
   simple ones, which leave out fine tuning and debug views, and remembers your choice. If a
   setting you can't see differs from its default, the tab says so.
+- Credits: [CREDITS.md](CREDITS.md) lists the research papers and open projects behind
+  Planet Gen, and comes with every download.
 
 ### Changed
 
