@@ -41,6 +41,8 @@ behaviour).
 - Controls that need moving plates, such as Continents and Mountain height, are grey on
   planets without them, like MARS and EARLY MARS, and on giants. They never had an effect
   there. A note says why and how to get continents.
+- The map of air pressure follows from the balance of the winds and from how land warms
+  and cools with the seasons. Clouds look the same, apart from tiny differences.
 - Clouds along the day-night line catch the orange light of a low sun
 - Clouds draw about twice as fast while the planet turns, and faster still while only
   the light moves.
