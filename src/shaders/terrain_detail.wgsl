@@ -1,4 +1,4 @@
-// Finishes a fine terrain tile: adds the valleys and erosion that shaped the
+// Finishes a fine terrain tile: adds the valleys that shaped the
 // whole planet's coarse terrain, then gullies (gullies.wgsl), and packs the heights as 16-bit floats.
 // Tile points are grid points of the face, so neighbouring tiles and faces
 // share their edges exactly.

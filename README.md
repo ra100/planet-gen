@@ -64,7 +64,6 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 - **Continent controls** — number of continents (1-10), size variety (equal sizes to supercontinent plus islands), and continental scale
 - **Rivers** — a drainage network across the whole planet cuts branching valleys (stream power law with isostatic rebound); large rivers show with green banks in the preview and the exported albedo
 - **Glaciers** — ice of past ice ages gathers above the snow line, flows down the valleys and cuts troughs, lakes and fjords; valley glaciers that are left today show between mountains
-- **Progressive erosion** — GPU hydraulic erosion with moisture-weighted intensity
 
 **Climate and surface**
 - **Hadley cell climate** — latitude-driven temperature, pressure-gradient wind with Coriolis and terrain deflection, rain shadows, continentality; wind belts, storms, rain and cloud follow rotation and air pressure from thin to Venus-like air, and so do snow, sea ice and plants
@@ -216,7 +215,7 @@ The full list, advanced controls included:
 
 **Terrain:**
 - **Continents** — Continent scale, number of continents (1-10), size variety (0 = equal sizes, 1 = supercontinent + islands)
-- **Water & erosion** — Water loss (0 = ocean world, 1 = no surface water), river valleys and glaciers (depth, 0 = none), erosion iterations, hydraulic erosion toggle
+- **Water & ice** — Water loss (0 = ocean world, 1 = no surface water), river valleys and glaciers (depth, 0 = none)
 - **Mountains and plates** — plate count (0 = auto from mass), Geologic time (Myr of plate motion), mountain height, range width, shape warp, detail, optional surface age override
 - Continents and mountains need moving plates. On planets without them, such as MARS and MOON, and on giants, these controls are grey. For continents, raise Plate activity to 0.6 or more.
 
@@ -272,7 +271,7 @@ Pick a folder (Choose…), a resolution, and layers, then press EXPORT TEXTURES.
 
 The magma ocean lies below the star, where the star stands in the current view.
 
-Export resolution denotes image height: **16K** writes 32,768 × 16,384 pixels. 8K and 16K run a bounded 2,048px erosion pass whose delta is reconstructed onto the full-resolution terrain. GPU tiles and row workers stay bounded, and 16K PNG layers stream directly to scanlines; 16K allows up to 12 GiB of owned working memory, including the 6 GiB terrain. Weather fields stay capped at 384px per face; at full Structure the air moves on a 128px grid.
+Export resolution denotes image height: **16K** writes 32,768 × 16,384 pixels. GPU tiles and row workers stay bounded, and 16K PNG layers stream directly to scanlines; 16K allows up to 12 GiB of owned working memory, including the 6 GiB terrain. Weather fields stay capped at 384px per face; at full Structure the air moves on a 128px grid.
 
 ### Blender add-on
 
@@ -320,7 +319,7 @@ TerrainComputePipeline    |
   (6-face cubemap)
      |
      v
- ErosionPipeline (erosion.wgsl) --> terrain_ao
+ RiverNetwork (rivers.rs), gullies.wgsl --> terrain_ao
      |
      v
  Tiled EXR/PNG export (cloud_export.wgsl, map shaders)
@@ -347,7 +346,7 @@ src/
   rivers.rs             -- Planet-wide drainage, valley carving, and river map
   rivers/mesh.rs        -- Evenly scattered points that rivers run between
   rivers/glaciers.rs    -- Ice-age glaciers: troughs, fjords, lakes, and today's valley glaciers
-  terrain_compute.rs    -- GPU terrain, wind field, and erosion pipelines
+  terrain_compute.rs    -- GPU terrain and wind field pipelines
   terrain_ao.rs         -- Smooth hill-scale ambient occlusion
   weather.rs            -- Revisioned cloud mass and geometry cubemaps
   cloud_synthesis.rs    -- Weather-system catalogue for cloud synthesis
@@ -366,7 +365,6 @@ src/
     cloud_density.wgsl       -- Shared preview/export cloud density
     cloud_synthesis.wgsl     -- Weather systems, cloud regimes, resolution-free detail
     cloud_export.wgsl        -- Optical depth and reconstruction export
-    erosion.wgsl             -- Hydraulic erosion simulation
     albedo_map.wgsl, normal_map.wgsl, roughness_map.wgsl, emission_map.wgsl
                              -- Export map shaders
 blender_addon/          -- Blender importer and cloud bridge

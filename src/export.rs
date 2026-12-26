@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
 use half::f16;
-use thiserror::Error;
 use web_time::Instant;
 use wgpu::util::DeviceExt;
 
@@ -30,8 +29,8 @@ use crate::task::Pacer;
 use crate::tectonic_history::{planet_records, plate_count};
 use crate::terrain_ao::{BroadAoField, albedo_bake_factor};
 use crate::terrain_compute::{
-    ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline, TerrainGenParams,
-    TerrainGenerationParams, WindFieldPipeline, earth_relative_rotation_rate,
+    TectonicTerrain, TerrainComputePipeline, TerrainGenParams, TerrainGenerationParams,
+    WindFieldPipeline, earth_relative_rotation_rate,
 };
 use crate::weather::{
     WeatherFieldPipeline, WeatherSnapshot, WeatherTextures, transport_resolution,
@@ -46,16 +45,7 @@ pub const MIN_EMISSION_STENCIL_RADIUS: u32 = 3;
 pub const MAX_8K_OWNED_LIVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub const MAX_16K_OWNED_LIVE_BYTES: u64 = 12 * 1024 * 1024 * 1024;
 pub const MAX_OWNED_LIVE_BYTES: u64 = MAX_8K_OWNED_LIVE_BYTES;
-pub const MESO_EROSION_RESOLUTION: u32 = 2048;
 const MAX_EXPORT_WEATHER_RESOLUTION: u32 = 384;
-
-pub const fn erosion_resolution_for_export(face_resolution: u32) -> u32 {
-    if face_resolution >= 8192 {
-        MESO_EROSION_RESOLUTION
-    } else {
-        face_resolution
-    }
-}
 
 pub const fn export_weather_resolution(face_resolution: u32) -> u32 {
     if face_resolution < MAX_EXPORT_WEATHER_RESOLUTION {
@@ -160,7 +150,6 @@ pub struct ExportConfig {
     pub tile_size: u32,
     pub output_dir: PathBuf,
     pub planet_name: String,
-    pub erosion_iterations: u32,
     /// Depth of river valleys, as in the preview (0 = none).
     pub river_valleys: f32,
     /// Depth of glacier troughs, fjords and lakes (0 = none).
@@ -265,17 +254,10 @@ pub struct ExportTimings {
     /// Wall-clock time for the complete export invocation.
     pub total_wall_ms: f64,
     pub generation_inclusive_ms: f64,
-    pub erosion_inclusive_ms: f64,
     pub export_inclusive_ms: f64,
     pub generation_completed: bool,
-    pub erosion_completed: bool,
     pub export_completed: bool,
     pub map_batch_metrics: MapBatchMetrics,
-    pub meso_erosion_resolution: Option<u32>,
-    pub meso_erosion_ms: f64,
-    pub meso_erosion_completed: bool,
-    pub delta_reconstruction_ms: f64,
-    pub delta_reconstruction_completed: bool,
     pub staged_io_metrics: StagedIoMetrics,
     pub staged_io_completed: bool,
 }
@@ -753,52 +735,9 @@ pub fn estimated_export_preflight_bytes(
     estimated_staged_export_peak_bytes(face_resolution, layers)
 }
 
-pub fn estimated_export_preflight_bytes_with_erosion(
-    face_resolution: u32,
-    layers: &ExportLayers,
-    erosion_iterations: u32,
-    limits: &wgpu::Limits,
-) -> Result<u64, String> {
-    let staged_peak = estimated_export_preflight_bytes(face_resolution, layers)?;
-    if erosion_iterations == 0 {
-        return Ok(staged_peak);
-    }
-    let erosion_resolution = erosion_resolution_for_export(face_resolution);
-    let terrain_faces = u64::from(face_resolution)
-        .checked_mul(u64::from(face_resolution))
-        .and_then(|pixels| pixels.checked_mul(6))
-        .and_then(|values| values.checked_mul(std::mem::size_of::<f32>() as u64))
-        .ok_or("erosion terrain ledger overflows u64")?;
-    let erosion_peak = terrain_faces
-        .checked_add(
-            ErosionPipeline::aggregate_tiled_bytes(erosion_resolution, limits)
-                .map_err(|error| error.to_string())?,
-        )
-        .ok_or("erosion aggregate ledger overflows u64")?;
-    let reconstruction_peak = if face_resolution >= 8192 {
-        let meso_faces = u64::from(MESO_EROSION_RESOLUTION)
-            .checked_mul(u64::from(MESO_EROSION_RESOLUTION))
-            .and_then(|pixels| pixels.checked_mul(6))
-            .and_then(|values| values.checked_mul(std::mem::size_of::<f32>() as u64))
-            .ok_or("meso reconstruction ledger overflows u64")?;
-        erosion_peak
-            .checked_add(
-                meso_faces
-                    .checked_mul(2)
-                    .ok_or("meso reconstruction ledger overflows u64")?,
-            )
-            .ok_or("meso reconstruction aggregate ledger overflows u64")?
-    } else {
-        0
-    };
-    Ok(staged_peak.max(erosion_peak).max(reconstruction_peak))
-}
-
 pub fn validate_8k_owned_live_bytes(bytes: u64) -> Result<(), String> {
     if bytes > MAX_8K_OWNED_LIVE_BYTES {
-        return Err(
-            "current streaming and erosion buffers exceed the 8K owned live-byte budget".into(),
-        );
+        return Err("current streaming buffers exceed the 8K owned live-byte budget".into());
     }
     Ok(())
 }
@@ -806,9 +745,7 @@ pub fn validate_8k_owned_live_bytes(bytes: u64) -> Result<(), String> {
 pub fn validate_export_owned_live_bytes(face_resolution: u32, bytes: u64) -> Result<(), String> {
     if face_resolution >= 16384 {
         if bytes > MAX_16K_OWNED_LIVE_BYTES {
-            return Err(
-                "streaming and erosion buffers exceed the 16K owned live-byte budget".into(),
-            );
+            return Err("streaming buffers exceed the 16K owned live-byte budget".into());
         }
         Ok(())
     } else {
@@ -2727,11 +2664,7 @@ fn planned_step(id: &'static str, label: &str, units: u32, weight: f32) -> Plann
 
 /// Builds the export's step list from the selected layers, in run order.
 /// Weights are rough relative wall-time shares; they only shape the bar and ETA.
-fn plan_export_steps(
-    config: &ExportConfig,
-    coordinator: &TileCoordinator,
-    meso_tiles: Option<u32>,
-) -> Vec<PlannedStep> {
+fn plan_export_steps(config: &ExportConfig, coordinator: &TileCoordinator) -> Vec<PlannedStep> {
     let layers = &config.layers;
     let face_tiles = 6 * coordinator.tiles_per_face();
     let map_layer = |steps: &mut Vec<PlannedStep>, ids: [&'static str; 2], name, file, weight| {
@@ -2749,17 +2682,6 @@ fn plan_export_steps(
         coordinator.total_tiles(),
         1.0,
     )];
-    if let Some(tiles) = meso_tiles {
-        steps.push(planned_step(
-            "meso_terrain",
-            "Generate erosion terrain",
-            tiles,
-            0.1,
-        ));
-    }
-    if config.erosion_iterations > 0 {
-        steps.push(planned_step("erosion", "Erode terrain", 1, 1.5));
-    }
     if layers.ao || (layers.albedo && config.albedo_ao.is_some()) {
         steps.push(planned_step("broad_ao", "Compute broad AO", 1, 0.5));
     }
@@ -4137,76 +4059,6 @@ pub(crate) fn sample_cubemap_height(terrain: &TectonicTerrain, direction: [f32; 
     top + (bottom - top) * ty
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum ReconstructionError {
-    #[error("reconstruction requires matching meso terrains and 4x or 8x full resolution")]
-    InvalidDimensions,
-    #[error("meso delta reconstruction cancelled")]
-    Cancelled,
-}
-
-pub fn reconstruct_8k_from_meso_delta(
-    full_uneroded: &TectonicTerrain,
-    meso_uneroded: &TectonicTerrain,
-    meso_eroded: &TectonicTerrain,
-) -> Result<TectonicTerrain, ReconstructionError> {
-    let cancel = AtomicBool::new(false);
-    reconstruct_8k_from_meso_delta_with_cancel(full_uneroded, meso_uneroded, meso_eroded, &cancel)
-}
-
-fn reconstruct_8k_from_meso_delta_with_cancel(
-    full_uneroded: &TectonicTerrain,
-    meso_uneroded: &TectonicTerrain,
-    meso_eroded: &TectonicTerrain,
-    cancel: &AtomicBool,
-) -> Result<TectonicTerrain, ReconstructionError> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(ReconstructionError::Cancelled);
-    }
-    if (full_uneroded.resolution != meso_uneroded.resolution.saturating_mul(4)
-        && full_uneroded.resolution != meso_uneroded.resolution.saturating_mul(8))
-        || meso_uneroded.resolution != meso_eroded.resolution
-    {
-        return Err(ReconstructionError::InvalidDimensions);
-    }
-    let mut terrain = full_uneroded.clone();
-    reconstruct_meso_delta_in_place(&mut terrain, meso_uneroded, meso_eroded, cancel)?;
-    Ok(terrain)
-}
-
-fn reconstruct_meso_delta_in_place(
-    terrain: &mut TectonicTerrain,
-    meso_uneroded: &TectonicTerrain,
-    meso_eroded: &TectonicTerrain,
-    cancel: &AtomicBool,
-) -> Result<(), ReconstructionError> {
-    if (terrain.resolution != meso_uneroded.resolution.saturating_mul(4)
-        && terrain.resolution != meso_uneroded.resolution.saturating_mul(8))
-        || meso_uneroded.resolution != meso_eroded.resolution
-    {
-        return Err(ReconstructionError::InvalidDimensions);
-    }
-    let resolution = terrain.resolution as usize;
-    for (face, values) in terrain.faces.iter_mut().enumerate() {
-        for y in 0..resolution {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(ReconstructionError::Cancelled);
-            }
-            for x in 0..resolution {
-                let index = y * resolution + x;
-                let direction = face_uv_to_direction(
-                    face,
-                    x as f32 / (resolution - 1) as f32,
-                    y as f32 / (resolution - 1) as f32,
-                );
-                values[index] = sample_cubemap_height(meso_eroded, direction) + values[index]
-                    - sample_cubemap_height(meso_uneroded, direction);
-            }
-        }
-    }
-    Ok(())
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 #[expect(
     clippy::too_many_arguments,
@@ -4336,12 +4188,8 @@ async fn export_planet(
         16,
     )?;
     let coordinator = TileCoordinator::try_new(config.face_resolution, tile_size)?;
-    let projected_live_bytes = estimated_export_preflight_bytes_with_erosion(
-        config.face_resolution,
-        &config.layers,
-        config.erosion_iterations,
-        &gpu.device.limits(),
-    )?;
+    let projected_live_bytes =
+        estimated_export_preflight_bytes(config.face_resolution, &config.layers)?;
     validate_export_owned_live_bytes(config.face_resolution, projected_live_bytes)?;
 
     // Create output directory
@@ -4360,28 +4208,8 @@ async fn export_planet(
     let ocean_level = crate::scene::terrain_sea_level(derived, water_loss);
 
     let layers = &config.layers;
-    let meso_coordinator = if config.face_resolution >= 8192 && config.erosion_iterations > 0 {
-        let meso_tile_size = select_tile_size(
-            MESO_EROSION_RESOLUTION,
-            config.tile_size,
-            &gpu.device.limits(),
-            16,
-        )?;
-        Some(TileCoordinator::try_new(
-            MESO_EROSION_RESOLUTION,
-            meso_tile_size,
-        )?)
-    } else {
-        None
-    };
-    let mut progress = ProgressTracker::with_steps(
-        progress_tx,
-        plan_export_steps(
-            config,
-            &coordinator,
-            meso_coordinator.as_ref().map(TileCoordinator::total_tiles),
-        ),
-    );
+    let mut progress =
+        ProgressTracker::with_steps(progress_tx, plan_export_steps(config, &coordinator));
     progress.send_plan();
     progress.begin("terrain");
 
@@ -4452,78 +4280,12 @@ async fn export_planet(
         }
         None => None,
     };
+    add_gullies(gpu, &mut terrain, &terrain_params, ocean_level, cancel).await?;
     timings.terrain_tiles_wall_ms = generation_started.elapsed().as_secs_f64() * 1000.0;
     timings.generation_inclusive_ms = generation_started.elapsed().as_secs_f64() * 1000.0;
     timings.generation_completed = true;
 
-    // --- Phase 3: Erosion ---
-    let erosion_started = Instant::now();
-    let erosion_pipeline = ErosionPipeline::new(gpu);
-    let erosion_climate = ErosionClimate {
-        seed: params.seed,
-        base_temp_c: derived.base_temperature_c,
-        axial_tilt_rad: params.axial_tilt_deg.to_radians(),
-        moisture: config.weather.moisture,
-        ocean_fraction: derived.ocean_fraction,
-        surface_pressure_bar: derived.surface_pressure_bar,
-    };
-    if cancel.load(Ordering::Relaxed) {
-        return Err("Cancelled".into());
-    }
-    if let Some(meso_coordinator) = meso_coordinator.as_ref() {
-        progress.begin("meso_terrain");
-        let mut meso_terrain = generate_terrain_tiled(
-            gpu,
-            &terrain_pipeline,
-            &plates_buffer,
-            meso_coordinator,
-            num_plates,
-            &terrain_params,
-            &mut progress,
-            cancel,
-        )
-        .await?;
-        if let Some(network) = &network {
-            network.carve(&mut meso_terrain, &mut pacer).await;
-        }
-        let meso_uneroded = meso_terrain.clone();
-        progress.begin("erosion");
-        erosion_pipeline
-            .erode_with_cancel(
-                gpu,
-                &mut meso_terrain,
-                config.erosion_iterations,
-                ocean_level,
-                erosion_climate,
-                cancel,
-            )
-            .map_err(|error| format!("meso erosion preflight failed: {error}"))?;
-        timings.meso_erosion_resolution = Some(MESO_EROSION_RESOLUTION);
-        timings.meso_erosion_ms = erosion_started.elapsed().as_secs_f64() * 1000.0;
-        timings.meso_erosion_completed = true;
-        let reconstruction_started = Instant::now();
-        reconstruct_meso_delta_in_place(&mut terrain, &meso_uneroded, &meso_terrain, cancel)
-            .map_err(|error| error.to_string())?;
-        timings.delta_reconstruction_ms = reconstruction_started.elapsed().as_secs_f64() * 1000.0;
-        timings.delta_reconstruction_completed = true;
-    } else if config.erosion_iterations > 0 {
-        progress.begin("erosion");
-        erosion_pipeline
-            .erode_with_cancel(
-                gpu,
-                &mut terrain,
-                config.erosion_iterations,
-                ocean_level,
-                erosion_climate,
-                cancel,
-            )
-            .map_err(|error| format!("erosion preflight failed: {error}"))?;
-    }
-    add_gullies(gpu, &mut terrain, &terrain_params, ocean_level, cancel).await?;
-    timings.erosion_inclusive_ms = erosion_started.elapsed().as_secs_f64() * 1000.0;
-    timings.erosion_completed = true;
-
-    // --- Phase 4: Create map pipelines (only for selected layers) ---
+    // --- Phase 3: Create map pipelines (only for selected layers) ---
     let export_started = Instant::now();
     let ice_shader = |map: &str| {
         format!(
@@ -4645,7 +4407,7 @@ async fn export_planet(
         None
     };
 
-    // --- Phase 5: Stream one selected layer at a time ---
+    // --- Phase 4: Stream one selected layer at a time ---
     let full_res = coordinator.face_resolution;
     let eq_w = full_res * 2;
     let eq_ht = full_res;
@@ -5208,13 +4970,12 @@ mod tests {
     use crate::gpu::GpuContext;
     use pollster::block_on;
 
-    fn progress_test_config(face_resolution: u32, erosion_iterations: u32) -> ExportConfig {
+    fn progress_test_config(face_resolution: u32) -> ExportConfig {
         ExportConfig {
             face_resolution,
             tile_size: 512,
             output_dir: std::env::temp_dir(),
             planet_name: "progress".into(),
-            erosion_iterations,
             river_valleys: 0.0,
             glaciers: 0.0,
             layers: ExportLayers::default(),
@@ -5231,11 +4992,10 @@ mod tests {
 
     #[test]
     fn progress_stays_within_one_and_never_decreases_when_steps_overshoot() {
-        let config = progress_test_config(8192, 25);
+        let config = progress_test_config(8192);
         let coordinator = TileCoordinator::try_new(8192, 512).unwrap();
-        let steps = plan_export_steps(&config, &coordinator, Some(16));
+        let steps = plan_export_steps(&config, &coordinator);
         let ids: Vec<_> = steps.iter().map(|step| (step.id, step.units)).collect();
-        assert!(ids.iter().any(|(id, _)| *id == "meso_terrain"));
         assert!(ids.iter().any(|(id, _)| *id == "emission"));
         let (tx, rx) = std::sync::mpsc::channel();
         let mut progress = ProgressTracker::with_steps(&tx, steps);
@@ -5274,7 +5034,7 @@ mod tests {
 
     #[test]
     fn progress_plan_follows_selected_layers() {
-        let mut config = progress_test_config(2048, 0);
+        let mut config = progress_test_config(2048);
         config.layers = ExportLayers {
             height: false,
             albedo: true,
@@ -5288,7 +5048,7 @@ mod tests {
             cloud_drivers: false,
         };
         let coordinator = TileCoordinator::try_new(2048, 512).unwrap();
-        let labels: Vec<_> = plan_export_steps(&config, &coordinator, None)
+        let labels: Vec<_> = plan_export_steps(&config, &coordinator)
             .into_iter()
             .map(|step| step.label)
             .collect();
@@ -5330,7 +5090,6 @@ mod tests {
             tile_size: 16,
             output_dir: std::env::temp_dir(),
             planet_name: "snapshot".into(),
-            erosion_iterations: 0,
             river_valleys: 0.0,
             glaciers: 0.0,
             layers: ExportLayers::default(),
@@ -6655,132 +6414,6 @@ mod tests {
     }
 
     #[test]
-    fn reconstruction_keeps_zero_delta_continuous_across_cube_edges() {
-        let full = directional_terrain(8);
-        let meso = directional_terrain(2);
-        let reconstructed = reconstruct_8k_from_meso_delta(&full, &meso, &meso).unwrap();
-        for (actual, expected) in reconstructed.faces.iter().zip(&full.faces) {
-            assert!(
-                actual
-                    .iter()
-                    .zip(expected)
-                    .all(|(actual, expected)| (actual - expected).abs() < 1e-6)
-            );
-        }
-        for direction in [[1.0, 0.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 1.0]] {
-            let before = sample_cubemap_height(&full, direction);
-            let after = sample_cubemap_height(&reconstructed, direction);
-            assert!((before - after).abs() < f32::EPSILON);
-        }
-    }
-
-    #[test]
-    fn reconstruction_preserves_nonzero_delta_across_all_cube_edges_and_corners() {
-        let full = directional_terrain(8);
-        let meso = directional_terrain(2);
-        let mut eroded = meso.clone();
-        for (face, values) in eroded.faces.iter_mut().enumerate() {
-            for (index, value) in values.iter_mut().enumerate() {
-                let x = index % meso.resolution as usize;
-                let y = index / meso.resolution as usize;
-                let direction = face_uv_to_direction(
-                    face,
-                    x as f32 / (meso.resolution - 1) as f32,
-                    y as f32 / (meso.resolution - 1) as f32,
-                );
-                let length = (direction[0] * direction[0]
-                    + direction[1] * direction[1]
-                    + direction[2] * direction[2])
-                    .sqrt();
-                *value += 0.15 * (direction[0] / length) + 0.1 * (direction[1] / length).powi(2)
-                    - 0.05 * (direction[2] / length);
-            }
-        }
-        let first = reconstruct_8k_from_meso_delta(&full, &meso, &eroded).unwrap();
-        let second = reconstruct_8k_from_meso_delta(&full, &meso, &eroded).unwrap();
-        assert_eq!(first.faces, second.faces);
-        let mut boundary_values = std::collections::BTreeMap::<(i32, i32, i32), Vec<f32>>::new();
-        for (face, values) in first.faces.iter().enumerate() {
-            for y in 0..first.resolution as usize {
-                for x in 0..first.resolution as usize {
-                    if x != 0
-                        && y != 0
-                        && x + 1 != first.resolution as usize
-                        && y + 1 != first.resolution as usize
-                    {
-                        continue;
-                    }
-                    let direction = face_uv_to_direction(
-                        face,
-                        x as f32 / (first.resolution - 1) as f32,
-                        y as f32 / (first.resolution - 1) as f32,
-                    );
-                    let length = (direction[0] * direction[0]
-                        + direction[1] * direction[1]
-                        + direction[2] * direction[2])
-                        .sqrt();
-                    let key = (
-                        (direction[0] / length * 1_000_000.0).round() as i32,
-                        (direction[1] / length * 1_000_000.0).round() as i32,
-                        (direction[2] / length * 1_000_000.0).round() as i32,
-                    );
-                    boundary_values
-                        .entry(key)
-                        .or_default()
-                        .push(values[y * first.resolution as usize + x]);
-                }
-            }
-        }
-        let shared_boundaries = boundary_values
-            .values()
-            .filter(|values| values.len() > 1)
-            .collect::<Vec<_>>();
-        assert!(shared_boundaries.len() >= 12);
-        for values in shared_boundaries {
-            let min = values.iter().copied().fold(f32::INFINITY, f32::min);
-            let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            assert!(
-                (max - min).abs() < 1e-5,
-                "shared edge/corner discontinuity: {values:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn reconstruction_returns_structured_cancellation_before_work() {
-        let full = directional_terrain(8);
-        let meso = directional_terrain(2);
-        let cancel = AtomicBool::new(true);
-        assert!(matches!(
-            reconstruct_8k_from_meso_delta_with_cancel(&full, &meso, &meso, &cancel),
-            Err(ReconstructionError::Cancelled)
-        ));
-    }
-
-    #[test]
-    fn meso_reconstruction_reuses_full_resolution_storage() {
-        let mut full = directional_terrain(16);
-        let original = full.clone();
-        let meso = directional_terrain(4);
-        let mut eroded = meso.clone();
-        for height in eroded.faces.iter_mut().flatten() {
-            *height -= 0.125;
-        }
-        let pointers = full.faces.each_ref().map(|face| face.as_ptr());
-        reconstruct_meso_delta_in_place(&mut full, &meso, &eroded, &AtomicBool::new(false))
-            .unwrap();
-        assert_eq!(pointers, full.faces.each_ref().map(|face| face.as_ptr()));
-        for (actual, before) in full
-            .faces
-            .iter()
-            .flatten()
-            .zip(original.faces.iter().flatten())
-        {
-            assert!((actual - (before - 0.125)).abs() < 1e-6);
-        }
-    }
-
-    #[test]
     fn reserved_tile_at_exact_cap_is_inserted_without_double_counting() {
         let mut batch = MapTileBatch::new(128);
         batch.reserve(128).unwrap();
@@ -7465,17 +7098,10 @@ mod tests {
     }
 
     #[test]
-    fn sixteen_k_export_preflight_keeps_erosion_and_row_workers_bounded() {
+    fn sixteen_k_export_preflight_keeps_row_workers_bounded() {
         let limits = wgpu::Limits::default();
         let layers = ExportLayers::default();
-        assert_eq!(erosion_resolution_for_export(4096), 4096);
-        assert_eq!(erosion_resolution_for_export(8192), MESO_EROSION_RESOLUTION);
-        assert_eq!(
-            erosion_resolution_for_export(16384),
-            MESO_EROSION_RESOLUTION
-        );
-        let projected =
-            estimated_export_preflight_bytes_with_erosion(16384, &layers, 25, &limits).unwrap();
+        let projected = estimated_export_preflight_bytes(16384, &layers).unwrap();
         let terrain_bytes = 6 * 16384_u64.pow(2) * 4;
         assert_eq!(projected, terrain_bytes + MAX_OWNED_LIVE_BYTES);
         assert!(validate_export_owned_live_bytes(16384, projected).is_ok());
@@ -7491,55 +7117,6 @@ mod tests {
         assert_eq!(last.origin_x + last.crop_x + last.crop_width, 16384);
         assert_eq!(last.origin_y + last.crop_y + last.crop_height, 16384);
         assert!(coordinator.tile_fits_device_limits(&limits, 16));
-    }
-
-    #[test]
-    fn sixteen_k_ratio_reconstruction_preserves_detail_and_applies_meso_delta() {
-        let mut full = TectonicTerrain {
-            resolution: 32,
-            faces: std::array::from_fn(|_| (0..1024).map(|i| i as f32 * 0.001).collect()),
-        };
-        let original = full.faces.clone();
-        let meso = TectonicTerrain {
-            resolution: 4,
-            faces: std::array::from_fn(|_| vec![0.2; 16]),
-        };
-        let eroded = TectonicTerrain {
-            resolution: 4,
-            faces: std::array::from_fn(|_| vec![0.3; 16]),
-        };
-        reconstruct_meso_delta_in_place(&mut full, &meso, &eroded, &AtomicBool::new(false))
-            .unwrap();
-        for (before, after) in original.iter().zip(&full.faces) {
-            for (before, after) in before.iter().zip(after) {
-                assert!((after - before - 0.1).abs() < 1.0e-6);
-            }
-        }
-    }
-
-    #[test]
-    fn preflight_includes_aggregate_tiled_erosion_buffers_at_8k() {
-        let limits = wgpu::Limits::default();
-        let layers = ExportLayers {
-            height: true,
-            albedo: true,
-            ao: true,
-            normals: true,
-            roughness: true,
-            water_mask: true,
-            clouds: true,
-            emission: false,
-            cloud_reconstruction: false,
-            cloud_drivers: false,
-        };
-        let staged = estimated_export_preflight_bytes(8192, &layers).unwrap();
-        let with_erosion =
-            estimated_export_preflight_bytes_with_erosion(8192, &layers, 25, &limits).unwrap();
-        let erosion_peak = 6 * 8192_u64.pow(2) * 4
-            + 2 * 6 * 2048_u64.pow(2) * 4
-            + ErosionPipeline::aggregate_tiled_bytes(2048, &limits).unwrap();
-        assert_eq!(with_erosion, staged.max(erosion_peak));
-        assert!(with_erosion <= MAX_8K_OWNED_LIVE_BYTES);
     }
 
     #[test]
@@ -8449,7 +8026,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             tile_size: 32,
             output_dir: tmp_dir.clone(),
             planet_name: "test_planet".into(),
-            erosion_iterations: 2,
             river_valleys: 0.0,
             glaciers: 0.0,
             // clouds.exr is opt-in; turn it on to check its channels.
@@ -8553,7 +8129,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             tile_size: 32,
             output_dir: tmp_dir.clone(),
             planet_name: "cancel_test".into(),
-            erosion_iterations: 2,
             river_valleys: 0.0,
             glaciers: 0.0,
             layers: ExportLayers::default(),
@@ -8604,7 +8179,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             tile_size: TILE_SIZE,
             output_dir: tmp_dir.clone(),
             planet_name: "benchmark".into(),
-            erosion_iterations: 10,
             river_valleys: 0.0,
             glaciers: 0.0,
             layers: ExportLayers::default(),
@@ -8691,12 +8265,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             ),
         );
         println!(
-            "2K ExportTimings inclusive phases: generation={}, erosion={}, export={}",
+            "2K ExportTimings inclusive phases: generation={}, export={}",
             phase(
                 timings.generation_completed,
                 timings.generation_inclusive_ms
             ),
-            phase(timings.erosion_completed, timings.erosion_inclusive_ms),
             phase(timings.export_completed, timings.export_inclusive_ms),
         );
 

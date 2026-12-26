@@ -88,23 +88,11 @@ pub fn sea_level(derived: &DerivedProperties, water_loss: f32) -> f32 {
     sea_level_base(derived) + 1.7 * derived.ocean_fraction * (1.0 - water_loss)
 }
 
-/// The same sea level as the terrain build, erosion and export compute it:
+/// The same sea level as the terrain build and export compute it:
 /// from the effective ocean fraction, which rounds differently in f32 for
 /// some water-loss values. Kept separate so plate worlds stay bit-identical.
 pub fn terrain_sea_level(derived: &DerivedProperties, water_loss: f32) -> f32 {
     sea_level_base(derived) + 1.7 * (derived.ocean_fraction * (1.0 - water_loss))
-}
-
-/// Erosion iterations the preview runs at a terrain resolution; low
-/// resolutions erode less so the preview stays interactive.
-pub fn preview_erosion_iterations(resolution: u32, iterations: u32) -> u32 {
-    match resolution {
-        r if r <= 256 => (iterations as f32 * 0.2) as u32,
-        r if r <= 512 => (iterations as f32 * 0.4) as u32,
-        r if r <= 768 => (iterations as f32 * 0.6) as u32,
-        _ => iterations,
-    }
-    .max(1)
 }
 
 pub fn plate_params(file: &PlanetFile, derived: &DerivedProperties) -> PlateGenParams {

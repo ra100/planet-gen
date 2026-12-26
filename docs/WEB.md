@@ -19,7 +19,7 @@ No OpenEXR install is needed. The site uses relative URLs, so `dist/` works from
 
 | Choice | Why |
 | --- | --- |
-| **WebGPU**, no WebGL fallback | Plates, erosion, weather and every export map are compute shaders writing storage buffers and textures. WebGL 2 has neither, so a fallback would be a second renderer. The WGSL shaders run unchanged |
+| **WebGPU**, no WebGL fallback | Plates, terrain, weather and every export map are compute shaders writing storage buffers and textures. WebGL 2 has neither, so a fallback would be a second renderer. The WGSL shaders run unchanged |
 | **WebAssembly** (`wasm32-unknown-unknown`) | One codebase; eframe, egui and wgpu support it directly |
 | **No WebAssembly threads** | They need `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` response headers, which GitHub Pages cannot set. CPU work runs in 30 ms slices on the main thread instead (`src/task.rs`) |
 | **trunk** | Builds the page, runs `wasm-bindgen` and `wasm-opt`, and names files by content hash |

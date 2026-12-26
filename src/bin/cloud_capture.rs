@@ -9,8 +9,8 @@ use planet_gen::{
     rivers::{MeshCache, RiverNetwork},
     scene,
     terrain_compute::{
-        DynamicsTextures, ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline,
-        WindFieldPipeline, earth_relative_rotation_rate,
+        DynamicsTextures, TectonicTerrain, TerrainComputePipeline, WindFieldPipeline,
+        earth_relative_rotation_rate,
     },
     weather::{
         DEFAULT_WEATHER_RESOLUTION, WeatherFieldPipeline, WeatherSnapshot, WeatherTextures,
@@ -290,24 +290,6 @@ fn file_planet(gpu: &GpuContext, path: &str) -> Planet {
     );
     if let Some(network) = pollster::block_on(network) {
         pollster::block_on(network.carve(&mut terrain, &mut Pacer::default()));
-    }
-    if file.show_erosion {
-        ErosionPipeline::new(gpu)
-            .erode(
-                gpu,
-                &mut terrain,
-                scene::preview_erosion_iterations(res, file.erosion_iterations),
-                terrain_ocean_level,
-                ErosionClimate {
-                    seed: file.seed,
-                    base_temp_c: derived.base_temperature_c,
-                    axial_tilt_rad: file.axial_tilt_deg.to_radians(),
-                    moisture: file.climate_moisture,
-                    ocean_fraction: derived.ocean_fraction,
-                    surface_pressure_bar: derived.surface_pressure_bar,
-                },
-            )
-            .expect("erosion");
     }
     let resolution = DEFAULT_WEATHER_RESOLUTION;
     let snapshot = scene::weather_snapshot(&file, &derived, resolution, ocean_level);

@@ -35,8 +35,7 @@ use planet_gen::{
     rivers::{MeshCache, RiverNetwork},
     scene,
     terrain_compute::{
-        ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline,
-        WindFieldPipeline, earth_relative_rotation_rate,
+        TectonicTerrain, TerrainComputePipeline, WindFieldPipeline, earth_relative_rotation_rate,
     },
     weather::{DEFAULT_WEATHER_RESOLUTION, WeatherFieldPipeline, WeatherSnapshot},
 };
@@ -187,7 +186,7 @@ fn capture(
 ) {
     let derived = scene::derived(file);
     let ocean_level = scene::sea_level(&derived, file.water_loss);
-    // The app builds and erodes terrain with the terrain-path rounding.
+    // The app builds terrain with the terrain-path rounding.
     let terrain_ocean_level = scene::terrain_sea_level(&derived, file.water_loss);
     let plates = planet_gen::tectonic_history::planet_records(
         &scene::plate_params(file, &derived),
@@ -228,25 +227,6 @@ fn capture(
         pollster::block_on(network.carve(&mut terrain, &mut pacer));
         pollster::block_on(network.map(&mut pacer))
     });
-    if file.show_erosion {
-        let iterations = scene::preview_erosion_iterations(res, file.erosion_iterations);
-        ErosionPipeline::new(gpu)
-            .erode(
-                gpu,
-                &mut terrain,
-                iterations,
-                terrain_ocean_level,
-                ErosionClimate {
-                    seed: file.seed,
-                    base_temp_c: derived.base_temperature_c,
-                    axial_tilt_rad: file.axial_tilt_deg.to_radians(),
-                    moisture: file.climate_moisture,
-                    ocean_fraction: derived.ocean_fraction,
-                    surface_pressure_bar: derived.surface_pressure_bar,
-                },
-            )
-            .expect("erosion");
-    }
     if terrain_only {
         let mut heights: Vec<f32> = terrain.faces.iter().flatten().map(|h| h * 5.0).collect();
         heights.sort_by(f32::total_cmp);
@@ -568,11 +548,6 @@ fn export(gpu: &GpuContext, out: &str, name: &str, file: &PlanetFile, face_resol
         tile_size: export::TILE_SIZE,
         output_dir: out.into(),
         planet_name: name.to_owned(),
-        erosion_iterations: if file.show_erosion {
-            file.erosion_iterations
-        } else {
-            0
-        },
         river_valleys: file.river_valleys,
         glaciers: file.glaciers,
         layers: ExportLayers {
