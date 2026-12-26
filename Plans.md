@@ -541,6 +541,7 @@ A review of the cloud layers against photographs and measurements, from Earth to
 | 23.6 | Rivers and glaciers get their rain from the simulated winds: rain shadows, wet windward coasts, dry interiors (`rivers/rain.rs`), [plan](docs/plans/2026-12-25-007-feat-river-rain-plan.md) | `mountains_are_wet_before_the_wind_and_dry_behind_it`, `rain_fades_with_the_distance_from_the_windward_coast` | 23.5 | cc:完了 |
 | 23.7 | Sea ice has its own ragged outline on every seed (`climate_sea_ice_eddies`) instead of one rounded square around each pole | `ice_envelope_buries_relief_and_obeys_mass_balance` compares two seeds; OCEAN reviewed on four seeds; weather and land unchanged | 23.5 | cc:完了 |
 | 23.8 | Straight cloud bars: the rear edge of cold fronts ramps over a third of the radius, streaks sway and layered cloud in systems frays at 40-150 km | EARTH on seeds 42, 7 and 99, ARCHEAN and HOTHOUSE reviewed; mean opacity within 0.003 of before | 23.1 | cc:完了 |
+| 23.9 | Glacier lakes are fewer and larger: at least four cells, near mountains or the old ice edge, on thawed and rainy ground, [plan](docs/plans/2026-12-25-007-feat-river-rain-plan.md) | EARTH 1437 to 130 lakes, PANGEA 2139 to 8; `lakes_are_never_tiny_nor_on_frozen_or_dry_ground` passes | 23.6 | cc:完了 [2cba73c] |
 
 ## Phase 24: Ice and Air
 
