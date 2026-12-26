@@ -21,8 +21,8 @@ use crate::scene::{self, SunView};
 use crate::star::{self, Star};
 use crate::task::{Pacer, Pending, Progress};
 use crate::terrain_compute::{
-    DynamicsTextures, ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline,
-    TerrainGenerationParams, WindFieldPipeline, earth_relative_rotation_rate,
+    DynamicsTextures, TectonicTerrain, TerrainComputePipeline, TerrainGenerationParams,
+    WindFieldPipeline, earth_relative_rotation_rate,
 };
 use crate::terrain_detail::{DetailView, TerrainDetail};
 use crate::turntable::{self, Turntable};
@@ -52,14 +52,6 @@ struct ImageJob {
 /// Name and contents of a file the user picked in the browser.
 type PickedFile = (String, Vec<u8>);
 
-/// An erosion batch; the terrain moves through the job and back.
-struct ErosionJob {
-    terrain: crate::terrain_compute::TectonicTerrain,
-    iterations: u32,
-    result: Result<(), crate::terrain_compute::ErosionError>,
-    started: web_time::Instant,
-}
-
 /// Side of a saved viewport picture, unless the viewport itself is larger.
 const SAVED_IMAGE_SIZE: u32 = 2048;
 
@@ -84,7 +76,6 @@ pub struct PlanetGenApp {
     gpu: Arc<GpuContext>,
     preview_renderer: PreviewRenderer,
     terrain_compute: TerrainComputePipeline,
-    erosion_pipeline: Option<ErosionPipeline>,
     wind_pipeline: WindFieldPipeline,
     dynamics: Option<DynamicsTextures>,
     weather_pipeline: WeatherFieldPipeline,
@@ -110,10 +101,9 @@ pub struct PlanetGenApp {
     water_loss: f32,
     climate_moisture: f32, // 0=bone dry atmosphere, 1=full moisture from physics
     season: f32,           // 0=winter, 0.5=equinox, 1=summer
-    erosion_iterations: u32,
-    light_azimuth: f32,   // sun horizontal angle in radians
-    light_elevation: f32, // sun vertical angle in radians
-    exposure: f32,        // stops
+    light_azimuth: f32,    // sun horizontal angle in radians
+    light_elevation: f32,  // sun vertical angle in radians
+    exposure: f32,         // stops
     lens_glare: bool,
     height_scale: f32,     // normal map height exaggeration
     show_atmosphere: bool, // toggle atmosphere rendering
@@ -126,7 +116,6 @@ pub struct PlanetGenApp {
     show_cloud_shadows: bool,
     show_wind_effects: bool, // false makes weather transport calm; continentality remains active
     show_cities: bool,
-    show_erosion: bool,
     zoom: f32,          // viewport zoom level
     pan: [f32; 2],      // viewport pan in NDC units
     camera_height: f32, // over the ground in planet radii, see camera.rs
@@ -173,7 +162,7 @@ pub struct PlanetGenApp {
     weather_busy: bool,
     preview_resolution: u32,
     viewport_render_size: u32,
-    needs_terrain: bool,   // full terrain recompute (plates + compute + erosion)
+    needs_terrain: bool,   // full terrain recompute (plates + compute + rivers)
     terrain_pending: bool, // true = overlay painted, next frame does the work
     terrain_start: Option<web_time::Instant>, // when terrain gen started (for overlay delay)
     needs_render: bool,    // just re-render sphere from cached cubemap
@@ -183,19 +172,16 @@ pub struct PlanetGenApp {
     cached_cubemap_view: Option<wgpu::TextureView>,
     /// Fine terrain for the part in view.
     terrain_detail: TerrainDetail,
-    /// The terrain before rivers and erosion shape it, kept until they are done.
+    /// The terrain before rivers shape it, kept until they are done.
     raw_terrain: Option<TectonicTerrain>,
-    // Progressive erosion state
-    erosion_terrain: Option<TectonicTerrain>,
-    erosion_remaining: u32,
-    /// Terrain generation or erosion batch waiting for its GPU readback.
+    shaped_terrain: Option<TectonicTerrain>,
+    /// Terrain generation waiting for its GPU readback.
     terrain_job: Option<Pending<TerrainJob>>,
     /// Browser file picker result: file name and contents, `None` if cancelled.
     planet_file_pick: Option<Pending<Option<PickedFile>>>,
-    erosion_job: Option<Pending<ErosionJob>>,
     river_relief: Option<TectonicTerrain>, // see `TerrainJob::relief`
     river_winds: Option<Winds>,            // see `TerrainJob::winds`
-    rivers_due: bool,                      // valleys still have to be carved into erosion_terrain
+    rivers_due: bool,                      // valleys still have to be carved into shaped_terrain
     rivers_job: Option<Pending<(TectonicTerrain, Option<RiverMap>)>>,
     rivers_progress: Progress,
     /// Where rivers can run; the same for all planets with one seed.
@@ -212,7 +198,7 @@ pub struct PlanetGenApp {
     uncaptured_error: Arc<std::sync::Mutex<Option<String>>>,
     /// Input events held back after a pointer release; see `ui::input`.
     deferred_input: Vec<egui::Event>,
-    erosion_ocean_level: f32,
+    terrain_ocean_level: f32,
     measured_ocean_coverage: Option<f32>,
     // Export state
     planet_name: String,
@@ -314,7 +300,6 @@ impl PlanetGenApp {
             wgpu::FilterMode::Linear,
         );
         let terrain_compute = TerrainComputePipeline::new(&gpu);
-        let erosion_pipeline = Some(ErosionPipeline::new(&gpu));
         let wind_pipeline = WindFieldPipeline::new(&gpu)?;
         let weather_pipeline = WeatherFieldPipeline::new(&gpu)?;
         log::info!(
@@ -329,7 +314,6 @@ impl PlanetGenApp {
             gpu,
             preview_renderer,
             terrain_compute,
-            erosion_pipeline,
             wind_pipeline,
             dynamics: None,
             weather_pipeline,
@@ -347,7 +331,6 @@ impl PlanetGenApp {
             water_loss: 0.5,
             climate_moisture: 1.0,
             season: 0.5,
-            erosion_iterations: 25,
             light_azimuth: planet_file::DEFAULT_LIGHT_AZIMUTH,
             light_elevation: planet_file::DEFAULT_LIGHT_ELEVATION,
             exposure: 0.0,
@@ -362,7 +345,6 @@ impl PlanetGenApp {
             show_cloud_shadows: true,
             show_wind_effects: true,
             show_cities: true,
-            show_erosion: false,
             zoom: 1.0,
             pan: [0.0, 0.0],
             camera_height: camera::FAR,
@@ -419,11 +401,9 @@ impl PlanetGenApp {
             cached_cubemap_view: None,
             terrain_detail,
             raw_terrain: None,
-            erosion_terrain: None,
-            erosion_remaining: 0,
+            shaped_terrain: None,
             terrain_job: None,
             planet_file_pick: None,
-            erosion_job: None,
             river_relief: None,
             river_winds: None,
             rivers_due: false,
@@ -438,7 +418,7 @@ impl PlanetGenApp {
             egui_ctx: cc.egui_ctx.clone(),
             uncaptured_error,
             deferred_input: Vec::new(),
-            erosion_ocean_level: 0.0,
+            terrain_ocean_level: 0.0,
             measured_ocean_coverage: None,
             planet_name: format!("planet_{}", PlanetParams::default().seed),
             export_resolution: if cfg!(target_arch = "wasm32") {
@@ -592,7 +572,7 @@ impl PlanetGenApp {
             terrain_params.warp_strength,
         );
 
-        // Show un-eroded terrain immediately
+        // Show the terrain without rivers immediately
         self.preview_renderer.upload_rivers(&self.gpu, None);
         self.cached_cubemap_view = Some(self.preview_renderer.upload_terrain(&self.gpu, &terrain));
 
@@ -612,23 +592,18 @@ impl PlanetGenApp {
 
         self.measured_ocean_coverage = Some(terrain.solid_angle_ocean_coverage(ocean_level));
 
-        // Rivers and then progressive erosion follow on later frames.
-        self.erosion_ocean_level = ocean_level;
+        // Rivers follow on later frames.
+        self.terrain_ocean_level = ocean_level;
         self.river_relief = relief;
         self.river_winds = winds;
         self.rivers_due = self.rivers().flow();
-        self.erosion_remaining = if self.show_erosion {
-            scene::preview_erosion_iterations(self.preview_resolution, self.erosion_iterations)
-        } else {
-            0
-        };
-        self.raw_terrain = self.terrain_is_eroding().then(|| terrain.clone());
-        self.erosion_terrain = Some(terrain);
+        self.raw_terrain = self.terrain_is_unfinished().then(|| terrain.clone());
+        self.shaped_terrain = Some(terrain);
         self.finish_terrain_step();
 
         let real_plates = &plates[..crate::tectonic_history::plate_count(&plates)];
         log::info!(
-            "[terrain {}px] plates+compute: {:.0}ms, {} plates ({}c/{}o), history {} Myr, continents={}, variety={:.2}, scheduling {} erosion iters",
+            "[terrain {}px] plates+compute: {:.0}ms, {} plates ({}c/{}o), history {} Myr, continents={}, variety={:.2}",
             self.preview_resolution,
             t0.elapsed().as_secs_f64() * 1000.0,
             real_plates.len(),
@@ -637,7 +612,6 @@ impl PlanetGenApp {
             self.geologic_time_myr,
             self.num_continents,
             self.continent_size_variety,
-            self.erosion_remaining,
         );
 
         self.needs_terrain = false;
@@ -656,10 +630,10 @@ impl PlanetGenApp {
     /// Starts carving river valleys into the fresh terrain, off the UI thread.
     fn start_rivers(&mut self) {
         self.rivers_due = false;
-        let Some(mut terrain) = self.erosion_terrain.take() else {
+        let Some(mut terrain) = self.shaped_terrain.take() else {
             return;
         };
-        let sea_level = self.erosion_ocean_level;
+        let sea_level = self.terrain_ocean_level;
         let rivers = self.rivers();
         let relief = self.river_relief.take();
         let winds = self.river_winds.take();
@@ -699,18 +673,13 @@ impl PlanetGenApp {
         self.rivers_job = None;
         self.preview_renderer.upload_rivers(&self.gpu, map.as_ref());
         self.cached_cubemap_view = Some(self.preview_renderer.upload_terrain(&self.gpu, &terrain));
-        self.erosion_terrain = Some(terrain);
+        self.shaped_terrain = Some(terrain);
         self.finish_terrain_step();
-    }
-
-    /// True while rivers or erosion still have to shape the shown terrain.
-    fn terrain_is_eroding(&self) -> bool {
-        self.rivers_due || self.rivers_job.is_some() || self.erosion_remaining > 0
     }
 
     /// The terrain is on its way, and no export holds it up.
     fn terrain_is_coming(&self) -> bool {
-        (self.terrain_pending || self.terrain_job.is_some() || self.terrain_is_eroding())
+        (self.terrain_pending || self.terrain_job.is_some() || self.terrain_is_unfinished())
             && self.export_handle.is_none()
     }
 
@@ -741,86 +710,15 @@ impl PlanetGenApp {
         ("SHAPING TERRAIN", None)
     }
 
-    /// Apply a batch of erosion iterations and re-render. Called each frame.
-    fn erode_batch(&mut self) {
-        self.run_gpu_work(Self::erode_batch_inner);
-    }
-
-    fn erode_batch_inner(&mut self) {
-        let batch_size = 5u32;
-        let iters = batch_size.min(self.erosion_remaining);
-        let climate = ErosionClimate {
-            seed: self.params.seed,
-            base_temp_c: self.derived.base_temperature_c,
-            axial_tilt_rad: self.params.axial_tilt_deg.to_radians(),
-            moisture: self.climate_moisture,
-            ocean_fraction: self.derived.ocean_fraction,
-            surface_pressure_bar: self.derived.surface_pressure_bar,
-        };
-
-        if let Some(mut terrain) = self.erosion_terrain.take() {
-            let pipeline = self
-                .erosion_pipeline
-                .clone()
-                .expect("procedural terrain owns erosion pipeline");
-            let gpu = Arc::clone(&self.gpu);
-            let ocean_level = self.erosion_ocean_level;
-            let started = web_time::Instant::now();
-            self.erosion_job = Some(Pending::spawn(&self.egui_ctx, async move {
-                let result = pipeline
-                    .erode_async(&gpu, &mut terrain, iters, ocean_level, climate)
-                    .await;
-                ErosionJob {
-                    terrain,
-                    iterations: iters,
-                    result,
-                    started,
-                }
-            }));
-            self.poll_erosion_job();
-        } else {
-            self.finish_terrain_step();
-        }
-    }
-
-    /// Applies a finished erosion batch: shows the eroded terrain and, after
-    /// the last batch, hands the terrain to the weather solver.
-    fn poll_erosion_job(&mut self) {
-        let Some(job) = self.erosion_job.as_ref().and_then(Pending::take) else {
-            return;
-        };
-        self.erosion_job = None;
-        let ErosionJob {
-            terrain,
-            iterations,
-            result,
-            started,
-        } = job;
-        if let Err(error) = result {
-            self.erosion_terrain = Some(terrain);
-            self.gpu_error = Some(error.to_string());
-            self.erosion_remaining = 0;
-            return;
-        }
-        self.cached_cubemap_view = Some(self.preview_renderer.upload_terrain(&self.gpu, &terrain));
-        self.erosion_remaining -= iterations;
-        self.measured_ocean_coverage =
-            Some(terrain.solid_angle_ocean_coverage(self.erosion_ocean_level));
-        self.erosion_terrain = Some(terrain);
-
-        log::info!(
-            "[erosion batch] {} iters in {:.0}ms, {} remaining",
-            iterations,
-            started.elapsed().as_secs_f64() * 1000.0,
-            self.erosion_remaining,
-        );
-        self.finish_terrain_step();
+    /// True while rivers still have to shape the shown terrain.
+    fn terrain_is_unfinished(&self) -> bool {
+        self.rivers_due || self.rivers_job.is_some()
     }
 
     /// Hands the terrain to the weather solver after its last step.
     fn finish_terrain_step(&mut self) {
-        if !self.terrain_is_eroding() {
-            self.weather_terrain = self.erosion_terrain.take();
+        if !self.terrain_is_unfinished() {
+            self.weather_terrain = self.shaped_terrain.take();
             let raw = self.raw_terrain.take();
             if let Some(terrain) = &self.weather_terrain {
                 self.terrain_detail
@@ -829,17 +727,17 @@ impl PlanetGenApp {
             self.measured_ocean_coverage = self
                 .weather_terrain
                 .as_ref()
-                .map(|terrain| terrain.solid_angle_ocean_coverage(self.erosion_ocean_level));
+                .map(|terrain| terrain.solid_angle_ocean_coverage(self.terrain_ocean_level));
             self.terrain_start = None;
-            self.request_weather(self.erosion_ocean_level);
+            self.request_weather(self.terrain_ocean_level);
             self.dispatch_weather();
         }
         self.needs_render = true;
     }
 
-    /// True while terrain or an erosion batch waits for its GPU readback.
+    /// True while terrain waits for its GPU readback.
     fn gpu_job_in_flight(&self) -> bool {
-        self.terrain_job.is_some() || self.erosion_job.is_some()
+        self.terrain_job.is_some()
     }
 
     /// Natively, runs `operation` inside error scopes and reports what they
@@ -866,7 +764,6 @@ impl PlanetGenApp {
                 self.gpu_failed.store(true, Ordering::Relaxed);
             }
             self.gpu_error = Some(format!("GPU error: {error}"));
-            self.erosion_remaining = 0;
             self.needs_render = false;
         }
     }
@@ -892,7 +789,7 @@ impl PlanetGenApp {
                 let terrain = self
                     .weather_terrain
                     .as_ref()
-                    .or(self.erosion_terrain.as_ref());
+                    .or(self.shaped_terrain.as_ref());
                 weather_systems_with_storms(
                     &snapshot,
                     self.cloud_synthesis,
@@ -1047,7 +944,7 @@ impl PlanetGenApp {
                 .draft_view
                 .settles_in(web_time::Instant::now())
                 .is_none()
-            && !self.terrain_is_eroding()
+            && !self.terrain_is_unfinished()
         {
             let view = DetailView::new(&uniforms, self.viewport_render_size);
             if self.terrain_detail.update(&self.gpu, view) {
@@ -1131,12 +1028,12 @@ impl PlanetGenApp {
         }
     }
 
-    /// Terrain, erosion or weather is still on its way to the preview.
+    /// Terrain, rivers or weather is still on its way to the preview.
     fn planet_is_building(&self) -> bool {
         self.needs_terrain
             || self.terrain_pending
             || self.gpu_job_in_flight()
-            || self.terrain_is_eroding()
+            || self.terrain_is_unfinished()
             || self.cached_cubemap_view.is_none()
             || self.weather.as_ref().is_none_or(WeatherLifecycle::is_busy)
     }
@@ -1307,7 +1204,7 @@ impl PlanetGenApp {
         let Some((revision, snapshot)) = weather.next_submission() else {
             return;
         };
-        // Weather controls and completed erosion must use the matching wind field.
+        // Weather controls and completed rivers must use the matching wind field.
         self.wind_pipeline.generate_gpu(
             &self.gpu,
             terrain,
@@ -1395,11 +1292,6 @@ impl PlanetGenApp {
             tile_size: export::TILE_SIZE,
             output_dir,
             planet_name: self.planet_name.clone(),
-            erosion_iterations: if self.show_erosion {
-                self.erosion_iterations
-            } else {
-                0
-            },
             river_valleys: self.river_valleys,
             glaciers: self.glaciers,
             layers: ExportLayers {
@@ -1561,12 +1453,12 @@ impl PlanetGenApp {
     /// Rebuild the preview GPU resources that `start_export` released. Terrain
     /// compute is skipped: the CPU terrain is unchanged, so only the height
     /// view, wind dynamics, and weather spinup need rebuilding. No-op when a
-    /// full regeneration or progressive erosion will rebuild the views itself.
+    /// full regeneration or new rivers will rebuild the views itself.
     fn restore_preview_after_export(&mut self) {
         if self.gpu_failed.load(Ordering::Relaxed)
             || self.needs_terrain
             || self.terrain_pending
-            || self.terrain_is_eroding()
+            || self.terrain_is_unfinished()
         {
             return;
         }
@@ -2005,7 +1897,6 @@ impl PlanetGenApp {
             water_loss: self.water_loss,
             climate_moisture: self.climate_moisture,
             season: self.season,
-            erosion_iterations: self.erosion_iterations,
             light_azimuth: self.light_azimuth,
             light_elevation: self.light_elevation,
             exposure: self.exposure,
@@ -2020,7 +1911,6 @@ impl PlanetGenApp {
             show_cloud_shadows: self.show_cloud_shadows,
             show_wind_effects: self.show_wind_effects,
             show_cities: self.show_cities,
-            show_erosion: self.show_erosion,
             mountain_scale: self.mountain_scale,
             boundary_width: self.boundary_width,
             warp_strength: self.warp_strength,
@@ -2084,7 +1974,6 @@ impl PlanetGenApp {
         self.water_loss = file.water_loss;
         self.climate_moisture = file.climate_moisture;
         self.season = file.season;
-        self.erosion_iterations = file.erosion_iterations;
         self.light_azimuth = file.light_azimuth;
         self.light_elevation = file.light_elevation;
         self.exposure = file.exposure;
@@ -2099,7 +1988,6 @@ impl PlanetGenApp {
         self.show_cloud_shadows = file.show_cloud_shadows;
         self.show_wind_effects = file.show_wind_effects;
         self.show_cities = file.show_cities;
-        self.show_erosion = file.show_erosion;
         self.mountain_scale = file.mountain_scale;
         self.boundary_width = file.boundary_width;
         self.warp_strength = file.warp_strength;
@@ -2631,8 +2519,6 @@ impl PlanetGenApp {
                 widgets::lamp(ui, "WEATHER", self.weather_busy);
                 if self.rivers_due || self.rivers_job.is_some() {
                     widgets::lamp(ui, "RIVERS", true);
-                } else if self.erosion_remaining > 0 {
-                    widgets::lamp(ui, &format!("EROSION {}", self.erosion_remaining), true);
                 }
                 if self.export_handle.is_some() {
                     ui.label(
@@ -2911,7 +2797,7 @@ impl PlanetGenApp {
         }
         ui.add_enabled_ui(works.plates, |ui| self.continent_rows(ui));
 
-        widgets::section_header(ui, "water & erosion");
+        widgets::section_header(ui, "water & ice");
         if widgets::slider_row(
             ui,
             &mut self.water_loss,
@@ -2951,30 +2837,6 @@ impl PlanetGenApp {
         ) {
             self.needs_terrain = true;
         }
-        let mut er = self.erosion_iterations as i32;
-        if widgets::int_row(
-            ui,
-            &mut er,
-            0..=50,
-            Param::advanced(
-                "Erosion iters",
-                "Hydraulic erosion iterations. 0 = none, 25 = default, 50 = heavily eroded",
-                25.0,
-            ),
-        ) {
-            self.erosion_iterations = er as u32;
-            self.needs_terrain = true;
-        }
-        if widgets::advanced_toggle_row(
-            ui,
-            &mut self.show_erosion,
-            false,
-            "Hydraulic erosion",
-            "Weather the slopes with rain and gullies (progressive, batched per frame)",
-        ) {
-            self.needs_terrain = true;
-        }
-
         widgets::section_header(ui, "mountains & plates");
         ui.add_enabled_ui(works.plates, |ui| self.plate_rows(ui));
         ui.add_enabled_ui(works.relief, |ui| self.mountain_rows(ui));
@@ -4482,7 +4344,6 @@ impl eframe::App for PlanetGenApp {
         }
         // Browser GPU work finishes between frames; pick up its results.
         self.poll_terrain_job();
-        self.poll_erosion_job();
         self.poll_rivers_job();
         self.poll_planet_file_pick();
         self.poll_image_job();
@@ -4510,10 +4371,8 @@ impl eframe::App for PlanetGenApp {
             self.needs_terrain = false;
             self.terrain_pending = false;
             self.terrain_job = None;
-            self.erosion_job = None;
             self.rivers_due = false;
             self.rivers_job = None;
-            self.erosion_remaining = 0;
             self.needs_render = false;
             self.gpu_error = Some(
                 "GPU out of memory — device lost. Free VRAM (close other GPU apps) and restart the app."
@@ -4695,25 +4554,13 @@ impl eframe::App for PlanetGenApp {
             self.terrain_pending = false;
             self.regenerate_terrain();
         }
-        // Progressive erosion: apply one batch per frame, but skip when mouse is
-        // pressed to avoid blocking input processing (prevents slider sticking)
+        // Not while the mouse is pressed, so that a slider keeps moving.
         let mouse_busy = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_down());
         if self.rivers_due {
             if self.export_handle.is_none() && !mouse_busy {
                 self.start_rivers();
             }
             ctx.request_repaint();
-        } else if self.erosion_remaining > 0
-            && self.rivers_job.is_none()
-            && self.export_handle.is_none()
-            && !self.gpu_job_in_flight()
-            && !mouse_busy
-            && !self.gpu_failed.load(Ordering::Relaxed)
-        {
-            self.erode_batch();
-            ctx.request_repaint();
-        } else if self.erosion_remaining > 0 && self.rivers_job.is_none() {
-            ctx.request_repaint(); // retry next frame when mouse released
         }
         if self.terrain_is_coming() {
             // The notice has to appear and its bar to grow while nobody moves the mouse.
@@ -5085,7 +4932,6 @@ mod tests {
             tile_size: 16,
             output_dir,
             planet_name: planet_name.into(),
-            erosion_iterations: 0,
             river_valleys: 0.0,
             glaciers: 0.0,
             layers: ExportLayers {

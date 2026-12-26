@@ -2,14 +2,13 @@ use planet_gen::{
     export::{
         CLOUD_DRIVER_FILES, ExportConfig, ExportLayers, MAP_BATCH_SIZE, MAX_OWNED_LIVE_BYTES,
         TILE_SIZE, TileCoordinator, cloud_driver_dimensions, crop_region_bytes,
-        emission_stencil_radius, erosion_resolution_for_export,
-        estimated_export_preflight_bytes_with_erosion, estimated_peak_streaming_bytes,
-        map_batch_fits, map_tile_fits_device, map_tile_owned_bytes, max_map_stencil_radius,
-        reconstruct_8k_from_meso_delta, run_export, select_tile_size,
+        emission_stencil_radius, estimated_peak_streaming_bytes, map_batch_fits,
+        map_tile_fits_device, map_tile_owned_bytes, max_map_stencil_radius, run_export,
+        select_tile_size,
     },
     gpu::GpuContext,
     planet::{DerivedProperties, PlanetParams},
-    terrain_compute::{TectonicTerrain, TerrainGenerationParams},
+    terrain_compute::TerrainGenerationParams,
     weather::WeatherSnapshot,
 };
 use std::sync::{Arc, atomic::AtomicBool, mpsc::channel};
@@ -146,23 +145,8 @@ fn current_8k_streaming_ledger_fails_before_illegal_allocation() {
 }
 
 #[test]
-fn eight_k_export_selects_2048_meso_erosion() {
-    assert_eq!(erosion_resolution_for_export(8192), 2048);
-    assert_eq!(erosion_resolution_for_export(4096), 4096);
-}
-
-#[test]
-fn eight_k_meso_erosion_preflight_stays_within_owned_live_budget() {
-    let layers = ExportLayers::default();
-    let bytes =
-        estimated_export_preflight_bytes_with_erosion(8192, &layers, 25, &wgpu::Limits::default())
-            .unwrap();
-    assert!(bytes <= MAX_OWNED_LIVE_BYTES);
-}
-
-#[test]
-#[ignore = "full 8K GPU export; writes all layers under target/8k-erosion-validation"]
-fn eight_k_all_layers_with_erosion() {
+#[ignore = "full 8K GPU export; writes all layers under target/8k-validation"]
+fn eight_k_all_layers() {
     let gpu = GpuContext::new().expect("GPU init failed");
     eprintln!("8K validation adapter: {}", gpu.adapter_name());
     let params = PlanetParams::default();
@@ -170,9 +154,8 @@ fn eight_k_all_layers_with_erosion() {
     let config = ExportConfig {
         face_resolution: 8192,
         tile_size: TILE_SIZE,
-        output_dir: "target/8k-erosion-validation".into(),
+        output_dir: "target/8k-validation".into(),
         planet_name: format!("seed42-{}", std::process::id()),
-        erosion_iterations: 25,
         river_valleys: 0.0,
         glaciers: 0.0,
         layers: ExportLayers::default(),
@@ -239,34 +222,11 @@ fn eight_k_all_layers_with_erosion() {
         );
     }
     eprintln!(
-        "8K export complete: {}; terrain {:.0} ms, erosion {:.0} ms, reconstruction {:.0} ms, total {:.0} ms",
+        "8K export complete: {}; terrain {:.0} ms, total {:.0} ms",
         output.display(),
         timings.generation_inclusive_ms,
-        timings.meso_erosion_ms,
-        timings.delta_reconstruction_ms,
         timings.total_wall_ms
     );
-}
-
-#[test]
-fn meso_reconstruction_is_deterministic_and_preserves_full_dimensions() {
-    let full = TectonicTerrain {
-        faces: std::array::from_fn(|face| vec![face as f32; 64]),
-        resolution: 8,
-    };
-    let meso = TectonicTerrain {
-        faces: std::array::from_fn(|face| vec![face as f32 * 2.0; 4]),
-        resolution: 2,
-    };
-    let eroded = TectonicTerrain {
-        faces: std::array::from_fn(|face| vec![face as f32 * 2.0 - 0.25; 4]),
-        resolution: 2,
-    };
-    let first = reconstruct_8k_from_meso_delta(&full, &meso, &eroded).unwrap();
-    let second = reconstruct_8k_from_meso_delta(&full, &meso, &eroded).unwrap();
-    assert_eq!(first.resolution, 8);
-    assert_eq!(first.faces, second.faces);
-    assert_eq!(first.faces[0].len(), 64);
 }
 
 #[test]
@@ -305,7 +265,6 @@ fn streamed_layers_release_previous_face_buffers() {
         tile_size: 16,
         output_dir: root.clone(),
         planet_name: "streaming".into(),
-        erosion_iterations: 0,
         river_valleys: 0.0,
         glaciers: 0.0,
         layers: ExportLayers {
@@ -406,7 +365,6 @@ fn invalid_tile_sizes_are_export_errors() {
             tile_size,
             output_dir: std::env::temp_dir(),
             planet_name: "invalid-tile".into(),
-            erosion_iterations: 0,
             river_valleys: 0.0,
             glaciers: 0.0,
             layers: ExportLayers::default(),

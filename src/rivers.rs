@@ -1,8 +1,6 @@
 //! River valleys carved by a drainage network that spans the whole planet.
 //!
-//! The erosion shader moves water one texel per pass and inside one cube face,
-//! so it can only roughen slopes. Here every land cell drains to the sea along
-//! a single path: lakes are filled to their outlet (Barnes et al. 2014) and
+//! Every land cell drains to the sea along a single path, across cube faces: lakes are filled to their outlet (Barnes et al. 2014) and
 //! the rivers cut down by the stream power law, solved implicitly from the
 //! mouths upstream (Braun & Willett 2013). That stays stable for any step, so
 //! a handful of rounds shapes a continent. Hollows below sea level far from the

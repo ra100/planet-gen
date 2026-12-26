@@ -165,7 +165,6 @@ fn passing_report(run_id: &str) -> CanonicalReport {
     report.build_fingerprint = "build\\fingerprint".into();
     report.config_fingerprint = "config\nvalue".into();
     report.generation_inclusive_ms = Some(1.0);
-    report.erosion_inclusive_ms = Some(2.0);
     report.upload_sync_ms = Some(3.0);
     report.encode_ms = Some(5.0);
     report.io_ms = Some(6.0);
