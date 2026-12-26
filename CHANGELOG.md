@@ -37,6 +37,9 @@ behaviour).
 
 ### Changed
 
+- Preview quality (LOW, MEDIUM, HIGH) replaces the five viewport resolutions. It is an
+  advanced control in the Render tab. The default looks as before, and the browser
+  version also takes `?preview=low`.
 - Sliders, numbers and names line up in columns.
 - Controls that need moving plates, such as Continents and Mountain height, are grey on
   planets without them, like MARS and EARLY MARS, and on giants. They never had an effect

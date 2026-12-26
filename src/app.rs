@@ -1882,6 +1882,16 @@ const EXPORT_DIR_KEY: &str = "export_dir";
 /// eframe storage key for the choice between simple and advanced controls.
 const ADVANCED_CONTROLS_KEY: &str = "advanced_controls";
 
+/// Steps of the preview's quality: cube face size of its terrain, in pixels.
+/// Winds use half of it. Zooming in stays sharp at every step
+/// (`terrain_detail`), so the globe looks nearly the same at all of them, and a
+/// size above 1024 only costs time.
+const PREVIEW_QUALITIES: [(u32, &str); 3] = [
+    (512, "LOW"),
+    (crate::preview::DEFAULT_PREVIEW_SIZE, "MEDIUM"),
+    (1024, "HIGH"),
+];
+
 const TABS: [&str; 5] = ["PLANET", "TERRAIN", "CLIMATE", "LOOK", "RENDER"];
 
 impl PlanetGenApp {
@@ -3758,22 +3768,22 @@ impl PlanetGenApp {
             self.needs_render = true;
         }
 
-        widgets::section_header(ui, "viewport resolution");
-        let res_opts: Vec<(u32, &'static str)> = [
-            (256u32, "256"),
-            (512, "512"),
-            (768, "768"),
-            (1024, "1K"),
-            (2048, "2K"),
-        ]
-        .into_iter()
-        .collect();
-        if let Some(res) = widgets::chip_bar(ui, &res_opts, self.preview_resolution)
-            && res != self.preview_resolution
+        let changed = self.preview_resolution != crate::preview::DEFAULT_PREVIEW_SIZE;
+        if widgets::leave_out(ui, changed) {
+            return;
+        }
+        widgets::section_header(ui, "preview quality");
+        if let Some(size) = widgets::chip_bar(ui, &PREVIEW_QUALITIES, self.preview_resolution)
+            && size != self.preview_resolution
         {
-            self.preview_resolution = res;
+            self.preview_resolution = size;
             self.needs_terrain = true;
         }
+        ui.add_space(2.0);
+        widgets::dim(
+            ui,
+            "How finely terrain and winds are worked out. LOW is quicker on a slow graphics card and looks nearly the same. Zooming in is sharp at every step, and exports do not depend on it.",
+        );
     }
 
     fn viewport_header(&mut self, ctx: &egui::Context) {
@@ -4798,17 +4808,32 @@ fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     result
 }
 
-/// Terrain resolution the app starts with. In the browser `?preview=256`
-/// (one of the viewport chips) lets slower GPUs start smaller.
+/// Terrain resolution the app starts with. In the browser `?preview=low` lets
+/// slower GPUs start smaller. Sizes in pixels work too: 256 is for tests.
 fn initial_preview_resolution() -> u32 {
     #[cfg(target_arch = "wasm32")]
     if let Some(resolution) = crate::web::query_param("preview")
-        .and_then(|value| value.parse::<u32>().ok())
-        .filter(|value| [256, 512, 768, 1024, 2048].contains(value))
+        .as_deref()
+        .and_then(preview_size)
     {
         return resolution;
     }
     crate::preview::DEFAULT_PREVIEW_SIZE
+}
+
+/// The preview size that `?preview=` names: a quality or a size in pixels.
+#[cfg(any(target_arch = "wasm32", test))]
+fn preview_size(value: &str) -> Option<u32> {
+    let quality = PREVIEW_QUALITIES
+        .iter()
+        .find(|(_, label)| label.eq_ignore_ascii_case(value))
+        .map(|(size, _)| *size);
+    quality.or_else(|| {
+        value
+            .parse()
+            .ok()
+            .filter(|size| [256, 512, 768, 1024, 2048].contains(size))
+    })
 }
 
 /// A new seed below one billion, taken from the clock. Browsers only offer
@@ -4835,6 +4860,14 @@ mod tests {
     use super::*;
     use crate::export::{ExportConfig, ExportLayers, run_export};
     use crate::scene::derive_terrain_params;
+
+    #[test]
+    fn the_address_names_a_preview_quality_or_size() {
+        assert_eq!(preview_size("low"), Some(512));
+        assert_eq!(preview_size("HIGH"), Some(1024));
+        assert_eq!(preview_size("256"), Some(256));
+        assert_eq!(preview_size("300"), None);
+    }
 
     #[test]
     fn millisecond_clocks_give_distinct_seeds() {

@@ -75,7 +75,7 @@ pub fn report_device_loss(device: &wgpu::Device) {
         log::error!("GPU device lost: {message}");
         show_failure(&format!(
             "The browser lost its connection to the GPU. Reload the page to continue. If it \
-             happens again, add ?preview=512 to the address for a lighter preview. \
+             happens again, add ?preview=low to the address for a lighter preview. \
              The browser reported: {message}"
         ));
     });
@@ -193,7 +193,7 @@ pub async fn next_task() {
     receiver.close();
 }
 
-/// Value of `name` in the page's query string, e.g. `?preview=512`.
+/// Value of `name` in the page's query string, e.g. `?preview=low`.
 pub fn query_param(name: &str) -> Option<String> {
     let search = web_sys::window()?.location().search().ok()?;
     web_sys::UrlSearchParams::new_with_str(&search)
