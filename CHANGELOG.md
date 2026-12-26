@@ -7,6 +7,12 @@ behaviour).
 
 ## [Unreleased]
 
+### Changed
+
+- Airless worlds are lit by Hapke's model with values measured on the Moon and
+  Europa: brightness across the disk and from full to crescent follows the real
+  Moon.
+
 ## [0.6.0] - 2026-12-26
 
 ### Added
