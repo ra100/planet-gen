@@ -854,8 +854,8 @@ struct CloudColumn3d {
     heights: vec4<f32>,
 }
 
-// The column over a point of the surface.
-fn cloud_column_over(direction: vec3<f32>) -> CloudColumn3d {
+// The column over a point of the surface, averaged over 2^level pixels.
+fn cloud_column_over(direction: vec3<f32>, level: f32) -> CloudColumn3d {
     // A pixel holds the column where its ray enters the clouds, which lies
     // nearer to the disk's centre than the ground behind it.
     let top_km = sample_weather_cube(weather_geometry_tex, direction).a;
@@ -863,10 +863,10 @@ fn cloud_column_over(direction: vec3<f32>) -> CloudColumn3d {
     let view = (vec4<f32>(direction, 0.0) * uniforms.rotation).xyz;
     let pixel = cloud_column_pixel(view.xy * (1.0 + entry_km / max(uniforms.planet_radius_km, 1.0)));
     let uv = pixel / vec2<f32>(textureDimensions(cloud_column_depth_tex));
-    let depth = textureSampleLevel(cloud_column_depth_tex, height_sampler, uv, 0.0).rgb;
+    let depth = textureSampleLevel(cloud_column_depth_tex, height_sampler, uv, level).rgb;
     // Most of the sky is clear, and there the heights don't matter.
     if (all(depth <= vec3<f32>(0.0))) { return CloudColumn3d(vec3<f32>(0.0), vec4<f32>(0.0)); }
-    return CloudColumn3d(depth, textureSampleLevel(cloud_column_heights_tex, height_sampler, uv, 0.0));
+    return CloudColumn3d(depth, textureSampleLevel(cloud_column_heights_tex, height_sampler, uv, level));
 }
 
 struct CloudColumns {
@@ -929,8 +929,11 @@ fn cloud_segment_depth(column: CloudColumn3d, start: vec3<f32>, end: vec3<f32>, 
 }
 
 // Most steps toward the sun from the ground and from within a cloud.
-const CLOUD_SHADOW_STEPS: f32 = 72.0;
-const CLOUD_SHADE_STEPS: f32 = 20.0;
+const CLOUD_SHADOW_STEPS: f32 = 32.0;
+const CLOUD_SHADE_STEPS: f32 = 14.0;
+// Finest level that light within a cloud reads: it spreads sideways there and
+// evens out the smallest puffs, which otherwise look like pebbles.
+const CLOUD_SHADE_LEVEL: f32 = 1.0;
 // Ice crystals scatter most sunlight on in nearly its old direction, so thin
 // ice cloud dims what lies below far less than it shows itself.
 const CLOUD_ICE_SHADE: f32 = 0.3;
@@ -942,25 +945,29 @@ fn cloud_column_pixel_angle() -> f32 {
 }
 
 // Optical depth of the clouds between a point (world space, planet radii) and
-// the sun. Steps grow with distance: near clouds shade in more detail. A low
-// sun and small pixels take more of them, because steps longer than a cloud
-// break its shadow into a row of copies. Their number is fractional, so that
-// shadows do not jump while the sun or the zoom changes it.
-fn cloud_sun_depth(start: vec3<f32>, sun: vec3<f32>, radius_km: f32, most_steps: f32) -> f32 {
+// the sun. Steps grow with distance: near clouds shade in more detail. Each
+// reads columns averaged over its own length in the picture, because sharp
+// ones would break a long shadow into a row of copies of its cloud. The number
+// of steps is fractional, so that shadows do not jump while it changes.
+fn cloud_sun_depth(start: vec3<f32>, sun: vec3<f32>, radius_km: f32, most_steps: f32, finest_level: f32) -> f32 {
     let top_km = sample_weather_cube(weather_geometry_tex, normalize(start)).a;
     let exit = max(ray_sphere_positive_intersection(start, sun, 1.0 + top_km / radius_km), 0.0);
-    let across = length(cross(normalize(start), sun)) * exit;
-    let steps = clamp(across / cloud_column_pixel_angle(), 6.0, most_steps);
+    let across = length((vec4<f32>(sun, 0.0) * uniforms.rotation).xy) * exit / cloud_column_pixel_angle();
+    let steps = clamp(across, 6.0, most_steps);
     var depth = 0.0;
     var near = start;
+    var near_share = 0.0;
     for (var k = 1.0; k < steps + 1.0; k += 1.0) {
         let share = min(k / steps, 1.0);
-        let far = start + sun * exit * share * share;
-        let column = cloud_column_over(normalize(near + far));
+        let far_share = share * share;
+        let far = start + sun * exit * far_share;
+        let level = max(log2(max(across * (far_share - near_share), 1.0)), finest_level);
+        let column = cloud_column_over(normalize(near + far), level);
         if (any(column.depth > vec3<f32>(0.0))) {
             depth += dot(cloud_segment_depth(column, near, far, radius_km), vec3<f32>(1.0, 1.0, CLOUD_ICE_SHADE));
         }
         near = far;
+        near_share = far_share;
     }
     // Hidden clouds can still cast shadows.
     return select(0.0, depth * clamp(uniforms.cloud_opacity, 0.0, 1.0), uniforms.cloud_coverage > 0.001);
@@ -972,7 +979,7 @@ fn cloud_detail_surface_shadow(
     world_direction: vec3<f32>, sun_dir: vec3<f32>, radius_km: f32, angular_pixel_footprint: f32,
 ) -> f32 {
     if (WITH_CLOUD_COLUMNS) {
-        return exp(-cloud_sun_depth(normalize(world_direction), sun_dir, radius_km, CLOUD_SHADOW_STEPS));
+        return exp(-cloud_sun_depth(normalize(world_direction), sun_dir, radius_km, CLOUD_SHADOW_STEPS, 0.0));
     }
     let solver_shadow = cloud_surface_shadow(world_direction, sun_dir, radius_km, angular_pixel_footprint);
     let amount = cloud_detail_amount();
@@ -1187,7 +1194,7 @@ fn ray_march_cloud_columns(
         let end = vec3<f32>(ndc, z_start - f32(i + 1u) * step_len);
         let middle = 0.5 * (start + end);
         let direction = normalize(middle);
-        let column = cloud_column_over((uniforms.rotation * vec4<f32>(direction, 0.0)).xyz);
+        let column = cloud_column_over((uniforms.rotation * vec4<f32>(direction, 0.0)).xyz, 0.0);
         let depths = cloud_segment_depth(column, start, end, radius_km) * cloud_display_scale();
         let depth = dot(depths, vec3<f32>(1.0));
         let passed = exp(-depth);
@@ -1214,7 +1221,7 @@ fn ray_march_cloud_columns(
             let light_km = dot(centres, depths) / depth;
             let place = point_at_altitude(start, end, start_km, end_km, light_km);
             let lit_from = (uniforms.rotation * vec4<f32>(place, 0.0)).xyz;
-            let sunlight = cloud_sunlight(cloud_sun_depth(lit_from, sun_world, radius_km, CLOUD_SHADE_STEPS), phase)
+            let sunlight = cloud_sunlight(cloud_sun_depth(lit_from, sun_world, radius_km, CLOUD_SHADE_STEPS, CLOUD_SHADE_LEVEL), phase)
                 * smooth_step(-0.025, 0.16, dot(direction, sun_dir)) * CLOUD_IRRADIANCE;
             let sun_color = star * atmosphere_sun_transmittance(middle, sun_dir) * sunlight;
             let sky_light = sky * twilight_sky(dot(direction, sun_dir));

@@ -446,36 +446,150 @@ struct CloudColumns {
     depth: wgpu::TextureView,
     /// Heights of the layers in km.
     heights: wgpu::TextureView,
+    /// Depth and heights of each level alone. Every level is half as wide as
+    /// the one before.
+    levels: Vec<[wgpu::TextureView; 2]>,
 }
 
 impl CloudColumns {
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+    const MOST_LEVELS: u32 = 5;
 
     fn new(gpu: &GpuContext, size: u32) -> Self {
+        let level_count = (size.ilog2() + 1).min(Self::MOST_LEVELS);
         let texture = |label| {
-            gpu.device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: size,
-                        height: size,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: Self::FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
+            gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: level_count,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: Self::FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let depth = texture("cloud column depth");
+        let heights = texture("cloud column heights");
+        let level = |texture: &wgpu::Texture, level| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
         };
         Self {
             size,
-            depth: texture("cloud column depth"),
-            heights: texture("cloud column heights"),
+            depth: depth.create_view(&Default::default()),
+            heights: heights.create_view(&Default::default()),
+            levels: (0..level_count)
+                .map(|index| [level(&depth, index), level(&heights, index)])
+                .collect(),
         }
+    }
+
+    /// Begins a pass that draws one level.
+    fn begin_level_pass<'encoder>(
+        &self,
+        encoder: &'encoder mut wgpu::CommandEncoder,
+        level: usize,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) -> wgpu::RenderPass<'encoder> {
+        let attachments = self.levels[level].each_ref().map(|view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        });
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("cloud columns pass"),
+            color_attachments: &attachments,
+            depth_stencil_attachment: None,
+            timestamp_writes,
+            occlusion_query_set: None,
+        })
+    }
+
+    /// Fills the coarser levels from the finest.
+    fn draw_coarser_levels(
+        &self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::RenderPipeline,
+        sampler: &wgpu::Sampler,
+    ) {
+        for (index, [depth, heights]) in self.levels.iter().enumerate() {
+            if index + 1 == self.levels.len() {
+                break;
+            }
+            let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud column level"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(depth),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(heights),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                ],
+            });
+            let mut pass = self.begin_level_pass(encoder, index + 1, None);
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
+    /// The pipeline of [`CloudColumns::draw_coarser_levels`].
+    fn level_pipeline(gpu: &GpuContext) -> wgpu::RenderPipeline {
+        let shader = gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("cloud column levels"),
+                source: wgpu::ShaderSource::Wgsl(
+                    include_str!("shaders/cloud_column_mips.wgsl").into(),
+                ),
+            });
+        let targets = std::array::from_fn::<_, 2, _>(|_| Some(Self::FORMAT.into()));
+        gpu.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("cloud column levels"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview: None,
+                cache: None,
+            })
     }
 
     /// Pixels to add at each edge of a view of `size` pixels, so that the
@@ -566,6 +680,8 @@ pub struct PreviewRenderer {
     synthesizes_clouds: Cell<bool>,
     /// Columns of the last interactive frame and what they show.
     cloud_columns: RefCell<Option<(CloudColumnsKey, CloudColumns)>>,
+    /// Draws the coarser levels of the columns.
+    column_level_pipeline: wgpu::RenderPipeline,
     /// Bound while there are no columns.
     no_cloud_columns: CloudColumns,
     air_tables: RefCell<Option<AirTables>>,
@@ -765,6 +881,8 @@ impl PreviewRenderer {
             label: Some("height sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            // Only the cloud columns have more than one level.
+            mipmap_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
 
@@ -794,6 +912,7 @@ impl PreviewRenderer {
             synthesis_buffer,
             synthesizes_clouds: Cell::new(false),
             cloud_columns: Default::default(),
+            column_level_pipeline: CloudColumns::level_pipeline(gpu),
             no_cloud_columns: CloudColumns::new(gpu, 1),
             air_tables: Default::default(),
             river_view: river_cubemap(gpu, 1, &[0; 24]),
@@ -1266,27 +1385,18 @@ impl PreviewRenderer {
                     pan_y: uniforms.pan_y * shrink,
                     ..*uniforms
                 };
-                let attachment = |view| {
-                    Some(wgpu::RenderPassColorAttachment {
-                        view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })
-                };
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("cloud columns pass"),
-                    color_attachments: &[attachment(&columns.depth), attachment(&columns.heights)],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: timer.map(PassTimer::writes_beginning),
-                    occlusion_query_set: None,
-                });
+                let mut pass =
+                    columns.begin_level_pass(encoder, 0, timer.map(PassTimer::writes_beginning));
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &bind_group(&wider, &self.no_cloud_columns), &[]);
                 pass.draw(0..3, 0..1);
+                drop(pass);
+                columns.draw_coarser_levels(
+                    gpu,
+                    encoder,
+                    &self.column_level_pipeline,
+                    &self.sampler,
+                );
                 columns_drawn = true;
             }
             if keep_clouds {
