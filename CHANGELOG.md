@@ -38,6 +38,7 @@ behaviour).
   did before. The number stays readable while you drag it.
 - Dry plains, as on DESERT, no longer have short dashes of glacier lakes.
 - The ice on lakes has a smooth edge when you zoom in close.
+- The line between ground and air at the planet's edge is smooth up close.
 
 ## [0.6.0] - 2026-12-26
 

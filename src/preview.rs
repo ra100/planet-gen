@@ -6199,12 +6199,14 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
             "cloud shadow toggle must have a bounded nonzero surface effect; strength and low-sun quality belong to U4"
         );
 
+        // A pixel across the edge also shows some shaded ground.
+        let half_diagonal = std::f32::consts::FRAC_1_SQRT_2 * 2.0 / 0.85 / size as f32;
         for (index, (with_shadows, without_shadows)) in cloudy_limb
             .chunks_exact(4)
             .zip(no_surface_shadows.chunks_exact(4))
             .enumerate()
         {
-            if limb_radius_squared(index) > 1.0 {
+            if limb_radius_squared(index).sqrt() > 1.0 + half_diagonal {
                 assert_eq!(with_shadows, without_shadows, "limb clouds changed");
             }
         }
