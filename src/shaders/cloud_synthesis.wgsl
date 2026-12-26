@@ -1374,7 +1374,7 @@ fn cs_synthesize(p: vec3<f32>, footprint: f32, solver: vec4<f32>, solver_geometr
     let scale = tropopause / 12.0;
     // 0 at a cloud's margin, 1 in its core; resolved fine structure adds the
     // lumpy tops of individual cells and towers.
-    let core = clamp((shape - threshold) / 1.5, 0.0, 1.0);
+    let core = 1.0 - exp(-max(shape - threshold, 0.0) / 0.9);
     let relief = octaves.hi * (1.0 - octaves.hi_unresolved) * fine_resolved;
     let cloud_base = max(mix(solver_geometry.r, min(solver_geometry.r, 0.5), wm.y), 0.2);
     let low_depth = (wm.x * 1.6 + wm.y * (0.45 + 0.35 * (closed_lanes - 0.4)) + wm.z * (1.0 + 0.8 * core)
@@ -1384,7 +1384,7 @@ fn cs_synthesize(p: vec3<f32>, footprint: f32, solver: vec4<f32>, solver_geometr
     // tropical shields at 45-80 % of the tropopause with their thickness;
     // convective clusters 65-100 % with their cores, overshooting in towers.
     let shield = mix(0.45, 0.8, smooth_step(0.4, 2.8, synoptic.tpl.thick)) * tropopause;
-    let towers = (0.65 + 0.35 * core + 0.04 * relief) * tropopause;
+    let towers = (0.65 + 0.35 * core + 0.012 * relief) * tropopause;
     var deep_top = low_top + 2.0 * scale;
     deep_top = mix(deep_top, towers, max(wc, storm_hint) * (1.0 - env));
     deep_top = mix(deep_top, shield, env);

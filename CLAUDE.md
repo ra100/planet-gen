@@ -75,7 +75,7 @@ User parameters → `PlanetParams` → `DerivedProperties` (physics model) → r
 - Altitude zonation (forest → alpine → rock → snow)
 - Ocean and polar ice rendering
 - Crater stamping
-- Bounded ray-marched cloud volume, lighting, and surface shadows
+- Bounded ray-marched cloud volume, lighting, and surface shadows, read from cloud columns that a pass of their own (`fs_cloud_columns`) draws once per view
 
 Cloud synthesis (`cloud_synthesis` strength, Clouds > Structure) rebuilds each column from the solver's fields plus synoptic systems and climatological regimes, with a probability coverage remap so 2K and 8K agree. Export repeats the weather sequence from an immutable snapshot at bounded field resolution. `clouds.exr` contains direct optical depth plus reconstruction channels; preview visibility and opacity do not affect export.
 

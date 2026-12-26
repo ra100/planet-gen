@@ -23,10 +23,13 @@ On an RTX 4090 clouds took 80 to 90 % of a preview frame of EARTH: 6.0 to 8.5 ms
 
 ## Step 2: light through the clouds' real shape (second pull request)
 
-- The rays toward the viewer and the sun read the column they pass, so that puffs shade themselves and each other and cast shadows on the ground.
-- Light scattered many times as octaves of weaker extinction (Wrenninge 2013, a = b = 1/2) in place of a fixed share.
-- Vertical density per layer as a Kumaraswamy distribution with two numbers: dense at the top (stratocumulus), in the middle or at the base (thick ice cloud). Its integral is closed-form; in the prototype it cut the frame from 17 to 3.4 ms.
-- Open: thick decks look pebbly close up and need smoother tops; columns for long shadows from outside the view.
+- The columns hold the optical depth of the low, deep and ice cloud and the heights of the layers. The rays toward the viewer and the sun read each column they pass (`cloud_sun_depth`, `ray_march_cloud_columns`), so that clouds shade themselves, each other and the ground.
+- Light scattered many times as octaves of weaker extinction, after Wrenninge et al. (2013). The later octaves keep more energy than in the paper: with halves, thick clouds looked pebbly, like stone.
+- Vertical density per layer as a Kumaraswamy distribution with two numbers: dense at the top (stratocumulus), above the middle (cumulus, towers) or in the lower half (ice). Its integral is closed-form; in the prototype it cut the frame from 17 to 3.4 ms.
+- Cloud tops approach their greatest height gradually. The old clamp left flat plateaus with a rim. This also changes the exported heights of thick clouds slightly.
+- Ice cloud dims what lies below it by a third of its depth, because it scatters mostly forward. At full strength its fibres scratched the decks below.
+- Each planet compiles one of two pipelines (`WITH_CLOUD_COLUMNS`): synthesized clouds, or the solver's field at Structure 0, which looks as before.
+- Open: clouds farther outside the view than the columns' margin repeat the column at the margin's edge in the longest shadows.
 
 ## Later
 
