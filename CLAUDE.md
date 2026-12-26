@@ -26,6 +26,8 @@ src/
   atmosphere.rs   — Sky tables: sunlight, multiple scattering and skylight for the preview shader
   aurora.rs       — Auroral ovals, height and colours from magnetic field, stellar wind and air
   air_layers.rs   — Thin layers high in the air: airglow, night-shining clouds, high dust, upper haze
+  star.rs         — The star: temperature and size give color, light on the planet and size of the disk
+  camera.rs       — Camera near the planet or far away, mirrors `look` in preview_cubemap.wgsl
   rivers.rs       — Drainage network of the whole planet: carves valleys, draws the river map
   rivers/inland.rs — Hollows below sea level far from the sea: lakes that spill over, dry basins
   rivers/mesh.rs  — Evenly scattered points that rivers run between, so that they follow no grid
@@ -96,7 +98,7 @@ Cloud synthesis (`cloud_synthesis` strength, Clouds > Structure) rebuilds each c
 
 ### User Parameters
 
-**Physics:** star distance (AU), mass (M_Earth), metallicity, axial tilt, rotation period, seed
+**Physics:** star distance (AU), temperature and size, mass (M_Earth), metallicity, axial tilt, rotation period, seed
 **Visual overrides:** continental scale, water loss, river valleys, glaciers
 **Surface history (AUTO = physics):** pressure, plate activity, crater age, maria, volcanoes, dust; dichotomy slider
 

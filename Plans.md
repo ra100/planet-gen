@@ -591,6 +591,7 @@ R's idea (2026-12-25): better rendering from the research behind physically base
 | 27.1 | Hapke light on airless worlds (`rk_regolith_light` in `rocky.wgsl`), [plan](docs/plans/2026-12-26-002-feat-regolith-light-plan.md) | `regolith_light_gpu_follows_the_moons_phase_curve`; EARTH identical to the byte | - | cc:完了 |
 | 27.2 | Auroras (`aurora.rs`, `aurora_glow` in `preview_cubemap.wgsl`), [plan](docs/plans/2026-12-26-003-feat-auroras-plan.md) | `auroras_glow_over_the_night_side_in_the_colours_of_the_air`, `earth_glows_where_and_as_high_as_measured`; planets without auroras identical to the byte | 27.1 | cc:完了 |
 | 27.3 | Atmospheres in layers (`air_layers.rs`, `composite_high_layers` in `preview_cubemap.wgsl`), [plan](docs/plans/2026-12-26-004-feat-air-layers-plan.md) | `layers_stand_where_they_were_measured`, `high_layers_brighten_the_edge_of_the_night_side`; planets without layers identical to the byte | 27.2 | cc:完了 |
+| 27.4 | A star with temperature and size (`star.rs`), a camera near the planet (`camera.rs`) and the sun's disk seen through the air (`star_disk`, `star_glare` in `preview_cubemap.wgsl`), [plan](docs/plans/2026-12-26-005-feat-sun-and-camera-plan.md) | `a_near_camera_sees_the_ground_and_the_sun_where_they_are`, `an_old_star_colour_becomes_a_star_that_gives_the_same_light`; dawns on EARTH, MARS, EYEBALL and SATURN reviewed | 27.3 | cc:完了 |
 
 ## Phase 28: Simpler Controls
 

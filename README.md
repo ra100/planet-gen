@@ -69,7 +69,8 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 **Climate and surface**
 - **Hadley cell climate** — latitude-driven temperature, pressure-gradient wind with Coriolis and terrain deflection, rain shadows, continentality; wind belts, storms, rain and cloud follow rotation and air pressure from thin to Venus-like air, and so do snow, sea ice and plants
 - **Whittaker biome system** — temperature × moisture lookup with altitude zonation (forest, alpine, rock, snow) and polar ice
-- **Atmosphere** — physically based sky with multiple scattering, skylight on ground and clouds, ozone-blue twilight on living worlds, and star colors from blue O-stars to red M-dwarfs
+- **Atmosphere** — physically based sky with multiple scattering, skylight on ground and clouds, ozone-blue twilight on living worlds
+- **Star** — temperature and size from red dwarfs to blue giants set the light, its color and the size of the sun's disk, which the air reddens and flattens at dawn and dusk
 - **Auroras** — curtains along the magnetic ovals, in the colors of the air: green for oxygen, violet for nitrogen, rose for hydrogen; scattered patches where the planet has no magnetic field
 - **High layers** — green and red airglow at night, night-shining clouds over the summer pole, ice and dust high over MARS, and the upper haze of VENUS and TITAN
 - **Night lights** — procedural city lights with cloud occlusion and scattered glow
@@ -160,6 +161,15 @@ The Terrain tab's Geologic time slider replays plate motion before the present d
   <img src="docs/images/plates.png" width="900" alt="Plates debug view after 1,500 Myr of plate motion, with plate boundaries and velocity arrows">
 </p>
 
+### Dawns and dusks
+
+DAWN and DUSK in the Look tab put the camera in a low orbit with the sun at the planet's edge. Drag to choose the land below, and move the sun, the camera height and the exposure from there. The star itself is in the Planet tab:
+
+<p align="center">
+  <img src="docs/images/dawn.png" width="640" alt="The sun rising over EARTH's edge in a thin blue and orange line of air, with the DAY, DAWN and DUSK buttons in the Look tab">
+  <img src="docs/images/dawns.png" width="640" alt="Morning over EARTH with the sun mirrored in the sea, the sunrise of a red dwarf, a flattened yellow sun setting behind clouds, and dawn in the dusty air of MARS">
+</p>
+
 ### Auroras
 
 Raise Aurora in the Look tab and turn the planet's night side toward you. The ovals grow with the slider, and the air sets the colors:
@@ -202,7 +212,7 @@ The app opens with a tabbed control rail on the left, the 3D preview in the midd
 - **Clouds** — Coverage, Opacity, Detail (0 = raw weather field, 1 = billowed margins and bright cores), Structure (0 = the solver's raw field, 1 = weather systems and cloud regimes, preview and export), Advanced > Thin lift, wind strength and transport
 - **Storms** — storm count and size
 
-**Look:** sun azimuth and elevation, star color, relief, auroras, night-side development and light color, ring radii and density, lava glow, and per-layer surface and sky toggles.
+**Look:** day, dawn and dusk views, sun azimuth and elevation, exposure, camera height, relief, auroras, night-side development and light color, ring radii and density, lava glow, and per-layer surface and sky toggles.
 
 **Preview:** Drag to rotate, scroll to zoom, middle-click to pan, double-click to reset. SAVE IMAGE writes the current view, map views included, as a PNG. The view bar switches between the lit planet (ALL), texture maps (height, roughness, clouds, cloud density, cloud height, emission, normals, AO), and debug views (plates, temperature, moisture, biome, ocean/ice, boundaries, snow, wind, currents, continentality, pressure).
 
