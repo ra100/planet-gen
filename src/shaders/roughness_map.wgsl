@@ -113,6 +113,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         var prm: RockyParams;
         prm.seed = params.seed;
         prm.airless = params.airless;
+        prm.radius_km = 1.0; // the frost only needs the angle a texel spans
+        prm.min_crater_km = 4.0 * 1.5707963 / f32(full_res);
         let frost = rk_frost(sphere_pos, prm, climate_latitude(sphere_pos, params.axial_tilt_rad),
             params.axial_tilt_rad, params.season, params.base_temp_c - 35.0, params.water_ice);
         let coverage = mix(cap.coverage, frost, params.regolith);
