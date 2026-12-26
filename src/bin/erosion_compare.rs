@@ -179,7 +179,7 @@ fn main() {
                 lava_glow: 0.0,
                 ring_inner: 0.0,
                 ring_outer: 0.0,
-                ring_tilt: 0.0,
+                storm_size: 1.0,
                 ring_opacity: 0.0,
                 planet_radius_km: derived.radius_km,
                 show_cloud_shadows: 1.0,

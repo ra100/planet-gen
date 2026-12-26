@@ -32,6 +32,8 @@ behaviour).
 - Simple and advanced controls, with a switch at the top left. The app starts with the
   simple ones, which leave out fine tuning and debug views, and remembers your choice. If a
   setting you can't see differs from its default, the tab says so.
+- SHOW NEXT under Storm count turns the planet to the next storm. If a planet can't have
+  storms, the panel says why.
 - Credits: [CREDITS.md](CREDITS.md) lists the research papers and open projects behind
   Planet Gen, and comes with every download.
 
@@ -40,6 +42,10 @@ behaviour).
 - Preview quality (LOW, MEDIUM, HIGH) replaces the five viewport resolutions. It is an
   advanced control in the Render tab. The default looks as before, and the browser
   version also takes `?preview=low`.
+- Storm controls shape the clouds more. A planet that can have tropical storms gets as
+  many as Storm count asks for, in moderately thick or dry air too. The storms are larger,
+  with clearer bands, and stay whole in dry air and at low Coverage. On giants, Storm
+  count and Storm size now set the ovals and spots.
 - Sliders, numbers and names line up in columns.
 - Controls that need moving plates, such as Continents and Mountain height, are grey on
   planets without them, like MARS and EARLY MARS, and on giants. They never had an effect

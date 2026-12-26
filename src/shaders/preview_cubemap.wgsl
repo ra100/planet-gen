@@ -40,7 +40,7 @@ struct Uniforms {
     lava_glow: f32,        // tectonic emission intensity (0.0-1.0)
     ring_inner: f32,       // ring inner radius (planet radii, 0 = disabled)
     ring_outer: f32,       // ring outer radius
-    ring_tilt: f32,        // unused: rings lie in the equatorial plane
+    storm_size: f32,       // size of a giant's vortices (1 = natural)
     ring_opacity: f32,     // ring optical depth relative to Saturn's
     planet_radius_km: f32,
     show_cloud_shadows: f32,
@@ -2530,6 +2530,7 @@ fn giant_params() -> GiantParams {
     prm.bands = uniforms.giant_bands;
     prm.haze = uniforms.giant_haze;
     prm.storms = uniforms.giant_storms;
+    prm.storm_size = uniforms.storm_size;
     prm.equator = uniforms.giant_equator;
     prm.tilt = uniforms.axial_tilt_rad;
     prm.season = uniforms.season;

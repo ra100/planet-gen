@@ -18,7 +18,8 @@
 //!
 //! `--view FIELDS_JSON` instead draws the planet as its file frames it, with
 //! these fields of the view, light and look changed, into `NAME-view1.png` and
-//! so on. The weather is solved once for all of them.
+//! so on. The weather is solved once for all of them; the storm count, size and
+//! intensity still change the cyclones drawn over it.
 //!
 //! `--time FRAMES` also prints the GPU time of the app's frames, turning (the
 //! clouds are drawn anew) and with only the light moving (they are kept).
@@ -37,7 +38,7 @@ use planet_gen::{
         ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline,
         WindFieldPipeline, earth_relative_rotation_rate,
     },
-    weather::{DEFAULT_WEATHER_RESOLUTION, WeatherFieldPipeline},
+    weather::{DEFAULT_WEATHER_RESOLUTION, WeatherFieldPipeline, WeatherSnapshot},
 };
 
 fn cube_height(terrain: &TectonicTerrain, [x, y, z]: [f32; 3]) -> f32 {
@@ -291,15 +292,26 @@ fn capture(
         snapshot.wind_scale,
     );
     weather_pipeline.generate(gpu, snapshot, &terrain, &dynamics, &weather);
-    renderer.upload_cloud_synthesis(
-        gpu,
-        &weather_systems_with_storms(
-            &snapshot,
-            file.cloud_synthesis,
-            file.storm_intensity,
+    // The storm controls count too, over the weather solved for `file`.
+    let upload_systems = |view: &PlanetFile| {
+        let storms = WeatherSnapshot {
+            storm_count: view.storm_count,
+            storm_size: view.storm_size,
+            ..snapshot
+        };
+        let systems = weather_systems_with_storms(
+            &storms,
+            view.cloud_synthesis,
+            view.storm_intensity,
             |direction| cube_height(&terrain, direction) < snapshot.ocean_level,
-        ),
-    );
+        );
+        println!(
+            "{name}: {} tropical cyclones",
+            systems.tropical_cyclones().count()
+        );
+        renderer.upload_cloud_synthesis(gpu, &systems);
+    };
+    upload_systems(file);
 
     let base = scene::preview_uniforms(file, &derived, Some(snapshot));
     let base = PreviewUniforms {
@@ -324,6 +336,7 @@ fn capture(
             let fields = fields.as_object().expect("--view is a JSON object");
             let view = with_fields(file, fields.iter());
             let uniforms = scene::preview_uniforms(&view, &scene::derived(&view), Some(snapshot));
+            upload_systems(&view);
             save(
                 &format!("{out}/{name}-view{}.png", index + 1),
                 size,

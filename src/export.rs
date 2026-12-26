@@ -945,7 +945,8 @@ pub struct AlbedoMapParams {
     pub surface_pressure_bar: f32,
     /// Relative to Earth.
     pub rotation_rate: f32,
-    pub _pad: f32,
+    /// Storms > Storm size, for the vortices of giants.
+    pub storm_size: f32,
 }
 
 #[repr(C)]
@@ -2081,7 +2082,7 @@ fn cloud_export_uniforms(snapshot: WeatherSnapshot, cloud_thin_lift: f32) -> Pre
         lava_glow: 0.0,
         ring_inner: 0.0,
         ring_outer: 0.0,
-        ring_tilt: 0.0,
+        storm_size: 1.0,
         ring_opacity: 0.0,
         planet_radius_km: snapshot.radius_km,
         show_cloud_shadows: 0.0,
@@ -4350,8 +4351,12 @@ async fn export_planet(
 
     let effective_ocean = derived.ocean_fraction * (1.0 - water_loss);
     let rocky = RockyUniforms::from_derived(derived, params.sunlike_distance_au());
-    let giant =
-        GiantUniforms::from_derived(derived, params.rotation_period_h, config.storm_intensity);
+    let giant = GiantUniforms::from_derived(
+        derived,
+        params.rotation_period_h,
+        config.weather.storm_count,
+        config.storm_intensity,
+    );
     let ocean_level = crate::scene::terrain_sea_level(derived, water_loss);
 
     let layers = &config.layers;
@@ -4828,7 +4833,7 @@ async fn export_planet(
                 giant,
                 surface_pressure_bar: derived.surface_pressure_bar,
                 rotation_rate: earth_relative_rotation_rate(derived.rotation_rate_rad_s),
-                _pad: 0.0,
+                storm_size: config.weather.storm_size,
             },
             16,
             &mut progress,
@@ -6533,8 +6538,10 @@ mod tests {
             p999 < 1.5,
             "cloud heights jump between neighbours: p99.9 {p999:.3} km"
         );
+        // This scene without any tropical cyclone has 1.0 in 10,000, with its
+        // four 1.2, and mixed at the pixel it had 19.
         assert!(
-            large * 10_000 < steps.len(),
+            large * 5_000 < steps.len(),
             "cloud heights jump by over 3 km at {large} of {} pairs",
             steps.len()
         );
@@ -8114,7 +8121,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 giant: GiantUniforms::default(),
                 surface_pressure_bar: 1.0,
                 rotation_rate: 1.0,
-                _pad: 0.0,
+                storm_size: 1.0,
             },
         );
         // Rocky material is a function of position: tiles match the whole face.
@@ -8151,7 +8158,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 giant: GiantUniforms::default(),
                 surface_pressure_bar: 1.0,
                 rotation_rate: 1.0,
-                _pad: 0.0,
+                storm_size: 1.0,
             },
         );
         // Rocky frost and matte regolith follow position as well.

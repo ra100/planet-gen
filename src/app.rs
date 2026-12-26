@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::camera;
 use crate::cloud_synthesis::{
-    CloudSynthesisGpu, DEFAULT_STORM_INTENSITY, MAX_TROPICAL_CYCLONES, weather_systems_with_storms,
+    CloudSynthesisGpu, DEFAULT_STORM_INTENSITY, MAX_TROPICAL_CYCLONES, StormObstacle,
+    storm_obstacle, weather_systems_with_storms,
 };
 use crate::draft_view::{DraftView, Drawing};
 use crate::export::{self, ExportConfig, ExportHandle, ExportLayers, ExportProgress};
@@ -91,6 +92,10 @@ pub struct PlanetGenApp {
     weather_terrain: Option<TectonicTerrain>,
     /// Snapshot and strength of the cloud synthesis last uploaded to the preview.
     cloud_synthesis_key: Option<(WeatherSnapshot, f32, f32)>,
+    /// Centres of the tropical cyclones on the planet, and the next one that
+    /// SHOW NEXT turns the view to.
+    storm_centers: Vec<[f32; 3]>,
+    next_storm: usize,
     texture_id: egui::TextureId,
     render_state: eframe::egui_wgpu::RenderState,
     params: PlanetParams,
@@ -333,6 +338,8 @@ impl PlanetGenApp {
             texture_id,
             render_state: render_state.clone(),
             cloud_synthesis_key: None,
+            storm_centers: Vec::new(),
+            next_storm: 0,
             params,
             derived,
             rot: IDENTITY3,
@@ -886,6 +893,7 @@ impl PlanetGenApp {
         };
         self.preview_renderer
             .upload_cloud_synthesis(&self.gpu, &data);
+        self.storm_centers = data.tropical_cyclones().collect();
         self.cloud_synthesis_key = key;
     }
 
@@ -1585,6 +1593,54 @@ impl PlanetGenApp {
         }
         let d = rot3_view_delta(pitch, yaw);
         self.rot = rot3_orthonormalize(&rot3_mul(&d, &self.rot));
+    }
+
+    /// Turns the planet so that the next tropical cyclone faces the viewer.
+    fn show_next_storm(&mut self) {
+        let count = self.storm_centers.len().max(1);
+        let Some(&center) = self.storm_centers.get(self.next_storm % count) else {
+            return;
+        };
+        self.next_storm = (self.next_storm + 1) % count;
+        self.rot = rot3_facing(center);
+        self.pan = [0.0, 0.0];
+        self.needs_render = true;
+    }
+
+    /// Below Storm count: how many storms there are, or why there are none.
+    fn storm_status(&mut self, ui: &mut egui::Ui) {
+        if self.derived.envelope >= 0.5 {
+            return;
+        }
+        let Some((snapshot, structure, _)) = self.cloud_synthesis_key else {
+            return;
+        };
+        let obstacle = match storm_obstacle(&snapshot) {
+            _ if snapshot.coverage <= 0.0 => Some("No storms: Coverage is 0"),
+            _ if structure <= 0.0 => Some("No storms: Structure is 0"),
+            Some(StormObstacle::ColdSea) => Some("No storms: the sea is too cold"),
+            Some(StormObstacle::DryAir) => Some("No storms: the air is too dry"),
+            Some(StormObstacle::ThickAir) => Some("No storms: the air is too thick"),
+            None if self.storm_centers.is_empty() => Some("No storms: no open warm sea"),
+            None => None,
+        };
+        widgets::control_line(ui, |ui| {
+            if let Some(obstacle) = obstacle {
+                widgets::dim(ui, obstacle);
+                return;
+            }
+            if ui
+                .small_button(RichText::new("SHOW NEXT").color(theme::TEXT_DIM))
+                .on_hover_text("Turn the planet to the next storm")
+                .clicked()
+            {
+                self.show_next_storm();
+            }
+            let (found, wanted) = (self.storm_centers.len(), snapshot.storm_count as usize);
+            if found < wanted {
+                widgets::dim(ui, &format!("room for {found} of {wanted}"));
+            }
+        });
     }
 
     fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
@@ -3472,7 +3528,7 @@ impl PlanetGenApp {
             0..=MAX_TROPICAL_CYCLONES as i32,
             Param::new(
                 "Storm count",
-                "Tropical cyclones (hurricanes, typhoons) over warm tropical ocean. Cool planets get fewer and none once the tropics fall below ~22 C; also seeds storm regions in the weather solver",
+                "Tropical cyclones (hurricanes, typhoons) over warm tropical ocean. They need a sea of 22 C or more in the tropics, some moisture and air below about 6 bar. On giants: how many ovals and spots, 2 = natural",
                 2.0,
             ),
         ) {
@@ -3480,13 +3536,14 @@ impl PlanetGenApp {
             self.invalidate_weather();
         }
         if self.storm_count > 0 {
+            self.storm_status(ui);
             if widgets::slider_row(
                 ui,
                 &mut self.storm_size,
                 0.3..=3.0,
                 Param::advanced(
                     "Storm size",
-                    "Cyclone cloud-shield size: 0.3 = compact (midget storm), 1 = typical (~500 km radius on Earth), 3 = giant typhoon",
+                    "Size of the storms: 0.3 = compact, 1 = a large typhoon (~800 km radius on Earth), 3 = storms as wide as a continent. On giants: size of the ovals and spots",
                     1.0,
                 )
                 .with(2, ""),
@@ -3499,7 +3556,7 @@ impl PlanetGenApp {
                 0.0..=1.0,
                 Param::advanced(
                     "Intensity",
-                    "Storm strength, shown with Structure on: 0 = tropical storms (curved bands round an exposed centre), 0.5 = dense overcast without an eye, 1 = major hurricanes with a clear eye. Storms vary around this value",
+                    "Storm strength, shown with Structure on: 0 = tropical storms (curved bands round an exposed centre), 0.5 = dense overcast without an eye, 1 = major hurricanes with a clear eye. Storms vary around this value. On giants: how active the ovals and spots are",
                     DEFAULT_STORM_INTENSITY,
                 )
                 .with(2, ""),
@@ -4713,6 +4770,19 @@ fn rot3_view_delta(pitch: f32, yaw: f32) -> [[f32; 3]; 3] {
 const IDENTITY3: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// Row-major 3×3 matrix product.
+/// The view that has the planet's point `center` (unit vector) in the middle,
+/// with the planet's axis of zero tilt upright.
+fn rot3_facing([x, y, z]: [f32; 3]) -> [[f32; 3]; 3] {
+    let flat = x.hypot(z);
+    // Over a pole any direction may point right.
+    let (sin, cos) = if flat > 1e-4 {
+        (x / flat, z / flat)
+    } else {
+        (0.0, 1.0)
+    };
+    [[cos, 0.0, -sin], [-y * sin, flat, -y * cos], [x, y, z]]
+}
+
 fn rot3_mul(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
     let mut out = [[0.0f32; 3]; 3];
     for i in 0..3 {
@@ -4956,6 +5026,22 @@ mod tests {
     }
 
     /// The accumulator must stay a proper rotation under long drag sessions.
+    #[test]
+    fn facing_a_point_puts_it_in_the_middle_of_the_view() {
+        for center in [[0.48, 0.6, 0.64], [-0.8, -0.6, 0.0], [0.0, 1.0, 0.0]] {
+            let rot = rot3_facing(center);
+            let seen = rot.map(|row| row.iter().zip(center).map(|(a, b)| a * b).sum::<f32>());
+            for (seen, middle) in seen.iter().zip([0.0, 0.0, 1.0]) {
+                assert!((seen - middle).abs() < 1e-5, "{center:?} seen at {seen}");
+            }
+            for (row, fixed) in rot.iter().zip(rot3_orthonormalize(&rot)) {
+                for (a, b) in row.iter().zip(fixed) {
+                    assert!((a - b).abs() < 1e-5);
+                }
+            }
+        }
+    }
+
     #[test]
     fn rotation_stays_orthonormal_under_many_updates() {
         let mut s = IDENTITY3;

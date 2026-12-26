@@ -9,7 +9,7 @@ giant presets next to photographs (`reference/`) and published measurements.
 | --- | --- | --- |
 | Earth-like | Cold fronts ended in straight, evenly white bars, because the drawn template was used as it is | The template is looked up at a point displaced by 230, 110 and 40 km waves; the tail thins and breaks up |
 | Earth-like | Layered cloud was one flat white | Optical depth varies within the deck, with the mean kept |
-| Dense air | Any pressure had Earth's weather | `dense_air` runs from 0 at 1.5 bar to 1 at 40 bar in the logarithm of the pressure: storms weaken, hurricanes stop, cloud closes into a deck drawn into streaks |
+| Dense air | Any pressure had Earth's weather | `dense_air` runs from 0 at 1.5 bar to 1 at 40 bar in the logarithm of the pressure: storms weaken, hurricanes stop above about 6 bar, cloud closes into a deck drawn into streaks |
 | Venus | Faint, even streaks | A dark Y, tighter streaks at mid latitudes, brighter polar collars |
 | Gas giants | Belts crackled: jets sheared the eddies 11 times more than now, unresolved octaves were not filtered, and the belt colour changed in the middle of a belt | Folded, filtered turbulence, colours numbered per belt, bandlets, festoons, a wake beside the great spot |
 | Ice giants | Methane clouds lay about as scratches | Groups of parallel filaments; dark spots have soft edges |

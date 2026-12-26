@@ -484,7 +484,13 @@ pub fn preview_uniforms(
         cloud_detail: file.cloud_detail,
         cloud_thin_lift: file.cloud_thin_lift,
         rocky: RockyUniforms::from_derived(derived, params.sunlike_distance_au()),
-        giant: GiantUniforms::from_derived(derived, file.rotation_period_h, file.storm_intensity),
+        giant: GiantUniforms::from_derived(
+            derived,
+            file.rotation_period_h,
+            file.storm_count,
+            file.storm_intensity,
+        ),
+        storm_size: file.storm_size,
         haze: if file.show_atmosphere { haze } else { 0.0 },
         haze_tint,
         ozone: ozone_column(haze, derived),
@@ -529,7 +535,6 @@ pub fn preview_uniforms(
         lava_glow: file.lava_glow,
         ring_inner: file.ring_inner,
         ring_outer: file.ring_outer,
-        ring_tilt: file.ring_tilt.to_radians(),
         ring_opacity: file.ring_opacity,
         planet_radius_km: weather
             .map(|snapshot| snapshot.radius_km)

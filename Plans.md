@@ -582,6 +582,7 @@ Heavy steps made faster, by less work first and by small learned models where th
 | 26.8 | Cloud synthesis runs once per pixel and view, in a pass of its own, instead of twice in every frame (`fs_cloud_columns`), [plan](docs/plans/2026-12-26-001-feat-cloud-columns-plan.md) | `kept_clouds_look_the_same_as_newly_drawn_ones`; EARTH, HOTHOUSE and EYEBALL within one level of 255 on 99.9 % of the pixels; EARTH turns in 3.2 to 3.8 ms on an RTX 4090 | - | cc:完了 [PR #60] |
 | 26.9 | Light through the clouds' real shape, with density profiles per layer, [plan](docs/plans/2026-12-26-001-feat-cloud-columns-plan.md) | Before/after pictures for R's review | 26.8 | cc:完了 [PR #62] |
 | 26.10 | The scattered points that rivers run between are kept while the seed stays (`MeshCache`), dropped river work ends at its next pause (`Pending::compute`), and the notice names the step and shows a bar (`Progress`) | Carved terrain and river map identical to the byte on EARTH and DESERT; `progress_only_grows_while_rivers_carve` | - | cc:完了 |
+| 26.11 | Storm controls that shape the clouds: every storm asked for where the climate allows any (`storm_obstacle`), whole at low Coverage and in dry air, larger and with clearer bands; Storm count and Storm size also set a giant's vortices; SHOW NEXT turns the view to a storm | `a_climate_gives_all_the_requested_storms_or_none`, `storm_controls_set_count_size_and_intensity`; before/after pictures for R's review | - | cc:完了 |
 
 ## Phase 27: Light from Published Photometry
 
