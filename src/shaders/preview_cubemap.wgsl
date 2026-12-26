@@ -2665,23 +2665,18 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
 
     var direct = (diffuse + specular) * n_dot_l;
     if (rocky_airless() > 0.0) {
-        // Airless regolith: lunar-Lambert photometry and no skylight, so
-        // shadows stay black.
+        // Airless regolith: Hapke's law, and no skylight, so shadows stay
+        // black. The law holds all the reflected light, highlight included.
         // Toward the limb relief normals tilt past the view direction; fade
         // them to the sphere so back-facing facets do not speckle the
         // evenly bright full-phase limb.
         let limb_normal = normalize(mix(shading_normal, normal, 1.0 - smooth_step(0.0, 0.3, normal.z)));
         let mu0 = max(dot(limb_normal, light), 0.0) * smooth_step(0.0, 0.002, dot(normal, light));
         let mu = max(dot(limb_normal, view_dir), 0.001);
-        let phase = degrees(acos(clamp(dot(light, view_dir), -1.0, 1.0)));
-        var regolith_law = rk_lunar_lambert(mu0, mu, phase);
-        if (uniforms.rocky_ice > 0.0) {
-            // Bright ice scatters many times: closer to Lambert than the
-            // Moon's dark regolith (Europa, Belgacem et al. 2020).
-            regolith_law = mix(regolith_law, mu0, 0.4 * uniforms.rocky_ice);
-        }
-        let photometric = mix(n_dot_l, regolith_law, rocky_airless());
-        direct = diffuse * photometric + specular * n_dot_l;
+        let cos_phase = clamp(dot(light, view_dir), -1.0, 1.0);
+        let regolith = rk_regolith_light(surface_color, mu0, mu, cos_phase, uniforms.rocky_ice)
+            * rk_phase_exposure(cos_phase, uniforms.rocky_ice) / 3.14159;
+        direct = mix(direct, regolith, rocky_airless());
         ambient *= 1.0 - 0.95 * rocky_airless();
     }
     if (giant > 0.0) {
