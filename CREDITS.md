@@ -40,6 +40,8 @@ them.
 
 - Kaspi & Showman (2015). [Atmospheric dynamics of terrestrial exoplanets over a wide range of orbital and atmospheric parameters](https://doi.org/10.1088/0004-637X/804/1/60). *Astrophysical Journal*. How rotation sets the wind belts.
 - Chemke & Kaspi (2017). [Dynamics of Massive Atmospheres](https://doi.org/10.3847/1538-4357/aa7742). *Astrophysical Journal*. How winds, storms and temperatures follow the air pressure.
+- Holton & Hakim (2013). [An Introduction to Dynamic Meteorology](https://doi.org/10.1016/C2009-0-63394-8). Academic Press. The balance of wind and air pressure, which gives the pressure of the wind belts.
+- Lindzen & Nigam (1987). [On the Role of Sea Surface Temperature Gradients in Forcing Low-Level Winds and Convergence in the Tropics](https://doi.org/10.1175/1520-0469(1987)044%3C2418:OTROSS%3E2.0.CO;2). *Journal of the Atmospheric Sciences*. Low pressure over warm continents, high pressure over cold ones.
 - Eady (1949). [Long Waves and Cyclone Waves](https://doi.org/10.1111/j.2153-3490.1949.tb01265.x). *Tellus*. Size and number of storms at middle latitudes.
 - Schubert et al. (1999). [Polygonal Eyewalls, Asymmetric Eye Contraction, and Potential Vorticity Mixing in Hurricanes](https://doi.org/10.1175/1520-0469(1999)056%3C1197:PEAECA%3E2.0.CO;2). *Journal of the Atmospheric Sciences*. The eyes of tropical cyclones.
 - Stevens et al. (2020). [Sugar, gravel, fish and flowers: Mesoscale cloud patterns in the trade winds](https://doi.org/10.1002/qj.3662). *Quarterly Journal of the Royal Meteorological Society*. Patterns of trade-wind cumulus.
@@ -119,7 +121,7 @@ them.
 ## Other sources
 
 - [Worldbuilding Pasta](https://worldbuildingpasta.blogspot.com/), for its climate guides and its [climate runs at different air pressures](https://worldbuildingpasta.blogspot.com/2025/11/climate-explorations-pressure.html), which set how wind and rain follow the pressure. The runs use ExoPlaSim: Paradise et al. (2022), [ExoPlaSim: Extending the Planet Simulator for exoplanets](https://doi.org/10.1093/mnras/stac172), *Monthly Notices of the Royal Astronomical Society*.
-- [World Orogen](https://github.com/raguilar011095/planet_heightmap_generation) by Robert Aguilar (GPL-3.0). The map of air pressure in `wind_field.wgsl` is adapted from its wind model, and its way of raising mountains along plates guided ours.
+- [World Orogen](https://github.com/raguilar011095/planet_heightmap_generation) by Robert Aguilar. Its way of raising mountains along plates gave us ideas; none of its code is in Planet Gen.
 - [Inigo Quilez](https://iquilezles.org/articles/warp/), for domain warping.
 
 ## Code

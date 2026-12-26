@@ -8,6 +8,8 @@ origin: Analysis of raguilar011095/planet_heightmap_generation wind.js
 
 # Pressure-Based Wind Model
 
+> Superseded on 2026-12-26: the pressure map now follows from the balance of the wind belts and from the seasonal heat of the land (`compute_pressure` in `wind_field.wgsl`), and holds nothing of the model described here.
+
 ## Problem
 
 Current wind model is a pure function of latitude (trade/westerly/polar smooth_steps). This means:

@@ -3026,6 +3026,93 @@ mod tests {
         assert_eq!(slow.2, venus.2, "{slow:?} {venus:?}");
     }
 
+    /// Mean sea-level pressure in 5-degree belts of latitude, from the south to
+    /// the north pole.
+    fn pressure_belts(
+        gpu: &GpuContext,
+        ocean_level: f32,
+        season: f32,
+        rotation: f32,
+        pressure_bar: f32,
+    ) -> Vec<f32> {
+        let pipeline = WindFieldPipeline::new(gpu).expect("Rgba16Float dynamics unsupported");
+        let resolution = 48;
+        let tilt = 23.4_f32.to_radians();
+        let field = pipeline.generate(
+            gpu,
+            &flat_terrain(resolution),
+            resolution,
+            42,
+            ocean_level,
+            tilt,
+            season,
+            rotation,
+            15.0,
+            pressure_bar,
+            1.0,
+        );
+        let mut belts = vec![(0.0_f32, 0_u32); 36];
+        for (face, heights) in field.pressure.iter().enumerate() {
+            for (texel, pressure) in heights.iter().enumerate() {
+                let last = (resolution - 1) as f32;
+                let pos = crate::cube_sphere::cube_to_sphere(
+                    face as u32,
+                    (texel as u32 % resolution) as f32 / last,
+                    (texel as u32 / resolution) as f32 / last,
+                );
+                let latitude = (pos[1] * tilt.cos() + pos[2] * tilt.sin())
+                    .clamp(-1.0, 1.0)
+                    .asin()
+                    .to_degrees();
+                let belt = &mut belts[((latitude + 90.0) / 5.0).min(35.0) as usize];
+                belt.0 += pressure;
+                belt.1 += 1;
+            }
+        }
+        belts
+            .iter()
+            .map(|(sum, count)| sum / (*count).max(1) as f32)
+            .collect()
+    }
+
+    #[test]
+    fn pressure_gpu_balances_the_wind_belts_and_the_seasons_of_the_land() {
+        let gpu = GpuContext::new().expect("GPU init failed");
+        let range = |belts: &[f32]| {
+            let low = belts.iter().copied().fold(f32::INFINITY, f32::min);
+            let high = belts.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            high - low
+        };
+        let earth = pressure_belts(&gpu, 1.0, 0.5, 1.0, 1.0);
+        // Lows at the equator and near 60 degrees, highs near 30 and at the poles.
+        for side in [
+            earth[18..].to_vec(),
+            earth[..18].iter().rev().copied().collect(),
+        ] {
+            let (equator, subtropics, subpolar, pole) =
+                (side[0], side[4..8].to_vec(), side[9..14].to_vec(), side[17]);
+            let high = subtropics.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let low = subpolar.iter().copied().fold(f32::INFINITY, f32::min);
+            assert!(high > equator + 2.0, "{earth:?}");
+            assert!(high > low + 8.0 && pole > low + 8.0, "{earth:?}");
+        }
+        assert!((8.0..25.0).contains(&range(&earth)), "{earth:?}");
+
+        // Continents: lows in summer, highs in winter.
+        let sea = pressure_belts(&gpu, 1.0, 1.0, 1.0, 1.0);
+        let land = pressure_belts(&gpu, -1.0, 1.0, 1.0, 1.0);
+        for belt in 27..30 {
+            assert!(land[belt] < sea[belt] - 4.0, "{land:?} {sea:?}");
+            assert!(land[35 - belt] > sea[35 - belt] + 4.0, "{land:?} {sea:?}");
+        }
+
+        // Without spin nothing holds a belt of pressure in place.
+        let venus = pressure_belts(&gpu, 1.0, 0.5, 0.004, 92.0);
+        assert!(range(&venus) < 4.0, "{venus:?}");
+        let fast = pressure_belts(&gpu, 1.0, 0.5, 4.0, 1.0);
+        assert!(range(&fast) < 50.0, "{fast:?}");
+    }
+
     #[test]
     fn test_tectonic_terrain_generates() {
         let gpu = GpuContext::new().expect("GPU init failed");
