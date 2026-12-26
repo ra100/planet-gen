@@ -54,6 +54,13 @@ pub struct Haze {
 }
 
 impl Haze {
+    /// Radius of the globe that an observer sees, in planet radii: thick haze
+    /// hides the ground's edge.
+    pub fn visible_radius(self, derived: &DerivedProperties) -> f32 {
+        self.shape(derived.rayleigh_scale_height_km() / derived.radius_km.max(1.0))
+            .1
+    }
+
     /// E-folding height and the radius where a ray past the edge crosses
     /// optical depth one, in planet radii: `haze_scale_height` and
     /// `haze_top_radius` in the preview shader.

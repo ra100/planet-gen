@@ -106,9 +106,10 @@ pub struct PlanetGenApp {
     climate_moisture: f32, // 0=bone dry atmosphere, 1=full moisture from physics
     season: f32,           // 0=winter, 0.5=equinox, 1=summer
     erosion_iterations: u32,
-    light_azimuth: f32,    // sun horizontal angle in radians
-    light_elevation: f32,  // sun vertical angle in radians
-    exposure: f32,         // stops
+    light_azimuth: f32,   // sun horizontal angle in radians
+    light_elevation: f32, // sun vertical angle in radians
+    exposure: f32,        // stops
+    lens_glare: bool,
     height_scale: f32,     // normal map height exaggeration
     show_atmosphere: bool, // toggle atmosphere rendering
     show_ao: bool,         // toggle ambient occlusion
@@ -339,6 +340,7 @@ impl PlanetGenApp {
             light_azimuth: planet_file::DEFAULT_LIGHT_AZIMUTH,
             light_elevation: planet_file::DEFAULT_LIGHT_ELEVATION,
             exposure: 0.0,
+            lens_glare: false,
             height_scale: 3.0,
             show_atmosphere: true,
             show_ao: true,
@@ -1885,6 +1887,7 @@ impl PlanetGenApp {
             light_azimuth: self.light_azimuth,
             light_elevation: self.light_elevation,
             exposure: self.exposure,
+            lens_glare: self.lens_glare,
             height_scale: self.height_scale,
             show_atmosphere: self.show_atmosphere,
             show_ao: self.show_ao,
@@ -1963,6 +1966,7 @@ impl PlanetGenApp {
         self.light_azimuth = file.light_azimuth;
         self.light_elevation = file.light_elevation;
         self.exposure = file.exposure;
+        self.lens_glare = file.lens_glare;
         self.height_scale = file.height_scale;
         self.show_atmosphere = file.show_atmosphere;
         self.show_ao = file.show_ao;
@@ -3418,6 +3422,14 @@ impl PlanetGenApp {
                 0.0,
             )
             .with(1, " EV"),
+        ) {
+            self.needs_render = true;
+        }
+        if widgets::toggle_row(
+            ui,
+            &mut self.lens_glare,
+            "Lens glare",
+            "The glow that a camera's lens adds around the sun. It shows when the sun itself is in the picture",
         ) {
             self.needs_render = true;
         }

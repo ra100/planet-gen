@@ -89,13 +89,13 @@ struct Uniforms {
     aurora_nitrogen: f32,
     aurora_hydrogen: f32,
     aurora_patchy: f32,    // 1 = no global field, patches instead of ovals
-    aurora_padding: f32,
     cloud_column_margin: f32, // pixels that the cloud columns reach beyond each edge of the view
     camera_distance: f32,  // from the planet's centre in its radii, 0 = infinitely far
     star_red: f32,         // colour of the starlight, times the exposure
     star_green: f32,
     star_blue: f32,
     air_refraction: f32,   // angle by which the air bends a ray that grazes the ground
+    star_glare: f32,       // light that the lens scatters around the star, 0 = none
     high_layers: array<AirLayer, 4>,
 }
 
@@ -1280,7 +1280,7 @@ fn ray_march_clouds(
         transmittance *= segment_transmittance;
         in_scatter += transmittance * air_half.in_scatter;
         transmittance *= air_half.transmittance;
-        if (max(max(transmittance.r, transmittance.g), transmittance.b) < 0.01) { break; }
+        if (max(max(transmittance.r, transmittance.g), transmittance.b) < faintest_light) { break; }
     }
 
     var result: ScatterResult;
@@ -1370,10 +1370,18 @@ fn ray_march_cloud_columns(
         }
         result.in_scatter += result.transmittance * air.in_scatter;
         result.transmittance *= air.transmittance;
-        if (max(max(result.transmittance.r, result.transmittance.g), result.transmittance.b) < 0.01) { break; }
+        if (max(max(result.transmittance.r, result.transmittance.g), result.transmittance.b) < faintest_light) { break; }
     }
     return result;
 }
+
+// Rays through clouds end where less light than this would get through. The
+// star's disk is so bright that far less of it still shows.
+var<private> faintest_light: f32 = 0.01;
+
+// Share of the light from behind the planet that air, clouds, haze and high
+// layers let through along the pixel's ray.
+var<private> past_everything: vec3<f32> = vec3<f32>(1.0);
 
 // Composite from the background toward the camera. The cloud interval includes
 // its own air; integrate only the remaining atmosphere outside that interval.
@@ -1391,6 +1399,7 @@ fn composite_volumes(background: vec3<f32>, ndc: vec2<f32>, surface_z: f32,
         if (surface_z < 0.0 && rim > zc) {
             let far_air = ray_march_atmosphere(ndc, -zc, -rim, sun);
             color = color * far_air.transmittance + far_air.in_scatter;
+            past_everything *= far_air.transmittance;
         }
         var clouds: ScatterResult;
         if (WITH_CLOUD_COLUMNS) {
@@ -1399,13 +1408,16 @@ fn composite_volumes(background: vec3<f32>, ndc: vec2<f32>, surface_z: f32,
             clouds = ray_march_clouds(ndc, zc, cloud_back, sun, footprint, true);
         }
         color = color * clouds.transmittance + clouds.in_scatter;
+        past_everything *= clouds.transmittance;
         if (za > zc) {
             let near_air = ray_march_atmosphere(ndc, za, zc, sun);
             color = color * near_air.transmittance + near_air.in_scatter;
+            past_everything *= near_air.transmittance;
         }
     } else {
         let air = ray_march_atmosphere(ndc, za, back, sun);
         color = color * air.transmittance + air.in_scatter;
+        past_everything *= air.transmittance;
     }
     return color;
 }
@@ -1494,6 +1506,7 @@ fn composite_haze(background: vec3<f32>, ndc: vec2<f32>, sun: vec3<f32>, s_color
     let albedo = mix(vec3<f32>(0.99, 0.97, 0.90), vec3<f32>(0.95, 0.85, 0.55), uniforms.haze_tint);
     let sunlight = exp(-0.8 * depth / max(mu0, 0.15) * (vec3<f32>(1.0) - 0.75 * albedo));
     var color = background * mix(vec3<f32>(1.0), sunlight, step(r, 1.0)) * (1.0 - alpha) + deck * alpha;
+    past_everything *= 1.0 - alpha;
     // Titan's detached layer: a thin blue-violet shell above the main haze.
     let shell = (r - haze_top_radius() - 1.6 * h) / (0.35 * h);
     color += uniforms.haze_tint * uniforms.haze * 0.10 * exp(-shell * shell) * lit
@@ -1772,6 +1785,7 @@ fn composite_high_layers(background: vec3<f32>, ndc: vec2<f32>, sun: vec3<f32>, 
                 let light = layer.color * star_color() * sun_irradiance()
                     * henyey_greenstein(-sun.z, layer.asymmetry) * sunlight;
                 color = color * (1.0 - alpha * (1.0 - layer.asymmetry)) + light * alpha;
+                past_everything *= 1.0 - alpha * (1.0 - layer.asymmetry);
             }
             // Many thousand times fainter than daylight, like the auroras.
             color += layer.color * layer.glow * amount * smooth_step(0.10, -0.20, elevation);
@@ -2247,27 +2261,43 @@ fn star_offset(eye: Look) -> vec2<f32> {
     return toward;
 }
 
-// The star's disk as bright as it is: against a white surface under its light,
-// the more the smaller it looks. `pixel` is an angle.
-fn star_disk(eye: Look, pixel: f32) -> vec3<f32> {
-    if (eye_sun.z >= 0.0 || uniforms.star_radius <= 0.0) { return vec3<f32>(0.0); }
+struct StarDisk {
+    // As bright as it is: against a white surface under its light, the more the
+    // smaller it looks.
+    light: vec3<f32>,
+    // Share of the pixel that shows it.
+    cover: f32,
+}
+
+// `pixel` is an angle, `pixel_away` how much `away`, the angle to the star,
+// changes over one pixel. The air squeezes a setting star, which makes that
+// larger. `above` is the share of the pixel above the planet's edge.
+fn star_disk(away: f32, pixel: f32, pixel_away: f32, above: f32) -> StarDisk {
+    if (eye_sun.z >= 0.0 || uniforms.star_radius <= 0.0) { return StarDisk(vec3<f32>(0.0), 0.0); }
     // A star smaller than a pixel keeps its light, spread over the pixel.
     let drawn = max(uniforms.star_radius, 0.7 * pixel);
-    let away = length(star_offset(eye));
-    let cover = 1.0 - smooth_step(drawn - 0.5 * pixel, drawn + 0.5 * pixel, away);
-    if (cover <= 0.0) { return vec3<f32>(0.0); }
+    let soft = 0.7 * max(pixel, pixel_away);
+    let cover = above * (1.0 - smooth_step(drawn - soft, drawn + soft, away));
+    if (cover <= 0.0) { return StarDisk(vec3<f32>(0.0), 0.0); }
     // The edge shows higher, cooler layers: darker, and most of all in blue.
     let across = min(away / drawn, 1.0);
     let darkening = vec3<f32>(0.5, 0.6, 0.75);
     let limb = (1.0 - darkening * (1.0 - sqrt(1.0 - across * across))) / (1.0 - darkening / 3.0);
-    return star_color() * limb * cover * sun_irradiance() / (3.14159 * drawn * drawn);
+    return StarDisk(star_color() * limb * sun_irradiance() / (3.14159 * drawn * drawn), cover);
 }
 
-// The disk is so bright that the tone curve would turn even a red one white.
-// Its brightest channel stops just short of that, and the others follow.
-fn keep_star_color(color: vec3<f32>, disk: vec3<f32>) -> vec3<f32> {
-    let brightest = max(max(color.r, color.g), color.b);
-    return color * select(1.0, min(24.0 / max(brightest, 1.0e-6), 1.0), disk.r > 0.0);
+// Lays the star's disk over what else the pixel shows and applies the tone
+// curve (Reinhard). The disk is thousands of times brighter than white, so a
+// sliver of it would fill the pixel: its edge is smooth only when the two mix
+// after the curve.
+fn tone_with_star(color: vec3<f32>, disk: StarDisk) -> vec3<f32> {
+    let toned = color / (color + vec3<f32>(1.0));
+    if (disk.cover <= 0.0) { return toned; }
+    // The curve would turn even a red disk white. Its brightest channel stops
+    // just short of that, and the others follow.
+    var bright = color + disk.light * past_everything;
+    bright *= min(24.0 / max(max(max(bright.r, bright.g), bright.b), 1.0e-6), 1.0);
+    return mix(toned, bright / (bright + vec3<f32>(1.0)), disk.cover);
 }
 
 // Light left of a ray that grazes the planet at distance `r` from its middle,
@@ -2331,6 +2361,7 @@ fn starlight_at_camera() -> VisibleStar {
 // Light that the lens scatters around the star. It depends on the picture, not
 // on the sky, like the glare in a photograph.
 fn star_glare(picture: vec2<f32>) -> vec3<f32> {
+    if (uniforms.star_glare <= 0.0) { return vec3<f32>(0.0); }
     let star = starlight_at_camera();
     let light = star_color() * star.light;
     let sun = star.toward;
@@ -2349,7 +2380,7 @@ fn star_glare(picture: vec2<f32>) -> vec3<f32> {
     let veil = STAR_VEIL * exp(-3.0 * away);
     // Grain keeps the faint slope from showing steps.
     let grain = fract(sin(dot(picture * uniforms.zoom, vec2<f32>(127.1, 311.7))) * 43758.5453) - 0.5;
-    return light * (bloom + veil) * (1.0 + 0.1 * grain);
+    return uniforms.star_glare * light * (bloom + veil) * (1.0 + 0.1 * grain);
 }
 
 const STAR_BLOOM: f32 = 3.0;
@@ -2372,9 +2403,10 @@ fn starfield(picture: vec2<f32>) -> vec3<f32> {
 
     // Star exists if hash exceeds threshold (~15% of cells have a star)
     if (h1 > 0.85) {
-        let star_pos = vec2<f32>(h2, h3); // random position in cell
-        let dist = length(cell_uv - star_pos);
         let star_size = 0.03 + h1 * 0.04; // tiny points
+        // Random position in the cell, whose edge would cut the star.
+        let star_pos = mix(vec2<f32>(star_size), vec2<f32>(1.0 - star_size), vec2<f32>(h2, h3));
+        let dist = length(cell_uv - star_pos);
         let brightness = (1.0 - smooth_step(0.0, star_size, dist)) * (0.4 + h2 * 0.6);
         // Slight color variation: warm (h3<0.3), blue (h3>0.7), white (middle)
         var star_color = vec3<f32>(1.0);
@@ -2670,6 +2702,8 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
     var pixel_dx = dpdx(eye.picture);
     var pixel_dy = dpdy(eye.picture);
     let picture_pixel = max(length(pixel_dx), length(pixel_dy));
+    let star_away = length(star_offset(eye));
+    let star_away_pixel = length(vec2<f32>(dpdx(star_away), dpdy(star_away)));
     // Keep terrain's existing filter unchanged in this cloud-only refinement.
     let terrain_pixel_ray = normalize(vec3<f32>(ndc, 0.5));
     var terrain_pixel_footprint = max(length(dpdx(terrain_pixel_ray)), length(dpdy(terrain_pixel_ray)));
@@ -2715,13 +2749,16 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
 
     // Miss everything — outside both planet and atmosphere → show starfield
     let sky_pixel = picture_pixel * camera_scale();
-    let disk = star_disk(eye, sky_pixel);
-    let stars = starfield(eye.picture) + disk;
+    // None where even the outermost of the edge's rays below meets the ground:
+    // it would pass only the near half of the air and leave the star too bright.
+    let above_edge = smooth_step(-0.35, 1.0, (sqrt(r2) - 1.0) / pixel_width);
+    let disk = star_disk(star_away, sky_pixel, star_away_pixel, above_edge);
+    if (disk.cover > 0.0) { faintest_light = 1.0e-7; }
+    let stars = starfield(eye.picture);
     var glare = vec3<f32>(0.0);
     if (VIEW == 0u) { glare = star_glare(eye.picture); }
     if (r2 > outer_r * outer_r || eye.camera_z <= 0.0) {
-        let bg = keep_star_color(stars + glare, disk);
-        return vec4<f32>(bg / (bg + vec3<f32>(1.0)), 1.0);
+        return vec4<f32>(tone_with_star(stars + glare, disk), 1.0);
     }
 
     let hit_planet = r2 < 1.0;
@@ -2757,6 +2794,8 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
             let ray = ndc * (1.0 + shift / max(r, 0.5));
             let ray2 = dot(ray, ray);
             let hit = ray2 < 1.0;
+            // The last ray passes farthest out, where the star would show.
+            past_everything = vec3<f32>(1.0);
             color += composite_volumes(select(stars, surface, hit), ray, select(-1.0, sqrt(max(1.0 - ray2, 0.0)), hit),
                 cloud_radius, sun_dir, angular_pixel_footprint, eye.camera_z);
         }
@@ -2773,14 +2812,11 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
         color += glare;
     }
 
-    color = keep_star_color(color, disk);
-    // Tonemap (Reinhard)
-    color = color / (color + vec3<f32>(1.0));
+    color = tone_with_star(color, disk);
 
     // Edge AA at planet boundary (when no atmosphere provides the transition)
     if (hit_planet && !has_atm) {
-        let sky = stars + glare;
-        let stars_tm = sky / (sky + vec3<f32>(1.0));
+        let stars_tm = tone_with_star(stars + glare, disk);
         let edge = select(0.01, min(0.01, 2.0 * pixel_width), uniforms.camera_distance > 0.0);
         let edge_aa = 1.0 - smooth_step(1.0 - edge, 1.0, sqrt(r2));
         color = mix(stars_tm, color, edge_aa);

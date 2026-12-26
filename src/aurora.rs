@@ -37,8 +37,6 @@ pub struct AuroraUniforms {
     pub hydrogen: f32,
     /// 1 without a global field: scattered patches in place of the ovals.
     pub patchy: f32,
-    /// Fills the group up to a multiple of 16 bytes.
-    pub padding: f32,
 }
 
 /// Pressure where auroral electrons stop: 105 km up on Earth.
@@ -116,7 +114,6 @@ impl AuroraUniforms {
             nitrogen: share(gases.n2, 0.7),
             hydrogen: share(gases.h2 + 0.5 * gases.ch4, 0.5),
             patchy: 1.0 - ramp(0.1, 0.4, magnetic_field(derived)),
-            padding: 0.0,
         }
     }
 }
