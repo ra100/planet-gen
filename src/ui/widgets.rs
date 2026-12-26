@@ -190,7 +190,15 @@ fn param_row(
             tip: p.tip,
             number_width,
         },
-        |value| format!("{}{}", number_box::format_number(value, p.digits), p.suffix),
+        |value| {
+            // Only a value someone set has decimals worth adding.
+            let number = if modified {
+                number_box::format_number(value, p.digits)
+            } else {
+                format!("{value:.*}", p.digits)
+            };
+            format!("{number}{}", p.suffix)
+        },
         |text| number_box::parse_number(text, p.suffix),
     )
 }
