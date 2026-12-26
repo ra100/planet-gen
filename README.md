@@ -159,7 +159,7 @@ The Terrain tab's Geologic time slider replays plate motion before the present d
   <img src="docs/images/plates.png" width="900" alt="Plates debug view after 1,500 Myr of plate motion, with plate boundaries and velocity arrows">
 </p>
 
-### Mantle flow
+### Auroras
 
 Raise Aurora in the Look tab and turn the planet's night side toward you. The ovals grow with the slider, and the air sets the colors:
 
@@ -167,6 +167,8 @@ Raise Aurora in the Look tab and turn the planet's night side toward you. The ov
   <img src="docs/images/aurora.png" width="640" alt="EARTH's night side with a green auroral oval around the pole and city lights along the coasts, with the Aurora slider in the Look tab">
   <img src="docs/images/auroras.png" width="640" alt="Green curtains with red tops at EARTH's edge, a rose oval on JUPITER, and scattered green patches on MARS">
 </p>
+
+### Mantle flow
 
 Turn on Mantle flow in the Terrain tab and convection shapes the plates. They part over rising hot rock (orange), sink over cold rock (blue), and continents gather over the cold. Plumes leave chains of volcanoes (yellow dots) that trail along the motion of their plate:
 
