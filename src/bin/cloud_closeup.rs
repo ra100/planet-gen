@@ -12,7 +12,9 @@ use planet_gen::{
 // Lit preview close-ups of the clouds at chosen places, as the app shows them
 // when zoomed in, for judging cloud structure at 1 km per pixel.
 // Usage: cloud_closeup OUTPUT_DIR [SEED] [SIZE] [--cloud-settings PLANET_JSON]
-//        [--rotation-hours H] [--views LAT,LON,ZOOM;...] [--watch JOB_JSON]
+//        [--rotation-hours H] [--views LAT,LON,ZOOM[,AZIMUTH,ELEVATION];...] [--watch JOB_JSON]
+// AZIMUTH and ELEVATION place the sun in degrees: anticlockwise from the right
+// and above the horizon at the centre of the view.
 // Writes view-LAT-LON-ZOOM[-TAG].png per view. --watch re-renders whenever
 // the job file changes, reusing the generated weather. A job is JSON:
 // {"tag", "shader": path to a cloud_synthesis.wgsl, "views": "LAT,LON,ZOOM;...",
@@ -251,12 +253,18 @@ fn main() {
     u.planet_radius_km = derived.radius_km;
     let render = |renderer: &mut PreviewRenderer,
                   synthesis: &planet_gen::cloud_synthesis::CloudSynthesisGpu,
-                  views: &[(f32, f32, f32)],
+                  views: &[View],
                   tag: &str| {
         renderer.resize_target(&gpu, size, |_| {});
         renderer.upload_cloud_synthesis(&gpu, synthesis);
         let terrain_view = renderer.upload_terrain(&gpu, &terrain);
-        for &(lat, lon, zoom) in views {
+        for &View {
+            lat,
+            lon,
+            zoom,
+            sun,
+        } in views
+        {
             let (la, lo) = (lat.to_radians(), lon.to_radians());
             let target = [la.cos() * lo.sin(), la.sin(), la.cos() * lo.cos()];
             let east = [lo.cos(), 0.0, -lo.sin()];
@@ -272,7 +280,7 @@ fn main() {
                     [target[0], target[1], target[2], 0.0],
                     [0.0, 0.0, 0.0, 1.0],
                 ],
-                light_dir: [0.35, 0.45, 0.82],
+                light_dir: sun,
                 zoom,
                 ..u
             };
@@ -364,7 +372,15 @@ fn main() {
     }
 }
 
-fn parse_views(list: &str) -> Vec<(f32, f32, f32)> {
+struct View {
+    lat: f32,
+    lon: f32,
+    zoom: f32,
+    /// Direction to the sun: right, up and toward the viewer.
+    sun: [f32; 3],
+}
+
+fn parse_views(list: &str) -> Vec<View> {
     list.split(';')
         .filter(|view| !view.trim().is_empty())
         .map(|view| {
@@ -372,7 +388,22 @@ fn parse_views(list: &str) -> Vec<(f32, f32, f32)> {
                 .split(',')
                 .map(|x| x.trim().parse().expect("view number"))
                 .collect();
-            (v[0], v[1], v[2])
+            let sun = if v.len() < 5 {
+                [0.35, 0.45, 0.82]
+            } else {
+                let (azimuth, elevation) = (v[3].to_radians(), v[4].to_radians());
+                [
+                    azimuth.cos() * elevation.cos(),
+                    azimuth.sin() * elevation.cos(),
+                    elevation.sin(),
+                ]
+            };
+            View {
+                lat: v[0],
+                lon: v[1],
+                zoom: v[2],
+                sun,
+            }
         })
         .collect()
 }

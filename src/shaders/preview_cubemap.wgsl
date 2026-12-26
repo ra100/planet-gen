@@ -119,6 +119,9 @@ const VIEW: u32 = 0u;
 // `PreviewRenderer` sets them false for the picture it shows until the
 // complete pipeline is ready.
 const WITH_CLOUDS: bool = true;
+// The clouds are synthesized ones, read from the columns of the view, instead
+// of the solver's field.
+const WITH_CLOUD_COLUMNS: bool = true;
 const WITH_GIANT: bool = true;
 const WITH_ROCK: bool = true;
 const WITH_HAZE: bool = true;
@@ -271,8 +274,8 @@ struct TerrainPages {
 @group(0) @binding(12) var detail_tex: texture_2d<f32>;
 @group(0) @binding(13) var<storage, read> terrain_pages: TerrainPages;
 // The view's synthesized cloud columns, drawn beforehand by fs_cloud_columns.
-@group(0) @binding(14) var cloud_column_mass_tex: texture_2d<f32>;
-@group(0) @binding(15) var cloud_column_geometry_tex: texture_2d<f32>;
+@group(0) @binding(14) var cloud_column_depth_tex: texture_2d<f32>;
+@group(0) @binding(15) var cloud_column_heights_tex: texture_2d<f32>;
 
 const DETAIL_TILE_POINTS: f32 = 256.0;
 
@@ -668,8 +671,6 @@ const CLOUD_SKYLIGHT: f32 = 0.24;
 const CLOUD_DEPTH_POWER: f32 = 0.6;
 // Brightening and darkening of sunward and lee puff slopes at oblique sun.
 const CLOUD_RELIEF: f32 = 0.6;
-// Synthesized decks carry their own texture; the full relief read as leather.
-const CLOUD_RELIEF_SYNTHESIZED: f32 = 0.3;
 const CLOUD_RELIEF_SCALE: f32 = 1.2;
 
 fn giant_envelope() -> f32 {
@@ -845,9 +846,10 @@ fn cloud_detail_multipliers(noise: CloudDetailNoise, mass: vec4<f32>) -> vec3<f3
 }
 
 // ---- Synthesized cloud columns of the view ----
-// Synthesis costs more than the rest of the planet and depends on neither the
-// light nor the layer's height, so its own pass draws one column per pixel.
-// The clouds read their pixel's column, their shadows any column around it.
+// Synthesis costs more than the rest of the planet and does not depend on the
+// light, so its own pass draws one column per pixel. Rays toward the viewer
+// and the sun then read each column they pass, so that clouds hide and shade
+// each other and the ground.
 
 // Top of the clouds along one ray and where the ray leaves them.
 struct CloudSpan {
@@ -875,31 +877,36 @@ fn cloud_column_direction(ndc: vec2<f32>, front_z: f32, back_z: f32) -> vec3<f32
 
 // Place of a view position in the columns' textures, in pixels.
 fn cloud_column_pixel(ndc: vec2<f32>) -> vec2<f32> {
-    let view_size = f32(textureDimensions(cloud_column_mass_tex).x) - 2.0 * uniforms.cloud_column_margin;
+    let view_size = f32(textureDimensions(cloud_column_depth_tex).x) - 2.0 * uniforms.cloud_column_margin;
     let uv = (ndc * uniforms.zoom + vec2<f32>(uniforms.pan_x, uniforms.pan_y)) * 0.425 + 0.5;
     return uv * view_size + uniforms.cloud_column_margin;
 }
 
-fn cloud_column_at_pixel(ndc: vec2<f32>) -> CsCloud {
-    let pixel = vec2<i32>(floor(cloud_column_pixel(ndc)));
-    return CsCloud(textureLoad(cloud_column_mass_tex, pixel, 0), textureLoad(cloud_column_geometry_tex, pixel, 0));
+// Optical depths (low, deep, high) and layer heights (base, low top, deep top,
+// ice top) of one column.
+struct CloudColumn3d {
+    depth: vec3<f32>,
+    heights: vec4<f32>,
 }
 
-// Mass of the column over a point of the surface.
-fn cloud_column_mass_over(direction: vec3<f32>) -> vec4<f32> {
+// The column over a point of the surface, averaged over 2^level pixels.
+fn cloud_column_over(direction: vec3<f32>, level: f32) -> CloudColumn3d {
     // A pixel holds the column where its ray enters the clouds, which lies
     // nearer to the disk's centre than the ground behind it.
     let top_km = sample_weather_cube(weather_geometry_tex, direction).a;
     let entry_km = top_km * (1.0 - 0.5 / f32(CLOUD_RAY_SAMPLES));
     let view = (vec4<f32>(direction, 0.0) * uniforms.rotation).xyz;
     let pixel = cloud_column_pixel(view.xy * (1.0 + entry_km / max(uniforms.planet_radius_km, 1.0)));
-    let size = vec2<f32>(textureDimensions(cloud_column_mass_tex));
-    return textureSampleLevel(cloud_column_mass_tex, height_sampler, pixel / size, 0.0);
+    let uv = pixel / vec2<f32>(textureDimensions(cloud_column_depth_tex));
+    let depth = textureSampleLevel(cloud_column_depth_tex, height_sampler, uv, level).rgb;
+    // Most of the sky is clear, and there the heights don't matter.
+    if (all(depth <= vec3<f32>(0.0))) { return CloudColumn3d(vec3<f32>(0.0), vec4<f32>(0.0)); }
+    return CloudColumn3d(depth, textureSampleLevel(cloud_column_heights_tex, height_sampler, uv, level));
 }
 
 struct CloudColumns {
-    @location(0) mass: vec4<f32>,
-    @location(1) geometry: vec4<f32>,
+    @location(0) depth: vec4<f32>,
+    @location(1) heights: vec4<f32>,
 }
 
 @fragment
@@ -908,8 +915,97 @@ fn fs_cloud_columns(in: VertexOutput) -> CloudColumns {
     let footprint = cloud_sphere_pixel_footprint(ndc, dpdx(ndc), dpdy(ndc));
     let span = cloud_span(ndc);
     if (span.front_z <= 0.0) { return CloudColumns(vec4<f32>(0.0), vec4<f32>(0.0)); }
-    let cloud = cloud_synthesis_cloud(cloud_column_direction(ndc, span.front_z, span.back_z), footprint);
-    return CloudColumns(cloud.mass, cloud.geometry);
+    let direction = cloud_column_direction(ndc, span.front_z, span.back_z);
+    let cloud = cloud_synthesis_cloud(direction, footprint);
+    var noise = CloudDetailNoise(vec3<f32>(0.0), 1.0, 0.0, vec3<f32>(0.0));
+    // Billows erode only what is left of the solver's own field.
+    if (cloud_detail_amount() > 0.0 && cs_strength() < 1.0) { noise = cloud_detail_noise(direction, footprint); }
+    let depth = cloud.mass.rgb * vec3<f32>(LOW_OPTICAL_WEIGHT * 0.90, 1.65, 0.28 * 0.32) * CLOUD_LIGHT_EXTINCTION
+        * cloud_detail_multipliers(noise, cloud.mass);
+    return CloudColumns(vec4<f32>(depth, 0.0), cloud.geometry);
+}
+
+// Base and top of each layer in km, as in weather_cloud_layers_land_segment_cloud.
+struct CloudLayerBounds {
+    base: vec3<f32>,
+    top: vec3<f32>,
+}
+
+fn cloud_layer_bounds(heights: vec4<f32>) -> CloudLayerBounds {
+    let low_base = mix(heights.r, mix(heights.r, heights.g, 0.16), smooth_step(0.7, 1.8, heights.g - heights.r));
+    let deep_base = mix(heights.r, heights.g, 0.28);
+    let base = vec3<f32>(low_base, deep_base, max(heights.b, heights.a - 3.0));
+    return CloudLayerBounds(base, max(vec3<f32>(heights.g, max(heights.b, deep_base + 0.5), heights.a), base + 0.05));
+}
+
+// Share of each layer's water below an altitude. The water of a layer follows
+// a Kumaraswamy distribution (a, b) of the height within it: it peaks near
+// the top of a thin deck, whose air rises and condenses from the base up,
+// above the middle of cumulus and towers, whose tops mix with dry air, and in
+// the lower half of ice cloud, whose crystals grow as they fall.
+fn cloud_water_below(altitude_km: f32, bounds: CloudLayerBounds) -> vec3<f32> {
+    let height = clamp((altitude_km - bounds.base) / (bounds.top - bounds.base), vec3<f32>(0.0), vec3<f32>(1.0));
+    let cumulus = smooth_step(0.7, 1.8, bounds.top.x - bounds.base.x);
+    let a = vec3<f32>(2.0, 2.6, 1.4);
+    let b = vec3<f32>(mix(1.0, 1.6, cumulus), 1.3, 2.4);
+    return 1.0 - pow(1.0 - pow(height, a), b);
+}
+
+// Optical depth of each layer along a segment that lies in one column.
+fn cloud_segment_depth(column: CloudColumn3d, start: vec3<f32>, end: vec3<f32>, radius_km: f32) -> vec3<f32> {
+    let bounds = cloud_layer_bounds(column.heights);
+    let start_km = (length(start) - 1.0) * radius_km;
+    let end_km = (length(end) - 1.0) * radius_km;
+    // A level segment keeps a little height, so that the quotient stays finite.
+    let middle = 0.5 * (start_km + end_km);
+    let half_rise = max(0.5 * abs(end_km - start_km), 0.02);
+    let share = cloud_water_below(middle + half_rise, bounds) - cloud_water_below(middle - half_rise, bounds);
+    return column.depth * share * (length(end - start) * radius_km / (2.0 * half_rise));
+}
+
+// Most steps toward the sun from the ground and from within a cloud.
+const CLOUD_SHADOW_STEPS: f32 = 32.0;
+const CLOUD_SHADE_STEPS: f32 = 14.0;
+// Finest level that light within a cloud reads: it spreads sideways there and
+// evens out the smallest puffs, which otherwise look like pebbles.
+const CLOUD_SHADE_LEVEL: f32 = 1.0;
+// Ice crystals scatter most sunlight on in nearly its old direction, so thin
+// ice cloud dims what lies below far less than it shows itself.
+const CLOUD_ICE_SHADE: f32 = 0.3;
+
+// Size of a pixel at the centre of the view in planet radii.
+fn cloud_column_pixel_angle() -> f32 {
+    let view_size = f32(textureDimensions(cloud_column_depth_tex).x) - 2.0 * uniforms.cloud_column_margin;
+    return 1.0 / (0.425 * uniforms.zoom * view_size);
+}
+
+// Optical depth of the clouds between a point (world space, planet radii) and
+// the sun. Steps grow with distance: near clouds shade in more detail. Each
+// reads columns averaged over its own length in the picture, because sharp
+// ones would break a long shadow into a row of copies of its cloud. The number
+// of steps is fractional, so that shadows do not jump while it changes.
+fn cloud_sun_depth(start: vec3<f32>, sun: vec3<f32>, radius_km: f32, most_steps: f32, finest_level: f32) -> f32 {
+    let top_km = sample_weather_cube(weather_geometry_tex, normalize(start)).a;
+    let exit = max(ray_sphere_positive_intersection(start, sun, 1.0 + top_km / radius_km), 0.0);
+    let across = length((vec4<f32>(sun, 0.0) * uniforms.rotation).xy) * exit / cloud_column_pixel_angle();
+    let steps = clamp(across, 6.0, most_steps);
+    var depth = 0.0;
+    var near = start;
+    var near_share = 0.0;
+    for (var k = 1.0; k < steps + 1.0; k += 1.0) {
+        let share = min(k / steps, 1.0);
+        let far_share = share * share;
+        let far = start + sun * exit * far_share;
+        let level = max(log2(max(across * (far_share - near_share), 1.0)), finest_level);
+        let column = cloud_column_over(normalize(near + far), level);
+        if (any(column.depth > vec3<f32>(0.0))) {
+            depth += dot(cloud_segment_depth(column, near, far, radius_km), vec3<f32>(1.0, 1.0, CLOUD_ICE_SHADE));
+        }
+        near = far;
+        near_share = far_share;
+    }
+    // Hidden clouds can still cast shadows.
+    return select(0.0, depth * clamp(uniforms.cloud_opacity, 0.0, 1.0), uniforms.cloud_coverage > 0.001);
 }
 
 // Surface shadow of the detailed clouds. The smooth solver shadow remains
@@ -917,11 +1013,12 @@ fn fs_cloud_columns(in: VertexOutput) -> CloudColumns {
 fn cloud_detail_surface_shadow(
     world_direction: vec3<f32>, sun_dir: vec3<f32>, radius_km: f32, angular_pixel_footprint: f32,
 ) -> f32 {
+    if (WITH_CLOUD_COLUMNS) {
+        return exp(-cloud_sun_depth(normalize(world_direction), sun_dir, radius_km, CLOUD_SHADOW_STEPS, 0.0));
+    }
     let solver_shadow = cloud_surface_shadow(world_direction, sun_dir, radius_km, angular_pixel_footprint);
     let amount = cloud_detail_amount();
-    // Synthesized clouds cast their own shadows even without detail.
-    let shadow_mix = max(amount, cs_strength());
-    if (shadow_mix <= 0.0) { return solver_shadow; }
+    if (amount <= 0.0) { return solver_shadow; }
     let direction = normalize(world_direction);
     let local_mass = sample_weather_mass(direction);
     let weight = local_mass.r + local_mass.g + local_mass.b;
@@ -935,20 +1032,14 @@ fn cloud_detail_surface_shadow(
     // The column that casts this shadow, as in cloud_surface_shadow.
     let center = normalize(direction + sun_dir * cloud_surface_shadow_offset(height_km, radius_km));
     let noise = cloud_detail_noise(center, angular_pixel_footprint);
-    var lookup = normalize(center + noise.warp * amount);
-    var mass = sample_weather_mass(lookup);
-    if (cs_strength() > 0.0) {
-        // The synthesized column casting the shadow; it needs no lattice warp.
-        lookup = center;
-        mass = cloud_column_mass_over(center);
-    }
+    let mass = sample_weather_mass(normalize(center + noise.warp * amount));
     let detail = cloud_detail_multipliers(noise, mass);
     let depth = (mass.r * LOW_OPTICAL_WEIGHT * 0.90 * detail.x + mass.g * 1.65 * detail.y
         + mass.b * 0.28 * 0.32 * detail.z) * CLOUD_LIGHT_EXTINCTION;
     let shadow_scale = clamp(uniforms.cloud_coverage, 0.0, 1.0) * clamp(uniforms.cloud_opacity, 0.0, 1.0);
     // Slant path through the layer toward the sun.
     let slant = 1.0 / max(dot(direction, sun_dir), 0.15);
-    return mix(solver_shadow, exp(-depth * shadow_scale * slant), shadow_mix);
+    return mix(solver_shadow, exp(-depth * shadow_scale * slant), amount);
 }
 
 // Skylight relative to a sky with the sun overhead.
@@ -976,11 +1067,8 @@ fn ray_march_clouds(
     // The detail noise sits before the loop, at its first sample: inside it,
     // behind a first-step check, drivers that unroll the loop compile it for
     // every step, and the NVIDIA driver did not finish within half a minute.
-    let synthesis = cs_strength() > 0.0;
-    var synthesized = CsCloud(vec4<f32>(0.0), vec4<f32>(0.0));
     let first_world = cloud_column_direction(ndc, z_start, z_end);
     if (detail_amount > 0.0) { detail_noise = cloud_detail_noise(first_world, angular_pixel_footprint); }
-    if (synthesis) { synthesized = cloud_column_at_pixel(ndc); }
 
     for (var i = 0u; i < CLOUD_RAY_SAMPLES; i++) {
         let segment_start = vec3<f32>(ndc, z_start - f32(i) * step_len);
@@ -991,22 +1079,13 @@ fn ray_march_clouds(
         let direction = normalize(pos);
         let world = (uniforms.rotation * vec4<f32>(direction, 0.0)).xyz;
         var lookup = world;
-        if (detail_amount > 0.0 && !synthesis) {
+        if (detail_amount > 0.0) {
             lookup = normalize(world + detail_noise.warp * detail_amount);
         }
-        var sample: WeatherCloudSample;
-        if (synthesis) {
-            // Synthesized clouds carry their own heights: decks, towers, shields.
-            sample = weather_cloud_layers_land_segment_cloud(
-                lookup, altitude_km, segment_start, segment_end, radius_km, angular_pixel_footprint,
-                synthesized.mass, synthesized.geometry,
-            );
-        } else {
-            sample = weather_cloud_layers_land_segment_mass(
-                lookup, altitude_km, segment_start, segment_end, radius_km, angular_pixel_footprint,
-                sample_weather_mass(normalize(normalize(lookup))),
-            );
-        }
+        var sample = weather_cloud_layers_land_segment_mass(
+            lookup, altitude_km, segment_start, segment_end, radius_km, angular_pixel_footprint,
+            sample_weather_mass(normalize(normalize(lookup))),
+        );
         if (detail_amount > 0.0) {
             let detail = cloud_detail_multipliers(detail_noise, sample.mass);
             sample.layers.low *= detail.x;
@@ -1075,7 +1154,7 @@ fn ray_march_clouds(
             // unnormalized sun tangent fades the effect out under a high sun.
             let sun_tangent = sun_world - world * dot(sun_world, world);
             let slope = clamp(dot(detail_noise.relief, sun_tangent) * CLOUD_RELIEF_SCALE, -1.0, 1.0);
-            direct_energy *= 1.0 + mix(CLOUD_RELIEF, CLOUD_RELIEF_SYNTHESIZED, cs_strength()) * detail_amount * slope;
+            direct_energy *= 1.0 + CLOUD_RELIEF * detail_amount * slope;
         }
         // Skylight: cloud tops also see the blue sky dome, which lifts shaded
         // sides and offsets the reddened direct beam (detail only).
@@ -1109,6 +1188,92 @@ fn ray_march_clouds(
     return result;
 }
 
+const CLOUD_VIEW_STEPS: u32 = 16u;
+
+// Sunlight reaching a point below `depth` of cloud, relative to open sun.
+// Light scattered k times keeps going mostly forward, so it is dimmed as by a
+// thinner cloud, each octave more than the last (Wrenninge et al. 2013).
+// `depth` is the diffusion depth of CLOUD_DIFFUSION, a fraction of the true
+// one, hence the first octave's 2. The later octaves keep more energy than
+// Wrenninge's halves: thick clouds hand most of their light on sideways, and
+// with less of it their tops looked like stone.
+const CLOUD_OCTAVE_GAIN: f32 = 1.45;
+
+fn cloud_sunlight(depth: f32, phase: f32) -> f32 {
+    let octaves = vec4<f32>(0.2 * phase, 0.24, 0.28, 0.28);
+    return CLOUD_OCTAVE_GAIN * dot(octaves, exp(-depth * vec4<f32>(2.0, 1.0, 0.4, 0.1)));
+}
+
+// Point of a segment at an altitude between those of its ends.
+fn point_at_altitude(start: vec3<f32>, end: vec3<f32>, start_km: f32, end_km: f32, altitude_km: f32) -> vec3<f32> {
+    let rise = end_km - start_km;
+    if (abs(rise) < 0.001) { return 0.5 * (start + end); }
+    return mix(start, end, clamp((altitude_km - start_km) / rise, 0.0, 1.0));
+}
+
+// ray_march_clouds for synthesized clouds, through the columns of the view.
+fn ray_march_cloud_columns(
+    ndc: vec2<f32>, z_start: f32, z_end: f32, sun_dir: vec3<f32>, include_atmosphere: bool,
+) -> ScatterResult {
+    let step_len = (z_start - z_end) / f32(CLOUD_VIEW_STEPS);
+    let radius_km = max(uniforms.planet_radius_km, 1.0);
+    let sun_world = normalize((uniforms.rotation * vec4<f32>(sun_dir, 0.0)).xyz);
+    let star = star_color(uniforms.star_color_temp) / star_color(0.5);
+    let phase = mix(0.8, 1.2, min(cloud_phase(-sun_dir.z) * (4.0 * 3.14159), 2.5) / 2.5);
+    let sky = vec3<f32>(0.42, 0.58, 1.0) * star * CLOUD_SKYLIGHT * clamp(uniforms.atmosphere_density, 0.0, 1.5)
+        * cloud_detail_amount() * CLOUD_IRRADIANCE;
+    let night = vec3<f32>(0.0015, 0.0020, 0.0035);
+    var result = ScatterResult(vec3<f32>(0.0), vec3<f32>(1.0));
+    for (var i = 0u; i < CLOUD_VIEW_STEPS; i++) {
+        let start = vec3<f32>(ndc, z_start - f32(i) * step_len);
+        let end = vec3<f32>(ndc, z_start - f32(i + 1u) * step_len);
+        let middle = 0.5 * (start + end);
+        let direction = normalize(middle);
+        let column = cloud_column_over((uniforms.rotation * vec4<f32>(direction, 0.0)).xyz, 0.0);
+        let depths = cloud_segment_depth(column, start, end, radius_km) * cloud_display_scale();
+        let depth = dot(depths, vec3<f32>(1.0));
+        let passed = exp(-depth);
+        if (!include_atmosphere) {
+            result.transmittance *= passed;
+            continue;
+        }
+        // Air, cloud and air again, as in ray_march_clouds.
+        let air = atmosphere_segment(middle, abs(step_len) * 0.5, sun_dir);
+        result.in_scatter += result.transmittance * air.in_scatter;
+        result.transmittance *= air.transmittance;
+        if (depth > 1.0e-5) {
+            // Light the part of the segment that is seen: the mean of
+            // t exp(-depth t) within the layers' extent.
+            var seen = 0.5 - depth / 12.0;
+            if (depth >= 0.05) { seen = 1.0 / depth - 1.0 / (exp(min(depth, 80.0)) - 1.0); }
+            let bounds = cloud_layer_bounds(column.heights);
+            let start_km = (length(start) - 1.0) * radius_km;
+            let end_km = (length(end) - 1.0) * radius_km;
+            let low = vec3<f32>(min(start_km, end_km));
+            let high = vec3<f32>(max(start_km, end_km));
+            let centres = mix(clamp(bounds.base, low, high), clamp(bounds.top, low, high),
+                select(seen, 1.0 - seen, start_km >= end_km));
+            let light_km = dot(centres, depths) / depth;
+            let place = point_at_altitude(start, end, start_km, end_km, light_km);
+            let lit_from = (uniforms.rotation * vec4<f32>(place, 0.0)).xyz;
+            let sunlight = cloud_sunlight(cloud_sun_depth(lit_from, sun_world, radius_km, CLOUD_SHADE_STEPS, CLOUD_SHADE_LEVEL), phase)
+                * smooth_step(-0.025, 0.16, dot(direction, sun_dir)) * CLOUD_IRRADIANCE;
+            let sun_color = star * atmosphere_sun_transmittance(middle, sun_dir) * sunlight;
+            let sky_light = sky * twilight_sky(dot(direction, sun_dir));
+            let share = depths / depth;
+            let tint = share.x * vec3<f32>(1.08, 1.08, 1.069) + share.y * vec3<f32>(0.97, 0.98, 1.0)
+                + share.z * vec3<f32>(0.58, 0.60, 0.62);
+            let color = night * dot(share, vec3<f32>(1.0, 0.55, 1.3)) + sky_light + tint * sun_color;
+            result.in_scatter += color * result.transmittance * (1.0 - passed);
+            result.transmittance *= passed;
+        }
+        result.in_scatter += result.transmittance * air.in_scatter;
+        result.transmittance *= air.transmittance;
+        if (max(max(result.transmittance.r, result.transmittance.g), result.transmittance.b) < 0.01) { break; }
+    }
+    return result;
+}
+
 // Composite from the background toward the camera. The cloud interval includes
 // its own air; integrate only the remaining atmosphere outside that interval.
 fn composite_volumes(background: vec3<f32>, ndc: vec2<f32>, surface_z: f32,
@@ -1125,7 +1290,12 @@ fn composite_volumes(background: vec3<f32>, ndc: vec2<f32>, surface_z: f32,
             let far_air = ray_march_atmosphere(ndc, -zc, -za, sun);
             color = color * far_air.transmittance + far_air.in_scatter;
         }
-        let clouds = ray_march_clouds(ndc, zc, cloud_back, sun, footprint, true);
+        var clouds: ScatterResult;
+        if (WITH_CLOUD_COLUMNS) {
+            clouds = ray_march_cloud_columns(ndc, zc, cloud_back, sun, true);
+        } else {
+            clouds = ray_march_clouds(ndc, zc, cloud_back, sun, footprint, true);
+        }
         color = color * clouds.transmittance + clouds.in_scatter;
         if (za > zc) {
             let near_air = ray_march_atmosphere(ndc, za, zc, sun);
@@ -2618,7 +2788,12 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
                 let debug_top = 1.0 + debug_geometry.a / max(uniforms.planet_radius_km, 1.0);
                 let z_debug_top = sqrt(max(debug_top * debug_top - r2, 0.0));
                 let z_surface = sqrt(max(1.0 - r2, 0.0));
-                let clouds = ray_march_clouds(ndc, z_debug_top, z_surface, sun_dir, angular_pixel_footprint, false);
+                var clouds: ScatterResult;
+                if (WITH_CLOUD_COLUMNS) {
+                    clouds = ray_march_cloud_columns(ndc, z_debug_top, z_surface, sun_dir, false);
+                } else {
+                    clouds = ray_march_clouds(ndc, z_debug_top, z_surface, sun_dir, angular_pixel_footprint, false);
+                }
                 let cd = 1.0 - clouds.transmittance.x;
                 debug_color = vec3<f32>(cd, cd, cd);
             }

@@ -51,6 +51,7 @@ src/
     cloud_density.wgsl   — Shared preview/export density definitions
     cloud_synthesis.wgsl — Shared weather systems, cloud regimes and resolution-free cloud detail
     cloud_export.wgsl    — Direct optical-depth and reconstruction-channel export
+    cloud_column_mips.wgsl — Coarser levels of the view's cloud columns, for soft far shadows
     terrain_detail.wgsl  — Finishes a fine terrain tile: adds valleys, erosion and gullies, packs the heights
     gullies.wgsl         — Ridges and gullies that run downhill, shared by the fine tiles and the export
     plate_motion.wgsl    — Plate lookup shared by preview and emission export; lava along boundaries
@@ -77,7 +78,7 @@ User parameters → `PlanetParams` → `DerivedProperties` (physics model) → r
 - Altitude zonation (forest → alpine → rock → snow)
 - Ocean and polar ice rendering
 - Crater stamping
-- Bounded ray-marched cloud volume, lighting, and surface shadows
+- Bounded ray-marched cloud volume, lighting, and surface shadows, read from cloud columns that a pass of their own (`fs_cloud_columns`) draws once per view
 
 Cloud synthesis (`cloud_synthesis` strength, Clouds > Structure) rebuilds each column from the solver's fields plus synoptic systems and climatological regimes, with a probability coverage remap so 2K and 8K agree. Export repeats the weather sequence from an immutable snapshot at bounded field resolution. `clouds.exr` contains direct optical depth plus reconstruction channels; preview visibility and opacity do not affect export.
 

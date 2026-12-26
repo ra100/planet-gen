@@ -14,6 +14,9 @@ behaviour).
   Planets without a magnetic field, like MARS, glow in patches.
 - High layers: a slider in the Climate tab adds airglow, night-shining clouds, high
   dust on MARS, and the upper haze of VENUS and TITAN
+- Clouds are lit in three dimensions: they shade themselves, each other and the ground,
+  most visibly in low sun and close up. Low, deep and ice cloud each have a density
+  profile of their own. The exported heights of thick clouds change slightly.
 
 ### Changed
 
