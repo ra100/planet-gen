@@ -650,6 +650,30 @@ pub fn hud_chip(
     });
 }
 
+/// A running task: what it does and, where that is known, the `share` of it that
+/// is done, from 0 to 1.
+pub fn progress_notice(ui: &mut egui::Ui, text: &str, share: Option<f32>) {
+    let label = |text: String| RichText::new(text).monospace().size(11.0);
+    let row = ui.horizontal(|ui| {
+        ui.spinner();
+        ui.label(label(text.to_owned()).color(theme::TEXT));
+        if let Some(share) = share {
+            // Always as wide as 100%, so that the notice keeps its size.
+            ui.label(label(format!("{:>3.0}%", share * 100.0)).color(theme::TEXT_DIM));
+        }
+    });
+    if let Some(share) = share {
+        const HEIGHT: f32 = 3.0;
+        let size = egui::vec2(row.response.rect.width(), HEIGHT);
+        let (track, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let mut done = track;
+        done.set_width(track.width() * share.clamp(0.0, 1.0));
+        ui.painter().rect_filled(track, 1, theme::EDGE_STRONG);
+        ui.painter().rect_filled(done, 1, theme::ACCENT);
+        ui.add_space(2.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

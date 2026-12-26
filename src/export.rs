@@ -24,7 +24,7 @@ use crate::planet::{DerivedProperties, PlanetParams};
 use crate::plates::{PlateGenParams, PlateGpu};
 use crate::png_writer::{AtomicScanlinePngWriter, PngRowFormat};
 use crate::preview::{GiantUniforms, PreviewUniforms, RockyUniforms, plate_motion_bytes};
-use crate::rivers::{RiverMap, RiverNetwork};
+use crate::rivers::{MeshCache, RiverMap, RiverNetwork};
 use crate::storage;
 use crate::task::Pacer;
 use crate::tectonic_history::{planet_records, plate_count};
@@ -4415,6 +4415,7 @@ async fn export_planet(
     )
     .await?;
     let rivers = crate::scene::rivers(params, derived, config.river_valleys, config.glaciers);
+    let mut pacer = Pacer::default();
     let network = if rivers.flow() {
         let relief = terrain_pipeline
             .generate_params_async(
@@ -4427,11 +4428,18 @@ async fn export_planet(
         let winds = WindFieldPipeline::new(gpu)?
             .prevailing_winds(gpu, &relief, ocean_level, &rivers)
             .await?;
-        RiverNetwork::trace(&relief, ocean_level, &rivers, Some(&winds)).await
+        RiverNetwork::trace(
+            &MeshCache::default(),
+            &relief,
+            ocean_level,
+            &rivers,
+            Some(&winds),
+            &mut pacer,
+        )
+        .await
     } else {
         None
     };
-    let mut pacer = Pacer::default();
     let river_map = match &network {
         Some(network) => {
             network.carve(&mut terrain, &mut pacer).await;

@@ -6,7 +6,7 @@ use planet_gen::{
     planet::{DerivedProperties, PlanetParams},
     planet_file,
     plates::{PlateGenParams, generate_plates},
-    rivers::RiverNetwork,
+    rivers::{MeshCache, RiverNetwork},
     scene,
     terrain_compute::{
         DynamicsTextures, ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline,
@@ -278,7 +278,16 @@ fn file_planet(gpu: &GpuContext, path: &str) -> Planet {
         let winds = pipeline.prevailing_winds(gpu, &terrain, terrain_ocean_level, &rivers);
         pollster::block_on(winds).expect("prevailing winds")
     });
-    let network = RiverNetwork::trace(&terrain, terrain_ocean_level, &rivers, winds.as_ref());
+    let meshes = MeshCache::default();
+    let mut pacer = Pacer::default();
+    let network = RiverNetwork::trace(
+        &meshes,
+        &terrain,
+        terrain_ocean_level,
+        &rivers,
+        winds.as_ref(),
+        &mut pacer,
+    );
     if let Some(network) = pollster::block_on(network) {
         pollster::block_on(network.carve(&mut terrain, &mut Pacer::default()));
     }

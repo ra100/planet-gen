@@ -21,7 +21,11 @@ mod rain;
 use glaciers::Glaciers;
 use inland::Inland;
 use mesh::Mesh;
+pub use mesh::MeshCache;
 pub use rain::Winds;
+
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::climate::{hadley_edge_deg, subpolar_low_deg, temperature_contrast, water_cycle};
 use crate::cube_sphere::cube_to_sphere;
@@ -88,6 +92,13 @@ const REACH: f32 = 1.75;
 /// The same for glaciers, whose troughs and fjords have steep walls.
 const ICE_REACH: f32 = 1.25;
 
+/// Shares of the work that are done when the rivers start to flow and when they
+/// have cut their valleys, then when the terrain gets them and the map is drawn.
+/// Measured on EARTH with four cores.
+const TRACED: std::ops::Range<f32> = 0.3..0.85;
+const CARVING: f32 = 0.9;
+const DRAWING: f32 = 0.95;
+
 const NONE: u32 = u32::MAX;
 
 /// Cells of a cube grid with equal angles between its rows. Cells on face edges
@@ -100,8 +111,9 @@ struct Grid {
     /// One such place for every cell.
     place_of: Vec<u32>,
     directions: Vec<[f32; 3]>,
-    /// Up to eight cells around each cell, padded with [`NONE`].
-    neighbors: Vec<[u32; 8]>,
+    /// Up to eight cells around each cell on a face edge, padded with [`NONE`].
+    /// The others find theirs on their own face.
+    across_edges: HashMap<u32, [u32; 8]>,
 }
 
 impl Grid {
@@ -109,7 +121,7 @@ impl Grid {
         let mut cell_of = vec![NONE; 6 * size * size];
         let mut directions = Vec::new();
         let mut place_of = Vec::new();
-        let mut on_edges = std::collections::HashMap::new();
+        let mut on_edges = HashMap::new();
         for (texel, cell) in cell_of.iter_mut().enumerate() {
             let (face, x, y) = (texel / (size * size), texel % size, texel / size % size);
             let place = |index: usize| {
@@ -130,10 +142,13 @@ impl Grid {
                 add()
             };
         }
-        let mut neighbors = vec![[NONE; 8]; directions.len()];
+        let mut across_edges = HashMap::new();
         for (texel, &cell) in cell_of.iter().enumerate() {
             let (face, x, y) = (texel / (size * size), texel % size, texel / size % size);
-            let around = &mut neighbors[cell as usize];
+            if (1..size - 1).contains(&x) && (1..size - 1).contains(&y) {
+                continue;
+            }
+            let around: &mut [u32; 8] = across_edges.entry(cell).or_insert([NONE; 8]);
             for ny in y.saturating_sub(1)..=(y + 1).min(size - 1) {
                 for nx in x.saturating_sub(1)..=(x + 1).min(size - 1) {
                     let neighbor = cell_of[(face * size + ny) * size + nx];
@@ -151,7 +166,7 @@ impl Grid {
             cell_of,
             place_of,
             directions,
-            neighbors,
+            across_edges,
         }
     }
 
@@ -201,7 +216,26 @@ impl Grid {
     }
 
     fn around(&self, cell: usize) -> impl Iterator<Item = usize> + use<> {
-        self.neighbors[cell]
+        let place = self.place_of[cell] as usize;
+        let (x, y) = (place % self.size, place / self.size % self.size);
+        let inside = 1..self.size - 1;
+        let neighbors = if inside.contains(&x) && inside.contains(&y) {
+            let (above, below) = (place - self.size, place + self.size);
+            [
+                above - 1,
+                above,
+                above + 1,
+                place - 1,
+                place + 1,
+                below - 1,
+                below,
+                below + 1,
+            ]
+            .map(|place| self.cell_of[place])
+        } else {
+            self.across_edges[&(cell as u32)]
+        };
+        neighbors
             .into_iter()
             .take_while(|&neighbor| neighbor != NONE)
             .map(|neighbor| neighbor as usize)
@@ -511,7 +545,13 @@ async fn carve(
     let start = carved.clone();
     let crust = Crust::new(mesh);
     let mut raised = vec![0.0; carved.len()];
-    for _ in 0..ROUNDS {
+    // Settling usually takes about half of its rounds.
+    let reached = |rounds: u32| {
+        let share = rounds as f32 / (ROUNDS + SETTLING / 2) as f32;
+        TRACED.start + share.min(1.0) * (TRACED.end - TRACED.start)
+    };
+    for round in 0..ROUNDS {
+        pacer.reached(reached(round));
         pacer.pause_if_due().await;
         let drainage = route(mesh, &carved, sea_level, &inland.ends, pacer).await;
         pacer.pause_if_due().await;
@@ -568,6 +608,7 @@ async fn carve(
     // The lakes have to agree with the rivers that reach them in the end.
     let mut settled = 0;
     let (drainage, flow) = loop {
+        pacer.reached(reached(ROUNDS + settled));
         pacer.pause_if_due().await;
         let drainage = route(mesh, &carved, sea_level, &inland.ends, pacer).await;
         pacer.pause_if_due().await;
@@ -666,41 +707,43 @@ impl RiverNetwork {
 
     /// Lets water and ice run over `relief`, the planet's untouched terrain at
     /// [`Self::RELIEF_RESOLUTION`]. Without `winds` every place gets the rain of
-    /// its latitude. `None` on worlds without liquid water.
+    /// its latitude. `None` on worlds without liquid water. `meshes` spares the
+    /// next planet with the same seed a good part of the work.
     pub async fn trace(
+        meshes: &MeshCache,
         relief: &TectonicTerrain,
         sea_level: f32,
         rivers: &Rivers,
         winds: Option<&Winds>,
+        pacer: &mut Pacer,
     ) -> Option<Self> {
-        Self::trace_on_grid(RESOLUTION, relief, sea_level, rivers, winds).await
+        Self::trace_on_grid(meshes, RESOLUTION, relief, sea_level, rivers, winds, pacer).await
     }
 
     async fn trace_on_grid(
+        meshes: &MeshCache,
         size: usize,
         relief: &TectonicTerrain,
         sea_level: f32,
         rivers: &Rivers,
         winds: Option<&Winds>,
+        pacer: &mut Pacer,
     ) -> Option<Self> {
         if !rivers.flow() {
             return None;
         }
-        let grid = Grid::new(size);
-        let mut pacer = Pacer::default();
-        pacer.pause_if_due().await;
-        let mesh = Mesh::scatter(&grid, rivers.seed, &mut pacer).await;
+        let (grid, mesh) = meshes.scattered(size, rivers.seed, pacer).await;
+        pacer.reached(TRACED.start);
         let height = |cell: usize| relief.height_at(mesh.points[cell]);
-        let heights = for_cells(&mesh, &mut pacer, height).await;
+        let heights = for_cells(&mesh, pacer, height).await;
         let wetness = match winds {
-            Some(winds) => rain::wetness(&mesh, relief, sea_level, winds, &mut pacer).await,
+            Some(winds) => rain::wetness(&mesh, relief, sea_level, winds, pacer).await,
             None => vec![1.0; heights.len()],
         };
         pacer.pause_if_due().await;
-        let mut inland =
-            Inland::new(&mesh, &heights, sea_level, &wetness, rivers, &mut pacer).await;
+        let mut inland = Inland::new(&mesh, &heights, sea_level, &wetness, rivers, pacer).await;
         pacer.pause_if_due().await;
-        let carved = carve(&mesh, &mut inland, sea_level, rivers, &mut pacer).await;
+        let carved = carve(&mesh, &mut inland, sea_level, rivers, pacer).await;
         pacer.pause_if_due().await;
         let valleys: Vec<f32> = inland
             .heights
@@ -708,9 +751,10 @@ impl RiverNetwork {
             .zip(&carved.change)
             .map(|(height, change)| height + change)
             .collect();
-        let drainage = route(&mesh, &valleys, sea_level, &inland.ends, &mut pacer).await;
+        pacer.reached(TRACED.end);
+        let drainage = route(&mesh, &valleys, sea_level, &inland.ends, pacer).await;
         let glaciers = Glaciers::new(
-            &mesh, &valleys, &drainage, sea_level, &wetness, rivers, &mut pacer,
+            &mesh, &valleys, &drainage, sea_level, &wetness, rivers, pacer,
         )
         .await;
         pacer.pause_if_due().await;
@@ -728,7 +772,7 @@ impl RiverNetwork {
             Some(glaciers) => glaciers.sea.iter().map(|sea| !sea).collect(),
             None => valleys.iter().map(|&height| height > sea_level).collect(),
         };
-        let points = smooth_courses(&mesh, &carved, &mut pacer).await;
+        let points = smooth_courses(&mesh, &carved, pacer).await;
         Some(Self {
             places: Places { grid, points },
             carved,
@@ -743,6 +787,7 @@ impl RiverNetwork {
     /// Carves the valleys into the planet's terrain at any resolution, then the
     /// troughs and fjords of the glaciers, and fills the lakes.
     pub async fn carve(&self, terrain: &mut TectonicTerrain, pacer: &mut Pacer) {
+        pacer.reached(CARVING);
         let sea_level = self.sea_level;
         let resolution = terrain.resolution as usize;
         let place = |index: usize| index as f32 / (resolution - 1) as f32;
@@ -792,6 +837,7 @@ impl RiverNetwork {
     }
 
     pub async fn map(&self, pacer: &mut Pacer) -> RiverMap {
+        pacer.reached(DRAWING);
         RiverMap::draw(
             &self.places,
             &self.carved,
@@ -874,7 +920,7 @@ async fn smooth_courses(mesh: &Mesh, carved: &Carved, pacer: &mut Pacer) -> Vec<
 /// Finds the points near a place on the sphere.
 struct Places {
     /// Its cell `i` lies near point `i`.
-    grid: Grid,
+    grid: Arc<Grid>,
     points: Vec<[f32; 3]>,
 }
 
@@ -1282,7 +1328,10 @@ mod tests {
     }
 
     pub(super) fn carve_on_grid(terrain: &mut TectonicTerrain, rivers: &Rivers) {
-        let network = RiverNetwork::trace_on_grid(65, terrain, 0.0, rivers, None);
+        let meshes = MeshCache::default();
+        let mut pacer = Pacer::default();
+        let network =
+            RiverNetwork::trace_on_grid(&meshes, 65, terrain, 0.0, rivers, None, &mut pacer);
         if let Some(network) = pollster::block_on(network) {
             pollster::block_on(network.carve(terrain, &mut Pacer::default()));
         }
@@ -1313,13 +1362,14 @@ mod tests {
         let grid = Grid::new(size);
         // Faces share their edges, and three faces share each corner.
         assert_eq!(grid.directions.len(), 6 * size * size - 12 * size + 8);
-        for (cell, neighbors) in grid.neighbors.iter().enumerate() {
+        for cell in 0..grid.directions.len() {
             for neighbor in grid.around(cell) {
                 assert!(grid.around(neighbor).any(|back| back == cell));
                 let apart = squared_distance(grid.directions[cell], grid.directions[neighbor]);
                 assert!(apart.sqrt() < 2.0 * grid.spacing(), "{cell} to {neighbor}");
             }
-            assert!(neighbors[5] != NONE, "cell {cell} has {neighbors:?}");
+            let neighbors: Vec<usize> = grid.around(cell).collect();
+            assert!(neighbors.len() >= 6, "cell {cell} has {neighbors:?}");
         }
     }
 
@@ -1451,7 +1501,7 @@ mod tests {
     fn height_changes_spread_smoothly_across_cube_edges() {
         let (grid, mesh) = mesh(33);
         let places = Places {
-            grid,
+            grid: Arc::new(grid),
             points: mesh.points,
         };
         let mut finder = places.finder(REACH);
@@ -1483,7 +1533,10 @@ mod tests {
     fn valleys_do_not_depend_on_the_resolution() {
         let (mut coarse, mut fine) = (terrain(129), terrain(257));
         let (coarse_before, fine_before) = (coarse.clone(), fine.clone());
-        let network = RiverNetwork::trace_on_grid(65, &coarse, 0.0, &EARTH, None);
+        let meshes = MeshCache::default();
+        let mut pacer = Pacer::default();
+        let network =
+            RiverNetwork::trace_on_grid(&meshes, 65, &coarse, 0.0, &EARTH, None, &mut pacer);
         let network = pollster::block_on(network).expect("a world with rivers");
         for terrain in [&mut coarse, &mut fine] {
             pollster::block_on(network.carve(terrain, &mut Pacer::default()));
@@ -1499,6 +1552,35 @@ mod tests {
             }
         }
         assert!(difference < 0.01 * change, "{difference} of {change}");
+    }
+
+    #[test]
+    fn progress_only_grows_while_rivers_carve() {
+        let progress = crate::task::Progress::default();
+        let mut pacer = Pacer::reporting_to(progress.clone());
+        let meshes = MeshCache::default();
+        let mut terrain = terrain(65);
+        let relief = terrain.clone();
+        let work = async {
+            let network =
+                RiverNetwork::trace_on_grid(&meshes, 65, &relief, 0.0, &EARTH, None, &mut pacer)
+                    .await
+                    .expect("a world with rivers");
+            network.carve(&mut terrain, &mut pacer).await;
+            network.map(&mut pacer).await
+        };
+        let mut work = std::pin::pin!(work);
+        let mut shares = vec![0.0];
+        let watch = std::future::poll_fn(|context| {
+            let step = work.as_mut().poll(context).map(drop);
+            shares.push(progress.share());
+            step
+        });
+        pollster::block_on(watch);
+        assert!(shares.is_sorted(), "{shares:?}");
+        shares.dedup();
+        assert!(shares.len() > 8, "{shares:?}");
+        assert_eq!(shares.last(), Some(&DRAWING));
     }
 
     #[test]
@@ -1545,7 +1627,7 @@ mod tests {
             flow,
         };
         let places = Places {
-            grid,
+            grid: Arc::new(grid),
             points: pollster::block_on(smooth_courses(&mesh, &carved, &mut Pacer::default())),
         };
         let map = pollster::block_on(RiverMap::draw(

@@ -6,6 +6,8 @@
 //! sea stays dry. The latitude belts in [`super::climate`] say how much it rains
 //! in each climate zone; this says how a place compares with its zone.
 
+use std::sync::Arc;
+
 use super::{Finder, Grid, Mesh, Places, mean};
 use crate::export::direction_to_face_uv;
 use crate::task::{Pacer, for_all};
@@ -112,7 +114,7 @@ pub async fn wetness(
     let ground = Ground::new(&grid, relief, sea_level);
     let places = Places {
         points: grid.directions.clone(),
-        grid,
+        grid: Arc::new(grid),
     };
     let mut rain = vec![0.0; places.points.len()];
     for season in 0..winds.seasons.len() {

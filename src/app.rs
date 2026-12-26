@@ -15,10 +15,10 @@ use crate::planet::{DerivedProperties, PlanetParams, SurfaceOverrides};
 use crate::planet_file::{self, PlanetFile};
 use crate::presets;
 use crate::preview::{Compiled, PreviewRenderer, PreviewUniforms};
-use crate::rivers::{RiverMap, RiverNetwork, Rivers, Winds};
+use crate::rivers::{MeshCache, RiverMap, RiverNetwork, Rivers, Winds};
 use crate::scene::{self, SunView};
 use crate::star::{self, Star};
-use crate::task::{Pacer, Pending};
+use crate::task::{Pacer, Pending, Progress};
 use crate::terrain_compute::{
     DynamicsTextures, ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline,
     TerrainGenerationParams, WindFieldPipeline, earth_relative_rotation_rate,
@@ -192,6 +192,9 @@ pub struct PlanetGenApp {
     river_winds: Option<Winds>,            // see `TerrainJob::winds`
     rivers_due: bool,                      // valleys still have to be carved into erosion_terrain
     rivers_job: Option<Pending<(TectonicTerrain, Option<RiverMap>)>>,
+    rivers_progress: Progress,
+    /// Where rivers can run; the same for all planets with one seed.
+    river_meshes: MeshCache,
     image_job: Option<ImageJob>,
     turntable: Option<Turntable>,
     turntable_frames: u32,
@@ -418,6 +421,8 @@ impl PlanetGenApp {
             river_winds: None,
             rivers_due: false,
             rivers_job: None,
+            rivers_progress: Progress::default(),
+            river_meshes: MeshCache::default(),
             image_job: None,
             turntable: None,
             turntable_frames: 120,
@@ -651,13 +656,24 @@ impl PlanetGenApp {
         let rivers = self.rivers();
         let relief = self.river_relief.take();
         let winds = self.river_winds.take();
+        let meshes = self.river_meshes.clone();
+        let progress = Progress::default();
+        self.rivers_progress = progress.clone();
         self.rivers_job = Some(Pending::compute(&self.egui_ctx, async move {
+            let mut pacer = Pacer::reporting_to(progress);
             let relief = relief.as_ref().unwrap_or(&terrain);
-            let network = RiverNetwork::trace(relief, sea_level, &rivers, winds.as_ref()).await;
+            let network = RiverNetwork::trace(
+                &meshes,
+                relief,
+                sea_level,
+                &rivers,
+                winds.as_ref(),
+                &mut pacer,
+            )
+            .await;
             let Some(network) = network else {
                 return (terrain, None);
             };
-            let mut pacer = Pacer::default();
             network.carve(&mut terrain, &mut pacer).await;
             let map = network.map(&mut pacer).await;
             (terrain, Some(map))
@@ -683,6 +699,24 @@ impl PlanetGenApp {
     /// True while rivers or erosion still have to shape the shown terrain.
     fn terrain_is_eroding(&self) -> bool {
         self.rivers_due || self.rivers_job.is_some() || self.erosion_remaining > 0
+    }
+
+    /// What the terrain is waiting for, and how much of that is done if it can
+    /// be told, for the notice over the planet.
+    fn terrain_notice(&self) -> (&'static str, Option<f32>) {
+        if self.rivers_due || self.rivers_job.is_some() {
+            let detail = match (self.river_valleys > 0.0, self.glaciers > 0.0) {
+                (true, true) => "ADDING DETAIL · RIVERS AND GLACIERS",
+                (false, true) => "ADDING DETAIL · GLACIERS",
+                _ => "ADDING DETAIL · RIVERS",
+            };
+            let share = self
+                .rivers_job
+                .as_ref()
+                .map_or(0.0, |_| self.rivers_progress.share());
+            return (detail, Some(share));
+        }
+        ("SHAPING TERRAIN", None)
     }
 
     /// Apply a batch of erosion iterations and re-render. Called each frame.
@@ -4544,26 +4578,14 @@ impl eframe::App for PlanetGenApp {
             && self.export_handle.is_none()
             && gen_elapsed > 1.0
         {
+            let (text, share) = self.terrain_notice();
             widgets::hud_chip(
                 ctx,
                 egui::Id::new("hud_loading"),
                 self.hud_rect,
                 egui::Align2::CENTER_CENTER,
                 0.0,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(
-                            RichText::new(format!(
-                                "GENERATING TERRAIN · {}px",
-                                self.preview_resolution
-                            ))
-                            .monospace()
-                            .size(11.0)
-                            .color(theme::TEXT),
-                        );
-                    });
-                },
+                |ui| widgets::progress_notice(ui, text, share),
             );
         }
 
