@@ -8,7 +8,7 @@
 
 use super::{Finder, Grid, Mesh, Places, mean};
 use crate::export::direction_to_face_uv;
-use crate::task::Pacer;
+use crate::task::{Pacer, for_all};
 use crate::terrain_compute::TectonicTerrain;
 
 /// Cells along a face edge of the grid the vapor drifts on, about 100 km each.
@@ -123,12 +123,13 @@ pub async fn wetness(
             *rain += settled * year_share / EARTH_MEAN;
         }
     }
-    pacer.pause_if_due().await;
-    let mut finder = places.finder(super::REACH);
-    mesh.points
-        .iter()
-        .map(|&point| mean(shares_at(&mut finder, point), |cell| rain[cell]))
-        .collect()
+    let parts = mesh.points.chunks(1 << 12).collect();
+    let parts = for_all(parts, pacer, |points| {
+        let mut finder = places.finder(super::REACH);
+        let rain = |&point| mean(shares_at(&mut finder, point), |cell| rain[cell]);
+        points.iter().map(rain).collect::<Vec<f32>>()
+    });
+    parts.await.concat()
 }
 
 /// Lets vapor drift with one season's winds until it settles, and returns the

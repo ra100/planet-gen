@@ -6,7 +6,10 @@
 //! is gone, the hollows hold lakes, and those that open to the sea are fjords.
 
 use super::inland::basins;
-use super::{Drainage, Mesh, Rivers, climate, evaporation, route, smoothstep, thermal_drop};
+use super::{
+    Drainage, Mesh, Rivers, climate, evaporation, for_cells, route, smoothstep, thermal_drop,
+};
+use crate::task::Pacer;
 
 /// How much colder an ice age is, in °C.
 const ICE_AGE_COOLING: f32 = 10.0;
@@ -47,74 +50,70 @@ const WETTEST_SNOW: f32 = 1.2;
 
 impl Glaciers {
     /// `None` on worlds that are too warm even for ice-age glaciers.
-    pub fn new(
+    pub async fn new(
         mesh: &Mesh,
         heights: &[f32],
+        drainage: &Drainage,
         sea_level: f32,
-        ends: &[bool],
         wetness: &[f32],
         rivers: &Rivers,
+        pacer: &mut Pacer,
     ) -> Option<Self> {
         if rivers.glaciers <= 0.0 {
             return None;
         }
-        let drainage = route(mesh, heights, sea_level, ends);
-        let walls = walls(mesh, heights);
+        let walls = walls(mesh, heights, pacer).await;
+        let snow = |cooling: f32| {
+            move |cell: usize| {
+                let (height, direction) = (heights[cell], mesh.points[cell]);
+                if height <= sea_level {
+                    return 0.0;
+                }
+                mass_balance(direction, height, sea_level, wetness[cell], rivers, cooling)
+            }
+        };
         // Ice from many cells leaves through one valley, so its tongue melts
         // over far less ground than it gathered on.
-        let flux_after = |cooling: f32, tongue_melt: f32, valley: &dyn Fn(usize) -> f32| {
-            let balance: Vec<f32> = (0..heights.len())
-                .map(|cell| {
-                    let (height, direction) = (heights[cell], mesh.points[cell]);
-                    if height <= sea_level {
-                        return 0.0;
-                    }
-                    match mass_balance(direction, height, sea_level, wetness[cell], rivers, cooling)
-                    {
-                        gain if gain > 0.0 => gain * valley(cell),
-                        loss => loss * tongue_melt,
-                    }
-                })
-                .collect();
-            // Where no valley holds a glacier together, it spreads and thins.
-            ice_flux(&drainage, &balance, |cell| 0.5 + 0.5 * valley(cell))
-        };
-        let flux = flux_after(ICE_AGE_COOLING, 2.0, &|_| 1.0);
+        let mut balance = for_cells(mesh, pacer, snow(ICE_AGE_COOLING)).await;
+        for balance in balance.iter_mut().filter(|balance| **balance < 0.0) {
+            *balance *= 2.0;
+        }
+        pacer.pause_if_due().await;
+        let flux = ice_flux(drainage, &balance, |_| 1.0);
         if flux.iter().all(|&flux| flux <= 0.0) {
             return None;
         }
-        let coast = cells_to_sea(&drainage);
-        let mut cut: Vec<f32> = (0..heights.len())
-            .map(|cell| {
-                let above_sea = heights[cell] - sea_level;
-                if above_sea <= 0.0 || flux[cell] <= 0.0 {
-                    return 0.0;
-                }
-                let annual = climate(
-                    mesh.points[cell],
-                    heights[cell],
-                    sea_level,
-                    wetness[cell],
-                    rivers,
-                )
-                .temperature
-                    - ICE_AGE_COOLING;
-                // Ice frozen to its bed does not slide, and cuts nothing. On
-                // open plains it spreads out and only scrapes the ground.
-                let sliding = smoothstep(-40.0, -15.0, annual);
-                let confined = 0.12 + 0.88 * smoothstep(0.01, 0.10, walls[cell]);
-                // Glaciers that calve into the sea flow fastest near it.
-                let calving = 1.0 + 1.5 * (-coast[cell] / 5.0).exp();
-                let depth = DEEPEST_CUT
-                    * rivers.glaciers
-                    * sliding
-                    * confined
-                    * calving
-                    * (1.0 - (-flux[cell] / CUTTING_FLUX).exp());
-                let deepest = above_sea + 0.05 * (FJORD_LENGTH - coast[cell]);
-                depth.min(deepest.max(0.3 * above_sea))
-            })
-            .collect();
+        let coast = cells_to_sea(drainage);
+        let deepest_cut = |cell: usize| {
+            let above_sea = heights[cell] - sea_level;
+            if above_sea <= 0.0 || flux[cell] <= 0.0 {
+                return 0.0;
+            }
+            let annual = climate(
+                mesh.points[cell],
+                heights[cell],
+                sea_level,
+                wetness[cell],
+                rivers,
+            )
+            .temperature
+                - ICE_AGE_COOLING;
+            // Ice frozen to its bed does not slide, and cuts nothing. On
+            // open plains it spreads out and only scrapes the ground.
+            let sliding = smoothstep(-40.0, -15.0, annual);
+            let confined = 0.12 + 0.88 * smoothstep(0.01, 0.10, walls[cell]);
+            // Glaciers that calve into the sea flow fastest near it.
+            let calving = 1.0 + 1.5 * (-coast[cell] / 5.0).exp();
+            let depth = DEEPEST_CUT
+                * rivers.glaciers
+                * sliding
+                * confined
+                * calving
+                * (1.0 - (-flux[cell] / CUTTING_FLUX).exp());
+            let deepest = above_sea + 0.05 * (FJORD_LENGTH - coast[cell]);
+            depth.min(deepest.max(0.3 * above_sea))
+        };
+        let mut cut = for_cells(mesh, pacer, deepest_cut).await;
         // Glaciers that reach the sea cut through the shore.
         for &cell in drainage.order.iter().rev() {
             let (cell, receiver) = (cell as usize, drainage.receiver[cell as usize] as usize);
@@ -124,6 +123,7 @@ impl Glaciers {
         }
 
         let mut bed: Vec<f32> = heights.iter().zip(&cut).map(|(h, cut)| h - cut).collect();
+        pacer.pause_if_due().await;
         let sea = flood(mesh, heights, &bed, sea_level);
         // Hollows below sea level that the sea does not reach are lakes too.
         let dammed: Vec<f32> = bed
@@ -139,13 +139,15 @@ impl Glaciers {
             .collect();
         let ends: Vec<bool> = sea
             .iter()
-            .zip(ends)
-            .map(|(sea, end)| *sea || *end)
+            .enumerate()
+            // Water also stops in lakes without an outlet.
+            .map(|(cell, sea)| *sea || drainage.receiver[cell] as usize == cell)
             .collect();
-        let surface = route(mesh, &dammed, sea_level, &ends).surface;
+        let surface = route(mesh, &dammed, sea_level, &ends, pacer).await.surface;
         let hollow = |cell: usize| {
             !sea[cell] && cut[cell] > LAKE_DEPTH && surface[cell] - bed[cell] > LAKE_DEPTH
         };
+        pacer.pause_if_due().await;
         let mut water = vec![f32::NEG_INFINITY; heights.len()];
         for basin in basins(mesh, hollow) {
             let depth = |cell: usize| surface[cell] - bed[cell];
@@ -157,6 +159,7 @@ impl Glaciers {
             }
         }
         let wet = |cell: usize| water[cell] - bed[cell] > LAKE_DEPTH;
+        pacer.pause_if_due().await;
         let from_edge = steps_from_ice_edge(mesh, heights, &flux, sea_level);
         let lake_country = |cell: usize| {
             // Moraines dam lakes where the ice ended, and steep valleys hold
@@ -178,6 +181,7 @@ impl Glaciers {
                 * smoothstep(100.0, 300.0, today.rain)
                 * smoothstep(0.4, 0.9, today.rain / evaporation(today.temperature))
         };
+        pacer.pause_if_due().await;
         let mut lakes = vec![f32::NEG_INFINITY; heights.len()];
         let mut filled = Vec::new();
         for basin in basins(mesh, wet) {
@@ -198,13 +202,22 @@ impl Glaciers {
         }
         // Today's ice shows as valley glaciers between mountains; the ice caps of
         // climate.wgsl cover open ground.
-        let flow = flux_after(0.0, 8.0, &|cell| smoothstep(0.10, 0.25, walls[cell]));
+        let valley = |cell: usize| smoothstep(0.10, 0.25, walls[cell]);
+        let snow = snow(0.0);
+        let balance = for_cells(mesh, pacer, |cell| match snow(cell) {
+            gain if gain > 0.0 => gain * valley(cell),
+            loss => loss * 8.0,
+        });
+        let balance = balance.await;
+        pacer.pause_if_due().await;
+        // Where no valley holds a glacier together, it spreads and thins.
+        let flow = ice_flux(drainage, &balance, |cell| 0.5 + 0.5 * valley(cell));
         Some(Self {
             cut,
             sea,
             lakes,
             flow,
-            receiver: drainage.receiver,
+            receiver: drainage.receiver.clone(),
         })
     }
 }
@@ -279,20 +292,16 @@ fn steps_from_ice_edge(mesh: &Mesh, heights: &[f32], flux: &[f32], sea_level: f3
 }
 
 /// How far the highest ground within two cells stands above each cell.
-fn walls(mesh: &Mesh, heights: &[f32]) -> Vec<f32> {
-    let highest_around = |heights: &[f32]| -> Vec<f32> {
-        (0..heights.len())
-            .map(|cell| {
-                mesh.around(cell)
-                    .fold(heights[cell], |highest, n| highest.max(heights[n]))
-            })
-            .collect()
+async fn walls(mesh: &Mesh, heights: &[f32], pacer: &mut Pacer) -> Vec<f32> {
+    let highest_around = |heights: &[f32], cell: usize| {
+        mesh.around(cell)
+            .fold(heights[cell], |highest, n| highest.max(heights[n]))
     };
-    highest_around(&highest_around(heights))
-        .iter()
-        .zip(heights)
-        .map(|(highest, height)| highest - height)
-        .collect()
+    let around = for_cells(mesh, pacer, |cell| highest_around(heights, cell)).await;
+    for_cells(mesh, pacer, |cell| {
+        highest_around(&around, cell) - heights[cell]
+    })
+    .await
 }
 
 /// The sea, spread into every hollow below its level that it can reach.
@@ -328,6 +337,20 @@ mod tests {
         let mut terrain = terrain(129);
         carve_on_grid(&mut terrain, rivers);
         terrain
+    }
+
+    fn glaciers(
+        mesh: &Mesh,
+        heights: &[f32],
+        wetness: &[f32],
+        rivers: &Rivers,
+    ) -> Option<Glaciers> {
+        let ends = sea_of(heights);
+        let mut pacer = Pacer::default();
+        pollster::block_on(async {
+            let drainage = route(mesh, heights, 0.0, &ends, &mut pacer).await;
+            Glaciers::new(mesh, heights, &drainage, 0.0, wetness, rivers, &mut pacer).await
+        })
     }
 
     #[test]
@@ -367,8 +390,7 @@ mod tests {
         let heights = heights(&mesh);
         let even = vec![1.0; heights.len()];
         let lakes_of = |rivers: &Rivers, wetness: &[f32]| {
-            let glaciers = Glaciers::new(&mesh, &heights, 0.0, &sea_of(&heights), wetness, rivers)
-                .expect("an ice age");
+            let glaciers = glaciers(&mesh, &heights, wetness, rivers).expect("an ice age");
             let lakes = glaciers.lakes;
             basins(&mesh, |cell| lakes[cell].is_finite())
         };
@@ -400,15 +422,8 @@ mod tests {
     fn ice_opens_fjords_and_leaves_lakes_above_the_sea() {
         let (_, mesh) = mesh(65);
         let heights = heights(&mesh);
-        let glaciers = Glaciers::new(
-            &mesh,
-            &heights,
-            0.0,
-            &sea_of(&heights),
-            &vec![1.0; heights.len()],
-            &COOL,
-        )
-        .expect("an ice age");
+        let glaciers =
+            glaciers(&mesh, &heights, &vec![1.0; heights.len()], &COOL).expect("an ice age");
         let land = |cell: &usize| heights[*cell] > 0.0;
         let fjords = (0..heights.len())
             .filter(land)
