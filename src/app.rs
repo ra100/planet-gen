@@ -1245,11 +1245,14 @@ impl PlanetGenApp {
         self.weather_pipeline
             .generate(&self.gpu, snapshot, terrain, dynamics, weather.back());
         weather.mark_submitted(&self.gpu.queue, revision);
+        // The wind that draws out the clouds is already the new one.
+        self.preview_renderer.clouds_changed();
     }
 
     fn poll_weather(&mut self) -> bool {
         let _ = self.gpu.device.poll(wgpu::PollType::Poll);
         if self.weather.as_mut().is_some_and(WeatherLifecycle::poll) {
+            self.preview_renderer.clouds_changed();
             self.needs_render = true;
         }
         self.dispatch_weather();

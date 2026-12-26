@@ -1433,7 +1433,3 @@ fn cloud_column_sample_synthesized(direction: vec3<f32>, footprint: f32) -> Clou
     column.thickness_km = heights.y;
     return column;
 }
-
-fn cloud_synthesis_mass(direction: vec3<f32>, footprint: f32) -> vec4<f32> {
-    return cloud_synthesis_cloud(direction, footprint).mass;
-}

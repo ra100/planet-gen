@@ -192,7 +192,8 @@ fn main() {
                 ozone: 0.0,
                 rayleigh: 1.0,
                 methane: 0.0,
-                padding: [0.0; 2],
+                cloud_column_margin: 0.0,
+                padding: 0.0,
             };
 
             let pixels = renderer.render(&gpu, &uniforms, &cubemap_view, None, None, render_size);
