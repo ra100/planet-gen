@@ -16,7 +16,7 @@ use crate::presets;
 use crate::preview::{Compiled, PreviewRenderer, PreviewUniforms};
 use crate::rivers::{RiverMap, RiverNetwork, Rivers, Winds};
 use crate::scene;
-use crate::task::Pending;
+use crate::task::{Pacer, Pending};
 use crate::terrain_compute::{
     DynamicsTextures, ErosionClimate, ErosionPipeline, TectonicTerrain, TerrainComputePipeline,
     TerrainGenerationParams, WindFieldPipeline, earth_relative_rotation_rate,
@@ -639,11 +639,13 @@ impl PlanetGenApp {
         self.rivers_job = Some(Pending::compute(&self.egui_ctx, async move {
             let relief = relief.as_ref().unwrap_or(&terrain);
             let network = RiverNetwork::trace(relief, sea_level, &rivers, winds.as_ref()).await;
-            let map = network.map(|network| {
-                network.carve(&mut terrain);
-                network.map()
-            });
-            (terrain, map)
+            let Some(network) = network else {
+                return (terrain, None);
+            };
+            let mut pacer = Pacer::default();
+            network.carve(&mut terrain, &mut pacer).await;
+            let map = network.map(&mut pacer).await;
+            (terrain, Some(map))
         }));
     }
 

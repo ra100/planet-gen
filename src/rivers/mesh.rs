@@ -7,7 +7,7 @@
 //! direction that water prefers.
 
 use super::{Grid, NONE, dot, minus, normalized, squared_distance, unit_noise};
-use crate::task::Pacer;
+use crate::task::{Pacer, for_all};
 
 /// Scattered points and which of them are neighbours. Point `i` belongs to
 /// cell `i` of the [`Grid`], which only serves to find it.
@@ -17,6 +17,8 @@ pub(super) struct Mesh {
     /// Neighbours of point `i` are `links[starts[i]..starts[i + 1]]`.
     starts: Vec<u32>,
     links: Vec<u32>,
+    /// Mean spacing of points over the length of each link.
+    closeness: Vec<f32>,
     /// Mean distance between grid cells, in radians.
     pub spacing: f32,
 }
@@ -59,12 +61,19 @@ impl Mesh {
                 rest = after;
             }
         }
-        Self {
+        let mut mesh = Self {
             points,
             starts,
             links,
+            closeness: Vec::new(),
             spacing,
-        }
+        };
+        pacer.pause_if_due().await;
+        mesh.closeness = (0..mesh.len())
+            .flat_map(|point| mesh.around(point).map(move |n| (point, n)))
+            .map(|(point, n)| mesh.closeness(point, n))
+            .collect();
+        mesh
     }
 
     pub fn len(&self) -> usize {
@@ -74,6 +83,16 @@ impl Mesh {
     pub fn around(&self, point: usize) -> impl Iterator<Item = usize> + '_ {
         let links = self.starts[point] as usize..self.starts[point + 1] as usize;
         self.links[links].iter().map(|&link| link as usize)
+    }
+
+    /// The neighbours of a point and how close they are, see [`Mesh::closeness`].
+    pub fn links(&self, point: usize) -> impl Iterator<Item = (usize, f32)> + '_ {
+        let links = self.starts[point] as usize..self.starts[point + 1] as usize;
+        let closeness = self.closeness[links.clone()].iter().copied();
+        self.links[links]
+            .iter()
+            .map(|&link| link as usize)
+            .zip(closeness)
     }
 
     /// Mean spacing of points over the distance between two of them.
@@ -91,7 +110,7 @@ async fn trace_all<T: Send>(
     pacer: &mut Pacer,
     collect: impl Fn(&Outline, [f32; 3], &mut Vec<T>) + Sync,
 ) -> Vec<Vec<T>> {
-    const PART: usize = 4096;
+    const PART: usize = 2048;
     let trace = |first: usize| {
         let mut outline = Outline::default();
         let mut results = Vec::with_capacity(PART);
@@ -101,37 +120,8 @@ async fn trace_all<T: Send>(
         }
         results
     };
-    let firsts: Vec<usize> = (0..points.len()).step_by(PART).collect();
-    pacer.pause_if_due().await;
-
-    #[cfg(target_arch = "wasm32")] // no threads in the browser
-    {
-        let mut parts = Vec::with_capacity(firsts.len());
-        for first in firsts {
-            pacer.pause_if_due().await;
-            parts.push(trace(first));
-        }
-        parts
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let workers = std::thread::available_parallelism().map_or(1, usize::from);
-        std::thread::scope(|scope| {
-            let threads: Vec<_> = firsts
-                .chunks(firsts.len().div_ceil(workers))
-                .map(|firsts| {
-                    let trace = &trace;
-                    scope.spawn(move || firsts.iter().map(|&first| trace(first)).collect())
-                })
-                .collect();
-            threads
-                .into_iter()
-                .flat_map(|thread| -> Vec<Vec<T>> {
-                    thread.join().expect("tracing a cell does not panic")
-                })
-                .collect()
-        })
-    }
+    let firsts = (0..points.len()).step_by(PART).collect();
+    for_all(firsts, pacer, trace).await
 }
 
 /// A corner of a Voronoi cell on the plane that touches the sphere at its

@@ -4424,10 +4424,14 @@ async fn export_planet(
     } else {
         None
     };
-    let river_map = network.as_ref().map(|network| {
-        network.carve(&mut terrain);
-        network.map()
-    });
+    let mut pacer = Pacer::default();
+    let river_map = match &network {
+        Some(network) => {
+            network.carve(&mut terrain, &mut pacer).await;
+            Some(network.map(&mut pacer).await)
+        }
+        None => None,
+    };
     timings.terrain_tiles_wall_ms = generation_started.elapsed().as_secs_f64() * 1000.0;
     timings.generation_inclusive_ms = generation_started.elapsed().as_secs_f64() * 1000.0;
     timings.generation_completed = true;
@@ -4460,7 +4464,7 @@ async fn export_planet(
         )
         .await?;
         if let Some(network) = &network {
-            network.carve(&mut meso_terrain);
+            network.carve(&mut meso_terrain, &mut pacer).await;
         }
         let meso_uneroded = meso_terrain.clone();
         progress.begin("erosion");

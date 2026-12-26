@@ -19,6 +19,7 @@
 //! `--time FRAMES` also prints the GPU time of the app's frames, turning (the
 //! clouds are drawn anew) and with only the light moving (they are kept).
 
+use planet_gen::task::Pacer;
 use planet_gen::{
     cloud_synthesis::weather_systems_with_storms,
     export::{self, ExportConfig, ExportLayers, ExportProgress},
@@ -192,8 +193,9 @@ fn capture(
     });
     let network = RiverNetwork::trace(relief, terrain_ocean_level, &rivers, winds.as_ref());
     let river_map = pollster::block_on(network).map(|network| {
-        network.carve(&mut terrain);
-        network.map()
+        let mut pacer = Pacer::default();
+        pollster::block_on(network.carve(&mut terrain, &mut pacer));
+        pollster::block_on(network.map(&mut pacer))
     });
     if file.show_erosion {
         let iterations = scene::preview_erosion_iterations(res, file.erosion_iterations);

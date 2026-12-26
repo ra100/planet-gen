@@ -107,3 +107,50 @@ impl Pacer {
         }
     }
 }
+
+/// Does `work` for every item and returns the results in order: on all CPU cores
+/// natively, one after the other with pauses in the browser, which has no
+/// threads. An item should take a few milliseconds.
+pub async fn for_all<I: Send, T: Send>(
+    items: Vec<I>,
+    pacer: &mut Pacer,
+    work: impl Fn(I) -> T + Sync,
+) -> Vec<T> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut results = Vec::with_capacity(items.len());
+        for item in items {
+            pacer.pause_if_due().await;
+            results.push(work(item));
+        }
+        results
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = pacer;
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(items.len());
+        let queue = std::sync::Mutex::new(items.into_iter().enumerate());
+        let next = || queue.lock().expect("taking an item does not panic").next();
+        let mut results: Vec<(usize, T)> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut done = Vec::new();
+                        while let Some((index, item)) = next() {
+                            done.push((index, work(item)));
+                        }
+                        done
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|thread| thread.join().expect("the work does not panic"))
+                .collect()
+        });
+        results.sort_unstable_by_key(|&(index, _)| index);
+        results.into_iter().map(|(_, result)| result).collect()
+    }
+}

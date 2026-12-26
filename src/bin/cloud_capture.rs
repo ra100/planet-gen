@@ -1,3 +1,4 @@
+use planet_gen::task::Pacer;
 use planet_gen::{
     cloud_synthesis::{DEFAULT_STORM_INTENSITY, weather_systems_with_storms},
     export::render_cloud_columns_equirect,
@@ -279,7 +280,7 @@ fn file_planet(gpu: &GpuContext, path: &str) -> Planet {
     });
     let network = RiverNetwork::trace(&terrain, terrain_ocean_level, &rivers, winds.as_ref());
     if let Some(network) = pollster::block_on(network) {
-        network.carve(&mut terrain);
+        pollster::block_on(network.carve(&mut terrain, &mut Pacer::default()));
     }
     if file.show_erosion {
         ErosionPipeline::new(gpu)
