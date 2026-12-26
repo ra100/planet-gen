@@ -988,14 +988,123 @@ fn rk_frost(
     return max(residual * step(0.5, residual_r), 0.8 * seasonal * step(0.5, seasonal_r)) * air;
 }
 
-// Lunar-Lambert photometry (McEwen 1991, 1996) replacing Lambert's mu0:
-// Lommel-Seeliger behaviour near opposition, so a full Moon is evenly
-// bright to its limb, fading to Lambert at high phase; plus the opposition
-// surge of shadow hiding (Hapke 1986).
-fn rk_lunar_lambert(mu0: f32, mu: f32, phase_deg: f32) -> f32 {
-    let a = clamp(phase_deg, 0.0, 180.0);
-    let l = clamp(1.0 - 0.019 * a + 2.42e-4 * a * a - 1.46e-6 * a * a * a, 0.0, 1.0);
-    let lommel = 2.0 * mu0 / max(mu0 + mu, 1.0e-4);
-    let surge = 1.0 + 0.4 / (1.0 + tan(radians(a) * 0.5) / 0.06);
-    return (l * lommel + (1.0 - l) * mu0) * surge;
+// ---- Light on airless regolith ----
+// Hapke's bidirectional reflectance (Hapke 1981, 1984, 1986, 2002, 2012): a
+// powder of backscattering grains that hide their own shadows near full
+// phase, strewn over slopes too small to resolve. It replaces Lambert's
+// cosine, and gives the evenly bright full Moon, its opposition surge, the
+// dim ground toward the terminator and the redder, flatter high phases.
+struct RockyHapke {
+    b: f32,        // width of the grains' Henyey-Greenstein lobes
+    c: f32,        // -1 all forward, 1 all backward
+    surge: f32,    // amplitude of the shadow-hiding opposition effect
+    width: f32,    // its angular half width, as tan(phase / 2)
+    tan_slope: f32, // mean slope of the unresolved relief
+}
+
+// Zero-phase brightness over the surface colour. The colour maps leave the
+// opposition surge out, as spacecraft mosaics do; bright ice has less of it.
+const RK_FULL_PHASE_GAIN: vec2<f32> = vec2<f32>(1.4, 1.3);
+
+// Lunar maria and highlands (Sato et al. 2014, LROC WAC at 643 nm; Mercury's
+// fits lie between them, Domingue et al. 1997), and Europa's ice (Belgacem et
+// al. 2020), picked by the zero-phase reflectance and the ice crust.
+fn rk_hapke_params(normal_albedo: f32, ice: f32) -> RockyHapke {
+    let highland = rk_ramp(0.08, 0.20, normal_albedo);
+    var h: RockyHapke;
+    h.b = mix(mix(0.26, 0.23, highland), 0.30, ice);
+    h.c = mix(mix(0.08, 0.37, highland), 0.60, ice);
+    h.surge = mix(mix(2.0, 1.7, highland), 0.5, ice);
+    h.width = mix(mix(0.05, 0.08, highland), 0.02, ice);
+    h.tan_slope = tan(radians(mix(23.4, 16.0, ice)));
+    return h;
+}
+
+// Double Henyey-Greenstein lobes of a grain, times the opposition surge.
+fn rk_grain_phase(h: RockyHapke, cos_phase: f32) -> f32 {
+    let b2 = h.b * h.b;
+    let back = (1.0 - b2) / pow(1.0 - 2.0 * h.b * cos_phase + b2, 1.5);
+    let forward = (1.0 - b2) / pow(1.0 + 2.0 * h.b * cos_phase + b2, 1.5);
+    let tan_half = sqrt(max(1.0 - cos_phase, 0.0) / max(1.0 + cos_phase, 1.0e-4));
+    return mix(forward, back, 0.5 + 0.5 * h.c) * (1.0 + h.surge / (1.0 + tan_half / h.width));
+}
+
+// Light scattered more than once; `gamma` is sqrt(1 - grain albedo).
+fn rk_multiple(x: f32, gamma: vec3<f32>) -> vec3<f32> {
+    return (1.0 + 2.0 * x) / (1.0 + 2.0 * x * gamma);
+}
+
+// Grain albedo whose surface, seen and lit from straight above, reflects
+// `normal_albedo`. The reflectance rises steadily with it, so halving the
+// interval always converges.
+fn rk_grain_albedo(normal_albedo: vec3<f32>, h: RockyHapke) -> vec3<f32> {
+    let single = rk_grain_phase(h, 1.0) - 1.0;
+    let facing = 1.0 / sqrt(1.0 + 3.14159265 * h.tan_slope * h.tan_slope);
+    var low = vec3<f32>(0.0);
+    var high = vec3<f32>(0.9999);
+    for (var i = 0u; i < 12u; i++) {
+        let w = 0.5 * (low + high);
+        let many = rk_multiple(facing, sqrt(1.0 - w));
+        let bright = w / 8.0 * (single + many * many) > normal_albedo;
+        high = select(high, w, bright);
+        low = select(w, low, bright);
+    }
+    return 0.5 * (low + high);
+}
+
+// Hapke's (1984) unresolved slopes: x, y = effective cosines of incidence and
+// emission, z = the share of the surface both lit and seen.
+fn rk_rough(mu0: f32, mu: f32, cos_phase: f32, tan_slope: f32) -> vec3<f32> {
+    let cosines = clamp(vec2<f32>(mu0, mu), vec2<f32>(0.0), vec2<f32>(0.99999));
+    let sines = sqrt(1.0 - cosines * cosines);
+    let cot = cosines / sines / tan_slope;
+    let e1 = exp(-2.0 / 3.14159265 * cot);
+    let e2 = exp(-cot * cot / 3.14159265);
+    let facing = 1.0 / sqrt(1.0 + 3.14159265 * tan_slope * tan_slope);
+    let alone = facing * (cosines + sines * tan_slope * e2 / (2.0 - e1));
+
+    let cos_psi = clamp((cos_phase - cosines.x * cosines.y) / (sines.x * sines.y), -1.0, 1.0);
+    let psi = acos(cos_psi);
+    let sin2 = 0.5 - 0.5 * cos_psi;
+    let overlap = exp(-2.0 * tan(0.5 * min(psi, 3.14)));
+
+    // The more slanted of the two directions, x here, casts the shadows
+    // that count.
+    let sun_lower = cosines.x <= cosines.y;
+    let a1 = select(e1.yx, e1, sun_lower);
+    let a2 = select(e2.yx, e2, sun_lower);
+    let tilt = vec2<f32>(a2.x - sin2 * a2.y, cos_psi * a2.x + sin2 * a2.y)
+        / (2.0 - a1.x - psi / 3.14159265 * a1.y);
+    let slanted_first = facing
+        * (select(cosines.yx, cosines, sun_lower) + select(sines.yx, sines, sun_lower) * tan_slope * tilt);
+    let effective = select(slanted_first.yx, slanted_first, sun_lower);
+    let ratio = cosines / alone;
+    let steeper = select(ratio.x, ratio.y, sun_lower);
+    let visible = effective.y / alone.y * ratio.x * facing
+        / (1.0 - overlap + overlap * facing * steeper);
+    return vec3<f32>(effective, visible);
+}
+
+// Reflectance (I/F) of regolith of the given colour; 1 is a white Lambert
+// surface under an overhead sun.
+fn rk_regolith_light(color: vec3<f32>, mu0: f32, mu: f32, cos_phase: f32, ice: f32) -> vec3<f32> {
+    if (mu0 <= 0.0 || mu <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let normal_albedo = max(color, vec3<f32>(0.0)) * mix(RK_FULL_PHASE_GAIN.x, RK_FULL_PHASE_GAIN.y, ice);
+    let h = rk_hapke_params(dot(normal_albedo, vec3<f32>(0.2126, 0.7152, 0.0722)), ice);
+    let w = rk_grain_albedo(normal_albedo, h);
+    let gamma = sqrt(1.0 - w);
+    let rough = rk_rough(mu0, mu, cos_phase, h.tan_slope);
+    let many = rk_multiple(rough.x, gamma) * rk_multiple(rough.y, gamma) - 1.0;
+    return w * 0.25 * rough.x / (rough.x + rough.y)
+        * (rk_grain_phase(h, cos_phase) + many) * rough.z;
+}
+
+// Exposure for the phase, as a photographer sets it: the lit ground of a
+// quarter Moon is six times dimmer than the full Moon's. It makes up half of
+// the dimming in stops, and leaves full phase alone.
+fn rk_phase_exposure(cos_phase: f32, ice: f32) -> f32 {
+    let tan_half = sqrt(max(1.0 - cos_phase, 0.0) / max(1.0 + cos_phase, 0.06));
+    return 1.0 + mix(1.48, 0.75, ice) * pow(tan_half, 0.78);
 }

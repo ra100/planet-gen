@@ -30,6 +30,9 @@ behaviour).
 
 ### Changed
 
+- Airless worlds are lit by Hapke's model with values measured on the Moon and
+  Europa: brightness across the disk and from full to crescent follows the real
+  Moon.
 - Zooming in sharpens the terrain to the pixels of the screen, up to 16,320 points
   along a cube face, only for the part in view. Turntables keep the coarse terrain.
 - On a slow GPU the viewport draws at half size while you drag, zoom or move a
