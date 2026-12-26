@@ -12,6 +12,9 @@ behaviour).
 - Clouds are lit in three dimensions: they shade themselves, each other and the ground,
   most visibly in low sun and close up. Low, deep and ice cloud each have a density
   profile of their own. The exported heights of thick clouds change slightly.
+- Auroras: the Aurora slider in the Look tab lights curtains around the magnetic poles
+  on the night side. The air sets their colors, green on EARTH and rose on JUPITER.
+  Planets without a magnetic field, like MARS, glow in patches.
 
 ### Changed
 

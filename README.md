@@ -70,6 +70,7 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 - **Hadley cell climate** — latitude-driven temperature, pressure-gradient wind with Coriolis and terrain deflection, rain shadows, continentality; wind belts, storms, rain and cloud follow rotation and air pressure from thin to Venus-like air, and so do snow, sea ice and plants
 - **Whittaker biome system** — temperature × moisture lookup with altitude zonation (forest, alpine, rock, snow) and polar ice
 - **Atmosphere** — physically based sky with multiple scattering, skylight on ground and clouds, ozone-blue twilight on living worlds, and star colors from blue O-stars to red M-dwarfs
+- **Auroras** — curtains along the magnetic ovals, in the colors of the air: green for oxygen, violet for nitrogen, rose for hydrogen; scattered patches where the planet has no magnetic field
 - **Night lights** — procedural city lights with cloud occlusion and scattered glow
 - **Lava glow, ocean sun glint, rings** — volcanic emission along plate boundaries, PBR specular on water, Saturn-like rings in the equatorial plane with gaps and shadows
 - **Rocky and icy worlds** — craters, basins, maria, volcanoes, dust, and frost on airless and thin-air planets; lineae, grooves, and dark lag on ice crusts
@@ -160,6 +161,13 @@ The Terrain tab's Geologic time slider replays plate motion before the present d
 
 ### Mantle flow
 
+Raise Aurora in the Look tab and turn the planet's night side toward you. The ovals grow with the slider, and the air sets the colors:
+
+<p align="center">
+  <img src="docs/images/aurora.png" width="640" alt="EARTH's night side with a green auroral oval around the pole and city lights along the coasts, with the Aurora slider in the Look tab">
+  <img src="docs/images/auroras.png" width="640" alt="Green curtains with red tops at EARTH's edge, a rose oval on JUPITER, and scattered green patches on MARS">
+</p>
+
 Turn on Mantle flow in the Terrain tab and convection shapes the plates. They part over rising hot rock (orange), sink over cold rock (blue), and continents gather over the cold. Plumes leave chains of volcanoes (yellow dots) that trail along the motion of their plate:
 
 <p align="center">
@@ -183,7 +191,7 @@ The app opens with a tabbed control rail on the left, the 3D preview in the midd
 - **Clouds** — Coverage, Opacity, Detail (0 = raw weather field, 1 = billowed margins and bright cores), Structure (0 = the solver's raw field, 1 = weather systems and cloud regimes, preview and export), Advanced > Thin lift, wind strength and transport
 - **Storms** — storm count and size
 
-**Look:** sun azimuth and elevation, star color, relief, night-side development and light color, ring radii and density, lava glow, and per-layer surface and sky toggles.
+**Look:** sun azimuth and elevation, star color, relief, auroras, night-side development and light color, ring radii and density, lava glow, and per-layer surface and sky toggles.
 
 **Preview:** Drag to rotate, scroll to zoom, middle-click to pan, double-click to reset. SAVE IMAGE writes the current view, map views included, as a PNG. The view bar switches between the lit planet (ALL), texture maps (height, roughness, clouds, cloud density, cloud height, emission, normals, AO), and debug views (plates, temperature, moisture, biome, ocean/ice, boundaries, snow, wind, currents, continentality, pressure).
 

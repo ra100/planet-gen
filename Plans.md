@@ -589,5 +589,5 @@ R's idea (2026-12-25): better rendering from the research behind physically base
 | Task | 内容 | DoD | Depends | Status |
 |------|------|-----|---------|--------|
 | 27.1 | Hapke light on airless worlds (`rk_regolith_light` in `rocky.wgsl`), [plan](docs/plans/2026-12-26-002-feat-regolith-light-plan.md) | `regolith_light_gpu_follows_the_moons_phase_curve`; EARTH identical to the byte | - | cc:完了 |
-| 27.2 | Auroras | - | 27.1 | cc:TODO |
+| 27.2 | Auroras (`aurora.rs`, `aurora_glow` in `preview_cubemap.wgsl`), [plan](docs/plans/2026-12-26-003-feat-auroras-plan.md) | `auroras_glow_over_the_night_side_in_the_colours_of_the_air`, `earth_glows_where_and_as_high_as_measured`; planets without auroras identical to the byte | 27.1 | cc:完了 |
 | 27.3 | Atmospheres in layers | - | 27.2 | cc:TODO |
