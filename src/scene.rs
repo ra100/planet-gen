@@ -2,6 +2,7 @@
 //! both go through these functions, so a capture renders a planet file the
 //! way the app does.
 
+use crate::aurora::AuroraUniforms;
 use crate::planet::{AtmosphereType, DerivedProperties, PlanetParams, SurfaceOverrides};
 use crate::planet_file::PlanetFile;
 use crate::plates::PlateGenParams;
@@ -365,6 +366,17 @@ pub fn preview_uniforms(
         ozone: ozone_column(haze, derived),
         rayleigh: chosen_gases.map_or(1.0, |gases| gases.relative_scattering()),
         methane: chosen_gases.map_or(0.0, |gases| gases.ch4),
+        aurora: if file.show_atmosphere {
+            AuroraUniforms::from_derived(
+                derived,
+                file.aurora,
+                file.star_distance_au,
+                file.axial_tilt_deg,
+                file.seed,
+            )
+        } else {
+            AuroraUniforms::default()
+        },
         cloud_column_margin: 0.0,
         padding: 0.0,
         lava_glow: file.lava_glow,
