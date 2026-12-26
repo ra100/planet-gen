@@ -17,6 +17,7 @@ On an RTX 4090 clouds took 80 to 90 % of a preview frame of EARTH: 6.0 to 8.5 ms
 - `fs_cloud_columns` writes each pixel's synthesized column (mass and layer heights) into two `Rgba16Float` textures. The clouds read their pixel's column, so the picture stays the same; the shadows read the column between the ground and the sun with linear filtering.
 - The textures reach beyond the view by at least the length of a shadow (`CloudColumns::margin`).
 - The CLOUD DENSITY map reads them too. The interactive preview keeps the columns until the view, a setting other than the light and the colours, the terrain or the weather changes. Saved images and turntables always draw them anew.
+- Result on the RTX 4090 at 1024 px, EARTH at zoom 1 to 10: 3.2 to 3.8 ms while turning, 2.2 to 2.6 ms while only the light moves (`planet_capture --time 60`).
 - Without synthesis (Structure 0) nothing changes.
 - Exports are untouched: they already synthesize each column once.
 
