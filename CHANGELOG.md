@@ -15,6 +15,8 @@ behaviour).
 - Auroras: the Aurora slider in the Look tab lights curtains around the magnetic poles
   on the night side. The air sets their colors, green on EARTH and rose on JUPITER.
   Planets without a magnetic field, like MARS, glow in patches.
+- High layers: a slider in the Climate tab adds airglow, night-shining clouds, high
+  dust on MARS, and the upper haze of VENUS and TITAN
 
 ### Changed
 

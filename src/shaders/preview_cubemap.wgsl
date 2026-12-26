@@ -91,6 +91,22 @@ struct Uniforms {
     aurora_patchy: f32,    // 1 = no global field, patches instead of ovals
     aurora_padding: f32,
     cloud_column_margin: f32, // pixels that the cloud columns reach beyond each edge of the view
+    layers_padding: f32,
+    high_layers: array<AirLayer, 4>,
+}
+
+// A thin shell high in the air (air_layers.rs), lengths in planet radii.
+struct AirLayer {
+    radius: f32,
+    spread: f32,        // standard deviation of the density around `radius`
+    depth: f32,         // vertical optical depth
+    asymmetry: f32,
+    color: vec3<f32>,
+    glow: f32,          // own light at night, seen from above
+    from_latitude: f32, // sine of the latitude where it starts
+    hemisphere: f32,    // 1 north, -1 south, 0 everywhere
+    waves: f32,
+    padding: f32,
 }
 
 const CLOUD_RAY_SAMPLES: u32 = 8u;
@@ -111,6 +127,7 @@ const WITH_ROCK: bool = true;
 const WITH_HAZE: bool = true;
 const WITH_RINGS: bool = true;
 const WITH_AURORA: bool = true;
+const WITH_HIGH_LAYERS: bool = true;
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var height_tex: texture_cube<f32>;
@@ -1554,6 +1571,104 @@ fn aurora_glow(ndc: vec2<f32>, sun_view: vec3<f32>, pixel: f32) -> vec3<f32> {
     return glow * stride / uniforms.aurora_scale * mix(0.18, 0.5, uniforms.aurora_strength);
 }
 
+// ---- High layers ----
+
+// Length of the ray's near half through a layer, weighted by its density, so
+// that looking straight down gives 1. The substitution keeps the integrand
+// smooth where the ray grazes the layer.
+fn layer_path(r: f32, layer: AirLayer) -> f32 {
+    let low = max(r, layer.radius - 2.6 * layer.spread);
+    let high = layer.radius + 2.6 * layer.spread;
+    if (low >= high) {
+        return 0.0;
+    }
+    var path = 0.0;
+    for (var i = 0u; i < 10u; i++) {
+        let s = (f32(i) + 0.5) / 10.0;
+        let rho = low + (high - low) * s * s;
+        let away = (rho - layer.radius) / layer.spread;
+        path += exp(-0.5 * away * away) * s * rho / sqrt(max((rho - r) * (rho + r), 1.0e-12));
+    }
+    return path * 0.2 * (high - low) / (layer.spread * 2.5066283);
+}
+
+// Sunlight at `pos`, which may lie above the air that the tables cover.
+fn sunlight_above_air(pos: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
+    let top = 1.0 + uniforms.atmosphere_height;
+    let along = dot(pos, sun);
+    let passed = length(cross(pos, sun));
+    if (dot(pos, pos) <= top * top) {
+        return atmosphere_sun_transmittance(pos, sun);
+    }
+    if (along >= 0.0 || passed >= top) {
+        return vec3<f32>(1.0);
+    }
+    // Where the ray toward the sun enters the air.
+    return atmosphere_sun_transmittance(pos - sun * (along + sqrt(top * top - passed * passed)), sun);
+}
+
+// Light left on a ray that passes the planet's middle at distance `r`, after
+// the global haze.
+fn past_haze(r: f32) -> f32 {
+    return exp(-exp(min((haze_top_radius() - r) / haze_scale_height(), 8.0)));
+}
+
+fn composite_high_layers(background: vec3<f32>, ndc: vec2<f32>, sun: vec3<f32>, pixel: f32) -> vec3<f32> {
+    let r = length(ndc);
+    let pole = vec3<f32>(0.0, cos(uniforms.axial_tilt_rad), sin(uniforms.axial_tilt_rad));
+    let offset = noise_seed_offset(uniforms.surface_seed, 227u);
+    // The far side shines through the air at the planet's edge.
+    var past_edge = smooth_step(0.0, max(2.0 * pixel, 4.0 * atmosphere_scale_height()), r - 1.0);
+    let hazy = WITH_HAZE && uniforms.haze > 0.0;
+    if (hazy) {
+        past_edge *= past_haze(r);
+    }
+    var color = background;
+    for (var i = 0u; i < 4u; i++) {
+        let layer = uniforms.high_layers[i];
+        if (layer.depth <= 0.0 && layer.glow <= 0.0) { continue; }
+        let path = layer_path(r, layer);
+        if (path <= 0.0) { continue; }
+        // Even a ray along the layer's top meets it in a near and a far half.
+        let z = sqrt(max(layer.radius * layer.radius - r * r, 0.0) + layer.spread * layer.radius);
+        // The far half first, then the near one.
+        for (var side = select(1u, 0u, r > 1.0); side < 2u; side++) {
+            let seen = select(past_edge, 1.0, side == 1u);
+            let point = normalize(vec3<f32>(ndc, select(-z, z, side == 1u))) * max(r, layer.radius);
+            let q = normalize((uniforms.rotation * vec4<f32>(point, 0.0)).xyz);
+            var amount = seen * path;
+            if (layer.hemisphere != 0.0) {
+                amount *= smooth_step(layer.from_latitude, layer.from_latitude + 0.12,
+                    layer.hemisphere * dot(q, pole));
+            }
+            if (amount <= 0.0) { continue; }
+            // Broad gaps, and finer waves where the view is not along the layer.
+            let broad = snoise(q * 3.1 + offset) + 0.5 * snoise(q * 7.3 - offset);
+            let ripples = snoise(vec3<f32>(q.x * 23.0, q.y * 61.0, q.z * 23.0) + offset)
+                * (1.0 - smooth_step(0.004, 0.02, pixel)) * smooth_step(0.05, 0.4, z);
+            amount *= max(1.0 + layer.waves * (0.75 * broad + 0.5 * ripples), 0.0);
+            let elevation = dot(point, sun) / length(point);
+            if (layer.depth > 0.0) {
+                var sunlight = sunlight_above_air(point, sun);
+                if (hazy) {
+                    // The global haze stands in the way too, from where the
+                    // sun is level with the layer.
+                    let level = sqrt(2.0 * haze_scale_height());
+                    sunlight *= mix(1.0, past_haze(length(cross(point, sun))),
+                        smooth_step(level, -level, elevation));
+                }
+                let alpha = 1.0 - exp(-layer.depth * amount);
+                let light = layer.color * star_color(uniforms.star_color_temp) * sun_irradiance()
+                    * henyey_greenstein(-sun.z, layer.asymmetry) * sunlight;
+                color = color * (1.0 - alpha * (1.0 - layer.asymmetry)) + light * alpha;
+            }
+            // Many thousand times fainter than daylight, like the auroras.
+            color += layer.color * layer.glow * amount * smooth_step(0.10, -0.20, elevation);
+        }
+    }
+    return color;
+}
+
 fn compute_temperature(sphere_pos: vec3<f32>, height: f32, season: f32) -> f32 {
     let effective_lat = climate_latitude(sphere_pos, uniforms.axial_tilt_rad);
     let lat_normalized = min(abs(climate_thermal_latitude(sphere_pos, uniforms.axial_tilt_rad, season)) / 1.5707963, 1.0);
@@ -2359,6 +2474,12 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
     if (aurora) {
         outer_r = max(outer_r, uniforms.aurora_top);
     }
+    if (VIEW == 0u && WITH_HIGH_LAYERS) {
+        for (var i = 0u; i < 4u; i++) {
+            let layer = uniforms.high_layers[i];
+            outer_r = max(outer_r, layer.radius + 2.6 * layer.spread);
+        }
+    }
 
     // Miss everything — outside both planet and atmosphere → show starfield
     if (r2 > outer_r * outer_r) {
@@ -2389,6 +2510,9 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
         color = composite_volumes(color, ndc, surface_z, cloud_radius, sun_dir, angular_pixel_footprint);
         if (WITH_HAZE) {
             color = composite_haze(color, ndc, sun_dir, s_color);
+        }
+        if (WITH_HIGH_LAYERS) {
+            color = composite_high_layers(color, ndc, sun_dir, pixel_width);
         }
         if (aurora) {
             color += aurora_glow(ndc, sun_dir, pixel_width);

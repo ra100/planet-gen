@@ -1256,6 +1256,7 @@ fn preview_uniforms(params: &PlanetParams, derived: &DerivedProperties) -> Previ
         aurora: planet_gen::aurora::AuroraUniforms::default(),
         cloud_column_margin: 0.0,
         padding: 0.0,
+        high_layers: Default::default(),
     }
 }
 
