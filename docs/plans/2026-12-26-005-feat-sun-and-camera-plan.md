@@ -37,12 +37,16 @@ before. All the way up is the old view.
   softer day-night line.
 - Clouds catch orange light until the sun is 3° below their horizon. Before, they
   faded to black well ahead of it.
+- The disk is laid over the picture after the tone curve, by the share of the pixel it
+  covers. Before the curve, even a hundredth of a pixel of sun comes out white, and the
+  edge turns into steps.
 - Glare is a property of the lens: it keeps its size in the picture, and takes the
-  color of the light that gets past the planet.
+  color of the light that gets past the planet. It is a switch, off at first.
 - An exposure in stops scales all starlight, not lights of the night.
 
 Choices of ours: the strength and shape of the glare, the brightness at which the disk
-keeps its color, and the exposure of 3 stops for the DAWN and DUSK views.
+keeps its color, and the exposure of 3 stops for the DAWN and DUSK views. Under thick haze, as on
+TITAN, these views look at the edge of the haze, from as far above it.
 
 Not done: views from the ground or inside the air, the blue glow around the sun on dusty
 Mars, clouds that cover the sun do not dim its glare, sky colors of the scattering
