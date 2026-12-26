@@ -1000,6 +1000,13 @@ impl PreviewRenderer {
         *self.cloud_columns.borrow_mut() = None;
     }
 
+    /// Chooses the kind of clouds before there is weather to synthesize them
+    /// from, so that [`PreviewRenderer::compile_for`] does not start with a
+    /// shader that this planet will not use.
+    pub fn expect_cloud_synthesis(&self, synthesizes: bool) {
+        self.synthesizes_clouds.set(synthesizes);
+    }
+
     pub fn upload_cloud_synthesis(&self, gpu: &GpuContext, synthesis: &CloudSynthesisGpu) {
         self.synthesizes_clouds.set(synthesis.control[0] > 0.0);
         self.clouds_changed();
