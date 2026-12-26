@@ -3269,7 +3269,11 @@ where
                     }
                 };
                 pending.insert(y, values);
-                while let Some(values) = pending.remove(&rows_written) {
+                // Several finished rows can be waiting here: a cancel stops
+                // between them too, not only once all are written.
+                while !cancel.load(Ordering::Relaxed)
+                    && let Some(values) = pending.remove(&rows_written)
+                {
                     let write_started = Instant::now();
                     consume_row(&values)?;
                     record_row_write(&mut metrics, write_started, &values);
