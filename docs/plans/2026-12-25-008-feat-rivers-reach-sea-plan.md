@@ -31,7 +31,7 @@ one. Glaciers near them opened "fjords" into them, which speckled lowlands with 
 ## Numbers
 
 Visible rivers that end inland: none on EARTH, one on PANGEA, in a lake that fits it.
-EARTH has 130 lakes, the largest 3 million km². The river network takes 4 s longer on
+EARTH has 130 lakes, the largest 2.9 million km². The river network takes 4 s longer on
 a 4-core CPU (7 s in all), in the background.
 
 ## Limits
