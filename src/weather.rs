@@ -2541,12 +2541,11 @@ mod tests {
             })
     }
 
-    /// Bit-exact field pins only hold on the reference platform where they
-    /// were generated (Linux, llvmpipe GL). CI runners use other GPU stacks
-    /// whose f32 results differ, so there the tests verify portable
-    /// invariants instead. GitHub Actions sets `CI` on every runner.
-    fn reference_pins_enabled() -> bool {
-        std::env::var_os("CI").is_none()
+    /// Bit-exact field pins only hold on the GPU they were recorded on: an
+    /// RTX 4090 under Vulkan. Every other GPU, the software one included,
+    /// rounds f32 differently, so there the tests check portable invariants.
+    fn reference_pins_enabled(gpu: &GpuContext) -> bool {
+        gpu.adapter_info.backend == wgpu::Backend::Vulkan && gpu.adapter_name().contains("RTX 4090")
     }
 
     fn generate_weather(
@@ -2611,7 +2610,7 @@ mod tests {
         // FE-081 de-classification couples provenance into mass (warm_marine_lift
         // and inland_provenance read provenance_share), so capture-on and
         // capture-off are intentionally different fields now. Each path is pinned
-        // bit-exactly on the reference platform (CI checks portable invariants
+        // bit-exactly on the reference GPU (others check portable invariants
         // instead) rather than compared to each other; baseline moved
         // 3011d61→FE-081→DS-046 (eddy diffusion, mesoscale steering, forcing
         // exponent 0.85). Pins regenerated from a clean deterministic build
@@ -2626,11 +2625,11 @@ mod tests {
         // 4090 / Vulkan stack, identical over two release runs.
         let legacy_mass = legacy.read_mass(&gpu);
         let off_mass = off.read_mass(&gpu);
-        if reference_pins_enabled() {
+        if reference_pins_enabled(&gpu) {
             assert_eq!(mass_fingerprint(&legacy_mass), 16_036_785_063_786_996_517);
             assert_eq!(mass_fingerprint(&off_mass), 10_671_775_321_977_013_029);
         } else {
-            // CI: bit-exact pins only hold on the reference GPU stack. Both
+            // Bit-exact pins only hold on the reference GPU. Elsewhere both
             // paths must still produce finite, non-empty fields and remain
             // distinct (FE-081 couples provenance into mass).
             assert!(legacy_mass.iter().all(|v| v.is_finite()));
@@ -2769,10 +2768,10 @@ mod tests {
 
         assert_eq!(schedule.iterations, 16);
         assert_eq!(schedule.physical_interval_seconds, 1600.0);
-        if reference_pins_enabled() {
+        if reference_pins_enabled(&gpu) {
             assert_eq!(fingerprint, 14_884_502_996_535_673_637);
         } else {
-            // CI: bit-exact pins only hold on the reference GPU stack; verify
+            // Bit-exact pins only hold on the reference GPU; elsewhere verify
             // the field is finite and non-empty instead.
             assert!(mass.iter().all(|v| v.is_finite()));
             assert!(mass.iter().any(|v| *v != 0.0));
