@@ -600,4 +600,4 @@ R (2026-12-26): the app looks like "too much" at first sight; numbers should dra
 | Task | 内容 | DoD | Depends | Status |
 |------|------|-----|---------|--------|
 | 28.1 | Numbers drag left and right in small steps, ten times finer with Ctrl, and still open for typing on a click (`ui/number_box.rs`) | `ui::number_box` tests; dragged in the desktop app and in Chromium | - | cc:完了 |
-| 28.2 | Simple and advanced controls: one switch, simple at first start, nothing changed stays hidden without a notice | Screenshots for R's review | 28.1 | cc:TODO |
+| 28.2 | Simple and advanced controls: one switch, simple at first start, nothing changed stays hidden without a notice (`Param::advanced`, `widgets::leave_out`) | `simple_controls_leave_out_advanced_rows_and_count_the_changed_ones`; screenshots for R's review | 28.1 | cc:完了 |

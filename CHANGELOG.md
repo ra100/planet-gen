@@ -29,6 +29,9 @@ behaviour).
 - Drag any number left or right to change it in small steps, as in Blender or DaVinci
   Resolve. Hold Ctrl for ten times finer steps, or click to type. A typed value counts
   once you press Enter or click elsewhere, and Escape drops it.
+- Simple and advanced controls, with a switch at the top left. The app starts with the
+  simple ones, which leave out fine tuning and debug views, and remembers your choice. If a
+  setting you can't see differs from its default, the tab says so.
 
 ### Changed
 

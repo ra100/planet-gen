@@ -24,6 +24,8 @@ pub struct Param {
     pub digits: usize,
     pub suffix: &'static str,
     pub log: bool,
+    /// Left out while the controls are simple.
+    pub advanced: bool,
 }
 
 impl Param {
@@ -35,7 +37,14 @@ impl Param {
             digits: 2,
             suffix: "",
             log: false,
+            advanced: false,
         }
+    }
+    /// A control that only shows among the advanced ones.
+    pub const fn advanced(label: &'static str, tip: &'static str, default: f32) -> Self {
+        let mut param = Self::new(label, tip, default);
+        param.advanced = true;
+        param
     }
     pub const fn with(mut self, digits: usize, suffix: &'static str) -> Self {
         self.digits = digits;
@@ -46,6 +55,50 @@ impl Param {
         self.log = true;
         self
     }
+}
+
+/// Which controls the panel shows, and what it leaves out.
+#[derive(Clone, Copy)]
+struct Level {
+    advanced: bool,
+    /// Controls left out although they differ from their default.
+    hidden_changes: usize,
+}
+
+fn level_id() -> egui::Id {
+    egui::Id::new("control level")
+}
+
+/// Sets the level for the rows that follow in this frame.
+pub fn begin_controls(ui: &egui::Ui, advanced: bool) {
+    let level = Level {
+        advanced,
+        hidden_changes: 0,
+    };
+    ui.data_mut(|data| data.insert_temp(level_id(), level));
+}
+
+/// How many controls were left out since [`begin_controls`] although they
+/// differ from their default.
+pub fn hidden_changes(ui: &egui::Ui) -> usize {
+    ui.data(|data| data.get_temp::<Level>(level_id()))
+        .map_or(0, |level| level.hidden_changes)
+}
+
+/// Whether to leave out an advanced control. Counts it if it is `modified`.
+pub fn leave_out(ui: &egui::Ui, modified: bool) -> bool {
+    ui.data_mut(|data| {
+        // Rows outside the control panel always show.
+        let Some(mut level) = data.get_temp::<Level>(level_id()) else {
+            return false;
+        };
+        if level.advanced {
+            return false;
+        }
+        level.hidden_changes += usize::from(modified);
+        data.insert_temp(level_id(), level);
+        true
+    })
 }
 
 fn is_modified(value: f32, default: f32) -> bool {
@@ -215,6 +268,9 @@ pub fn slider_row(
     p: Param,
 ) -> bool {
     let modified = is_modified(*value, p.default);
+    if p.advanced && leave_out(ui, modified) {
+        return false;
+    }
     let mut shown = f64::from(*value);
     match param_row(ui, &mut shown, widen(&range), modified, p, NUMBER_WIDTH) {
         RowEdit::None => false,
@@ -239,6 +295,9 @@ pub fn override_row(
     range: RangeInclusive<f32>,
     p: Param,
 ) -> bool {
+    if p.advanced && leave_out(ui, value.is_some()) {
+        return false;
+    }
     let mut changed = false;
     control_line(ui, |ui| {
         let mut is_auto = value.is_none();
@@ -279,6 +338,9 @@ pub fn override_row(
 /// Integer slider variant. Returns changed.
 pub fn int_row(ui: &mut egui::Ui, value: &mut i32, range: RangeInclusive<i32>, p: Param) -> bool {
     let modified = is_modified(*value as f32, p.default);
+    if p.advanced && leave_out(ui, modified) {
+        return false;
+    }
     let mut shown = f64::from(*value);
     let range = f64::from(*range.start())..=f64::from(*range.end());
     let edit = slider_and_number(
@@ -319,6 +381,9 @@ pub fn angle_row(
 ) -> bool {
     let p = p.with(0, "°");
     let modified = is_modified(radians.to_degrees(), p.default.to_degrees());
+    if p.advanced && leave_out(ui, modified) {
+        return false;
+    }
     let mut deg = f64::from(radians.to_degrees());
     match param_row(ui, &mut deg, widen(&range_deg), modified, p, NUMBER_WIDTH) {
         RowEdit::None => false,
@@ -389,6 +454,17 @@ pub fn toggle_row(ui: &mut egui::Ui, value: &mut bool, label: &str, tip: &str) -
         .changed()
 }
 
+/// [`toggle_row`] that only shows among the advanced controls.
+pub fn advanced_toggle_row(
+    ui: &mut egui::Ui,
+    value: &mut bool,
+    default: bool,
+    label: &str,
+    tip: &str,
+) -> bool {
+    !leave_out(ui, *value != default) && toggle_row(ui, value, label, tip)
+}
+
 /// Wrapped row of small chips (segmented selector). Returns the clicked id.
 pub fn chip_bar<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
@@ -432,6 +508,13 @@ pub fn section_header(ui: &mut egui::Ui, title: &str) {
             .color(theme::TEXT_FAINT),
     );
     ui.add_space(3.0);
+}
+
+/// [`section_header`] of a section that holds advanced controls only.
+pub fn advanced_header(ui: &mut egui::Ui, title: &str) {
+    if !leave_out(ui, false) {
+        section_header(ui, title);
+    }
 }
 
 /// Secondary-tone inline label.
@@ -662,6 +745,33 @@ mod tests {
         for (part, x) in [("slider", 60.0), ("number", 140.0), ("label", 200.0)] {
             assert_eq!(double_clicked_row(x), (0.25, 0), "{part}");
         }
+    }
+
+    /// Shows one plain and two advanced rows; returns how many lines were
+    /// drawn and how many changes were hidden.
+    fn rows_at(advanced: bool) -> (usize, usize) {
+        let ctx = egui::Context::default();
+        let mut result = (0, 0);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                begin_controls(ui, advanced);
+                let top = ui.cursor().top();
+                slider_row(ui, &mut 0.5, 0.0..=1.0, Param::new("Mass", "", 0.5));
+                let line = ui.cursor().top() - top;
+                slider_row(ui, &mut 0.5, 0.0..=1.0, Param::advanced("Warp", "", 0.5));
+                let changed = Param::advanced("Dust", "", 0.0);
+                override_row(ui, &mut Some(0.5), 0.0, 0.0..=1.0, changed);
+                let lines = (ui.cursor().top() - top) / line;
+                result = (lines.round() as usize, hidden_changes(ui));
+            });
+        });
+        result
+    }
+
+    #[test]
+    fn simple_controls_leave_out_advanced_rows_and_count_the_changed_ones() {
+        assert_eq!(rows_at(true), (3, 0));
+        assert_eq!(rows_at(false), (1, 1));
     }
 
     #[test]
