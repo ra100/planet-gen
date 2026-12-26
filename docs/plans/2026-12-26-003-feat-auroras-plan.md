@@ -23,8 +23,10 @@ is, from quiet (Kp 1) to a strong storm (Kp 7). The planet decides the rest
 
 `aurora_glow` in `preview_cubemap.wgsl` marches the ray through the glowing
 layer, in front of the planet and past its edge. Curtains are arcs along the
-oval, bent and folded by noise; one thinner than a pixel or a step is drawn as
-wide as that and dimmer, so it does not flicker.
+oval, bent and folded by noise; one thinner than a pixel, or than the step
+across it, is drawn as wide as that and dimmer, so it does not flicker. Every
+point near a curtain takes height, rays and brightness from where the ray passes
+through it; with its own, the steps show as fine lines near the planet's edge.
 
 Choices of ours, not from a paper: the look of the curtains, the rotation limits
 (5 to 40 days), and the brightness. Real auroras are many thousand times fainter
