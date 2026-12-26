@@ -1,3 +1,4 @@
+use crate::air_layers::{AirLayer, LAYERS};
 use crate::atmosphere::{Atmosphere, Table, Tables};
 use crate::aurora::AuroraUniforms;
 use crate::cloud_synthesis::CloudSynthesisGpu;
@@ -79,8 +80,9 @@ pub struct PreviewUniforms {
     /// Pixels that the cloud columns reach beyond each edge of the view. The
     /// renderer sets it.
     pub cloud_column_margin: f32,
-    /// Fills up the shader's struct to a multiple of 16 bytes.
+    /// Fills up the numbers before the layers to a multiple of 16 bytes.
     pub padding: f32,
+    pub high_layers: [AirLayer; LAYERS],
 }
 
 /// Giant-planet cloud deck (giant.wgsl) for the preview and texture
@@ -358,6 +360,7 @@ struct Parts {
     haze: bool,
     rings: bool,
     aurora: bool,
+    high_layers: bool,
 }
 
 impl Parts {
@@ -368,6 +371,7 @@ impl Parts {
         haze: true,
         rings: true,
         aurora: true,
+        high_layers: true,
     };
 
     /// What the planet of `uniforms` needs, without its clouds: about a third
@@ -380,6 +384,7 @@ impl Parts {
             haze: uniforms.haze > 0.0,
             rings: uniforms.ring_inner > 0.0,
             aurora: uniforms.aurora.strength > 0.0,
+            high_layers: uniforms.high_layers != [AirLayer::default(); LAYERS],
         }
     }
 
@@ -391,6 +396,7 @@ impl Parts {
             ("HAZE", self.haze),
             ("RINGS", self.rings),
             ("AURORA", self.aurora),
+            ("HIGH_LAYERS", self.high_layers),
         ];
         let mut source = source.to_owned();
         for (name, _) in parts.into_iter().filter(|&(_, included)| !included) {
@@ -512,6 +518,7 @@ impl CloudColumnsKey {
                 city_light_hue: 0.0,
                 lava_glow: 0.0,
                 aurora: AuroraUniforms::default(),
+                high_layers: [AirLayer::default(); LAYERS],
                 cloud_opacity: 0.0,
                 show_ao: 0.0,
                 show_water: 0.0,
@@ -1764,6 +1771,7 @@ mod tests {
             aurora: AuroraUniforms::default(),
             cloud_column_margin: 0.0,
             padding: 0.0,
+            high_layers: [AirLayer::default(); LAYERS],
         }
     }
 
@@ -5264,6 +5272,75 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     #[test]
+    fn high_layers_brighten_the_edge_of_the_night_side() {
+        let gpu = GpuContext::new().expect("GPU init failed");
+        let renderer = PreviewRenderer::new(&gpu);
+        let terrain = TectonicTerrain {
+            faces: std::array::from_fn(|_| vec![-0.4; 1024]),
+            resolution: 32,
+        };
+        let view = renderer.upload_terrain(&gpu, &terrain);
+        let size = 192;
+        let picture = |layer: AirLayer, light_dir: [f32; 3]| {
+            let mut planet = PreviewUniforms {
+                show_clouds: 0.0,
+                show_cloud_shadows: 0.0,
+                axial_tilt_rad: 0.0,
+                light_dir,
+                ..uniforms()
+            };
+            planet.high_layers[0] = layer;
+            renderer.render(&gpu, &planet, &view, None, None, size)
+        };
+        // Green light added per pixel where `inside` holds, from the middle
+        // of the disk in planet radii.
+        let added = |layer: AirLayer, light_dir: [f32; 3], inside: &dyn Fn(f32, f32) -> bool| {
+            let with = picture(layer, light_dir);
+            let without = picture(AirLayer::default(), light_dir);
+            let (mut sum, mut count) = (0.0, 0.0);
+            for (index, (a, b)) in with.chunks(4).zip(without.chunks(4)).enumerate() {
+                let x = (index as u32 % size) as f32 + 0.5 - size as f32 * 0.5;
+                let y = (index as u32 / size) as f32 + 0.5 - size as f32 * 0.5;
+                let unit = size as f32 * 0.425;
+                if inside(x / unit, y / unit) {
+                    sum += f32::from(a[1]) - f32::from(b[1]);
+                    count += 1.0;
+                }
+            }
+            sum / count
+        };
+        let edge = |x: f32, y: f32| (1.0..1.02).contains(&x.hypot(y));
+        let middle = |x: f32, y: f32| x.hypot(y) < 0.5;
+        let night = [0.0, 0.0, -1.0];
+        let glow = AirLayer {
+            radius: 1.015,
+            spread: 0.004,
+            color: [0.3, 1.0, 0.3],
+            glow: 0.01,
+            ..AirLayer::default()
+        };
+        let (rim, disk) = (added(glow, night, &edge), added(glow, night, &middle));
+        assert!(rim > 2.0 * disk && disk > 1.0, "{rim} {disk}");
+        assert_eq!(added(glow, [0.0, 0.0, 1.0], &middle), 0.0, "by day");
+
+        // Ice over one pole, lit by a sun just behind the planet's edge.
+        let ice = AirLayer {
+            radius: 1.015,
+            spread: 0.001,
+            depth: 0.05,
+            color: [0.4, 0.7, 1.0],
+            from_latitude: 0.8,
+            hemisphere: 1.0,
+            ..AirLayer::default()
+        };
+        let sun = [1.0, 0.0, -0.05];
+        let north = added(ice, sun, &|x, y| edge(x, y) && y > 0.95);
+        let south = added(ice, sun, &|x, y| edge(x, y) && y < -0.95);
+        assert!(north > 5.0, "{north}");
+        assert_eq!(south, 0.0);
+    }
+
+    #[test]
     fn auroras_glow_over_the_night_side_in_the_colours_of_the_air() {
         let gpu = GpuContext::new().expect("GPU init failed");
         let renderer = PreviewRenderer::new(&gpu);
@@ -5507,8 +5584,9 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
             haze: false,
             rings: false,
             aurora: false,
+            high_layers: false,
         };
-        assert_eq!(none.apply(source).matches(": bool = false;").count(), 6);
+        assert_eq!(none.apply(source).matches(": bool = false;").count(), 7);
     }
 
     #[test]

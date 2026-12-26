@@ -2097,6 +2097,7 @@ fn cloud_export_uniforms(snapshot: WeatherSnapshot, cloud_thin_lift: f32) -> Pre
         aurora: crate::aurora::AuroraUniforms::default(),
         cloud_column_margin: 0.0,
         padding: 0.0,
+        high_layers: Default::default(),
     }
 }
 

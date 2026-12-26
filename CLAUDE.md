@@ -25,6 +25,7 @@ src/
   terrain_detail.rs — Fine terrain tiles for the part in view, added when zoomed in
   atmosphere.rs   — Sky tables: sunlight, multiple scattering and skylight for the preview shader
   aurora.rs       — Auroral ovals, height and colours from magnetic field, stellar wind and air
+  air_layers.rs   — Thin layers high in the air: airglow, night-shining clouds, high dust, upper haze
   rivers.rs       — Drainage network of the whole planet: carves valleys, draws the river map
   rivers/inland.rs — Hollows below sea level far from the sea: lakes that spill over, dry basins
   rivers/mesh.rs  — Evenly scattered points that rivers run between, so that they follow no grid

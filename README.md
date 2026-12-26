@@ -71,6 +71,7 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 - **Whittaker biome system** — temperature × moisture lookup with altitude zonation (forest, alpine, rock, snow) and polar ice
 - **Atmosphere** — physically based sky with multiple scattering, skylight on ground and clouds, ozone-blue twilight on living worlds, and star colors from blue O-stars to red M-dwarfs
 - **Auroras** — curtains along the magnetic ovals, in the colors of the air: green for oxygen, violet for nitrogen, rose for hydrogen; scattered patches where the planet has no magnetic field
+- **High layers** — green and red airglow at night, night-shining clouds over the summer pole, ice and dust high over MARS, and the upper haze of VENUS and TITAN
 - **Night lights** — procedural city lights with cloud occlusion and scattered glow
 - **Lava glow, ocean sun glint, rings** — volcanic emission along plate boundaries, PBR specular on water, Saturn-like rings in the equatorial plane with gaps and shadows
 - **Rocky and icy worlds** — craters, basins, maria, volcanoes, dust, and frost on airless and thin-air planets; lineae, grooves, and dark lag on ice crusts
@@ -168,6 +169,14 @@ Raise Aurora in the Look tab and turn the planet's night side toward you. The ov
   <img src="docs/images/auroras.png" width="640" alt="Green curtains with red tops at EARTH's edge, a rose oval on JUPITER, and scattered green patches on MARS">
 </p>
 
+### High layers
+
+Raise High layers in the Climate tab and look along the planet's edge at night or at dusk. The air and the season decide which layers a planet has:
+
+<p align="center">
+  <img src="docs/images/high-layers.png" width="900" alt="Left, from the top: EARTH's edge with green and red airglow over blue night-shining clouds, MARS with a thin bright layer above its dust, VENUS with a pale upper haze under green airglow. Right: TITAN from behind with a blue ring around its orange haze">
+</p>
+
 ### Mantle flow
 
 Turn on Mantle flow in the Terrain tab and convection shapes the plates. They part over rising hot rock (orange), sink over cold rock (blue), and continents gather over the cold. Plumes leave chains of volcanoes (yellow dots) that trail along the motion of their plate:
@@ -189,7 +198,7 @@ The app opens with a tabbed control rail on the left, the 3D preview in the midd
 - **Tectonic detail** — plate count (0 = auto from mass), Geologic time (Myr of plate motion), mountain height, range width, shape warp, detail, optional surface age override
 
 **Climate:**
-- **Atmosphere** — moisture and season
+- **Atmosphere** — pressure, gases, dust, haze, high layers, moisture and season
 - **Clouds** — Coverage, Opacity, Detail (0 = raw weather field, 1 = billowed margins and bright cores), Structure (0 = the solver's raw field, 1 = weather systems and cloud regimes, preview and export), Advanced > Thin lift, wind strength and transport
 - **Storms** — storm count and size
 
