@@ -7,6 +7,12 @@ behaviour).
 
 ## [Unreleased]
 
+### Added
+
+- Clouds are lit in three dimensions: they shade themselves, each other and the ground,
+  most visibly in low sun and close up. Low, deep and ice cloud each have a density
+  profile of their own. The exported heights of thick clouds change slightly.
+
 ### Changed
 
 - Clouds draw about twice as fast while the planet turns, and faster still while only
