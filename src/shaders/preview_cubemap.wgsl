@@ -2257,7 +2257,9 @@ fn star_offset(eye: Look) -> vec2<f32> {
     var toward = eye_sun.xy / -eye_sun.z;
     if (uniforms.camera_distance <= 0.0) { toward -= eye.picture * planet_edge_tangent(); }
     let r = length(eye.ndc);
-    if (r > 1.0) { toward += eye.ndc / r * uniforms.air_refraction * exp((1.0 - r) / atmosphere_scale_height()); }
+    // Just inside the planet's edge too: a pixel there still shows some sky.
+    toward += eye.ndc / max(r, 1.0e-6) * uniforms.air_refraction
+        * exp(min(1.0 - r, 0.0) / atmosphere_scale_height());
     return toward;
 }
 
@@ -2276,7 +2278,8 @@ fn star_disk(away: f32, pixel: f32, pixel_away: f32, above: f32) -> StarDisk {
     if (eye_sun.z >= 0.0 || uniforms.star_radius <= 0.0) { return StarDisk(vec3<f32>(0.0), 0.0); }
     // A star smaller than a pixel keeps its light, spread over the pixel.
     let drawn = max(uniforms.star_radius, 0.7 * pixel);
-    let soft = 0.7 * max(pixel, pixel_away);
+    // A quarter turn from the star the angle jumps to infinity, hence the limit.
+    let soft = 0.7 * clamp(pixel_away, pixel, 10.0 * pixel);
     let cover = above * (1.0 - smooth_step(drawn - soft, drawn + soft, away));
     if (cover <= 0.0) { return StarDisk(vec3<f32>(0.0), 0.0); }
     // The edge shows higher, cooler layers: darker, and most of all in blue.
@@ -3269,7 +3272,11 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     let d = ggx_distribution(n_dot_h, roughness);
     let f = fresnel_schlick(h_dot_v, f0);
     let visibility = ggx_smith_visibility(n_dot_l, n_dot_v, roughness);
-    let specular = d * f * visibility / max(4.0 * n_dot_v * n_dot_l, 0.001);
+    // At the planet's edge the ground that mirrors a low sun fills a sliver of
+    // the outermost pixel only, and would light all of it: a dot. Leave it out.
+    let pixels_from_edge = 0.5 * (1.0 - r2) / max(terrain_pixel_footprint, 1.0e-7);
+    let mirroring = smooth_step(0.5, 2.0, pixels_from_edge);
+    let specular = mirroring * d * f * visibility / max(4.0 * n_dot_v * n_dot_l, 0.001);
 
     // Diffuse (energy-conserving: reduce diffuse where specular is strong)
     let diffuse = surface_color * (1.0 - f) / 3.14159;

@@ -5526,6 +5526,34 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
         let rim = (inside * 4.0 * std::f32::consts::PI).sqrt();
         assert!(partly > 0.5 * rim, "{inside} {partly}");
         assert!(around(1.0).1 > 2.0 * partly, "no glare");
+
+        // A sun off to the side leaves nothing in the sky, not even where it
+        // is a quarter turn away.
+        let wide = Camera {
+            zoom: 0.4,
+            pan: [0.0, 0.0],
+            ..camera
+        };
+        let sky_with = |star_radius: f32| {
+            let aside = PreviewUniforms {
+                star_radius,
+                light_dir: [0.93, 0.19, 0.28],
+                zoom: wide.zoom,
+                pan_x: 0.0,
+                pan_y: 0.0,
+                ..planet
+            };
+            let picture = renderer.render(&gpu, &aside, &view, None, None, size);
+            (0..picture.len() / 4)
+                .filter(|&index| {
+                    let [x, y] = place(index);
+                    // Clear of the planet's edge, which the disk's size lights.
+                    (x - 0.5).hypot(y - 0.5) > 0.2 && wide.ground_at([x, y]).is_none()
+                })
+                .map(|index| u32::from(picture[index * 4]))
+                .sum::<u32>()
+        };
+        assert_eq!(sky_with(0.01), sky_with(0.0));
     }
 
     #[test]
