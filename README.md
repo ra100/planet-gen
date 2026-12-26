@@ -18,7 +18,7 @@ Built with Rust, wgpu (WebGPU), and egui.
 
 ## Download
 
-Grab the latest build from the [Releases page](https://github.com/ra100/planet-gen/releases/latest). Nothing else needs to be installed.
+Grab the latest build from the [Releases page](https://github.com/ra100/planet-gen/releases/latest). Nothing else needs to be installed. The macOS files can arrive later than the others, and a release may lack one of them.
 
 | Platform | File | How to run |
 | --- | --- | --- |

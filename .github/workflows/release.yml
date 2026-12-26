@@ -234,6 +234,7 @@ jobs:
           if [ ! -s notes.md ]; then
             echo "See [CHANGELOG.md](CHANGELOG.md)." > notes.md
           fi
+          # release-macos.yml adds a row for each macOS bundle once it exists.
           cat >> notes.md <<'EOF'
 
           ### Downloads
@@ -241,7 +242,6 @@ jobs:
           | Platform | File |
           | --- | --- |
           | Windows 10/11 (x64) | `planet-gen-*-windows-x86_64.zip`: unzip and run `planet-gen.exe` |
-          | macOS 11+ | `planet-gen-*-macos-arm64.dmg` (Apple Silicon) or `-macos-x86_64.dmg` (Intel): drag to Applications; first launch with right-click > Open |
           | Linux (glibc 2.35+) | `planet-gen-*-linux-x86_64.tar.gz` or `-linux-arm64.tar.gz`: run `./planet-gen` or `./install.sh` |
           | Blender 4.2+ | `planet-gen-blender-*.zip`: Edit > Preferences > Get Extensions > Install from Disk |
           | Blender 4.1 | `planet-gen-blender-*-legacy.zip`: Edit > Preferences > Add-ons > Install |

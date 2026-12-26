@@ -159,3 +159,26 @@ jobs:
           gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS.txt --output sums.old
           { grep -v -- '-macos-' sums.old; sha256sum -- *.dmg; } > SHA256SUMS.txt
           gh release upload "$GITHUB_REF_NAME" ./*.dmg SHA256SUMS.txt --clobber
+      - name: List the macOS bundles in the release notes
+        run: |
+          # Only bundles that are on the release, each once, below Windows.
+          gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' > assets.txt
+          gh release view "$GITHUB_REF_NAME" --json body --jq .body | tr -d '\r' > notes.old
+          : > rows.md
+          while read -r arch chip; do
+            if grep -q -- "-macos-$arch\.dmg$" assets.txt; then
+              echo "| macOS 11+ ($chip) | \`planet-gen-*-macos-$arch.dmg\`: drag to Applications; first launch with right-click > Open |" >> rows.md
+            fi
+          done <<'EOF'
+          arm64 Apple Silicon
+          x86_64 Intel
+          EOF
+          [ -s rows.md ] || exit 0
+          awk '
+            FNR == NR { rows = rows $0 "\n"; next }
+            /^\| macOS / { next }
+            { print }
+            /^\| Windows / { printf "%s", rows; placed = 1 }
+            END { if (!placed) print "::warning::No download table for the macOS bundles in the notes." > "/dev/stderr" }
+          ' rows.md notes.old > notes.md
+          gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
