@@ -30,7 +30,7 @@ struct GenParams {
     surface_gravity: f32,  // m/s² (lower gravity → taller mountains)
     tectonics_factor: f32, // [0,1]: boundary force strength
     surface_age: f32,      // [0,1]: 0=young/sharp, 1=old/smooth
-    continental_scale: f32, // noise frequency for continent size
+    continental_scale: f32, // unused: the plate records hold the continents
     // Stagnant-lid surface history (rocky.wgsl); all zero keeps plate terrain.
     crater_age: f32,        // Gyr recorded by craters
     crater_erosion: f32,
@@ -132,16 +132,13 @@ struct PlateInfo {
     second_idx: u32,
     nearest_dist: f32,
     second_dist: f32,
-    nearest_type: f32,
-    second_type: f32,
-    elevation: f32,
     character: vec3<f32>,
 }
 
 // Plate history (tectonic_history.rs) appends records after the real plates:
 // a meta record (seed and feature counts as u32 bits), one record per seed
-// (position, owning plate), two per feature and one per plume volcano
-// (position, height). A plate with several seeds
+// (position, owning plate), two per feature, one per plume volcano (position,
+// height) and one per block of continental crust. A plate with several seeds
 // stores seed_start | seed_count << 16 in _pad; _pad == 0 means the plate is
 // its center alone, which is every plate when no history was simulated.
 fn has_history() -> bool {
@@ -247,6 +244,31 @@ fn plume_volcano_count() -> u32 {
     return bitcast<u32>(plates[params.num_plates].center.z);
 }
 
+// How far inside continental crust a point lies, negative over the ocean floor.
+// Continents consist of round blocks (continents.rs), which follow the other
+// records: center and radius, both as straight distances on the unit sphere.
+fn crust_depth(pos: vec3<f32>) -> f32 {
+    if (!has_history()) { return -1.0; }
+    let head = plates[params.num_plates];
+    let blocks = bitcast<u32>(head.velocity.x);
+    let base = params.num_plates + 1u + bitcast<u32>(head.center.x)
+        + 2u * bitcast<u32>(head.center.y) + bitcast<u32>(head.center.z);
+    var sum = 0.0;
+    for (var b = 0u; b < blocks; b++) {
+        let block = plates[base + b];
+        sum += exp((block.velocity.x - length(pos - block.center)) / 0.035);
+    }
+    let depth = 0.035 * log(max(sum, 1.0e-30));
+    let bays = snoise(pos * 3.0 + seed_offset(params.seed + 1400u)) * 0.05
+        + snoise(pos * 6.5 + seed_offset(params.seed + 1410u)) * 0.025;
+    return depth + bays;
+}
+
+// 1 on a continent, 0 on the ocean floor, with a slope between them.
+fn crust_share(pos: vec3<f32>) -> f32 {
+    return smooth_step(-0.06, 0.06, crust_depth(pos));
+}
+
 // A broad swell of hot rock with one volcano on it per record.
 fn plume_relief(height: f32, pos: vec3<f32>, gravity_factor: f32) -> f32 {
     let base = params.num_plates + 1u + history_seed_total()
@@ -268,7 +290,6 @@ fn find_nearest_plates(sphere_pos: vec3<f32>) -> PlateInfo {
     info.second_dist = 100.0;
     info.nearest_idx = 0u;
     info.second_idx = 0u;
-    info.elevation = 0.0;
     info.character = vec3<f32>(0.0);
     var weight_sum = 0.0;
 
@@ -280,8 +301,6 @@ fn find_nearest_plates(sphere_pos: vec3<f32>) -> PlateInfo {
         let rescale = exp((minimum - info.nearest_dist) / 0.012);
         let weight = exp((minimum - d) / 0.012);
         weight_sum = weight_sum * rescale + weight;
-        info.elevation = info.elevation * rescale
-            + weight * select(-0.30, 0.30, plates[i].plate_type > 0.5);
         let character = vec3<f32>(
             hash_f32_01(params.seed + i * 7u + 100u),
             hash_f32_01(params.seed + i * 7u + 101u),
@@ -292,17 +311,13 @@ fn find_nearest_plates(sphere_pos: vec3<f32>) -> PlateInfo {
         if (d < info.nearest_dist) {
             info.second_dist = info.nearest_dist;
             info.second_idx = info.nearest_idx;
-            info.second_type = info.nearest_type;
             info.nearest_dist = d;
             info.nearest_idx = i;
-            info.nearest_type = plates[i].plate_type;
         } else if (d < info.second_dist) {
             info.second_dist = d;
             info.second_idx = i;
-            info.second_type = plates[i].plate_type;
         }
     }
-    info.elevation /= max(weight_sum, 0.000001);
     info.character /= max(weight_sum, 0.000001);
     return info;
 }
@@ -332,7 +347,7 @@ fn boundary_plate_weight(distance: f32, minimum: f32) -> f32 {
         * (1.0 - smooth_step(2.0 * sigma, 3.0 * sigma, gap));
 }
 
-fn boundary_relief(pos: vec3<f32>, minimum: f32, ridge: f32) -> f32 {
+fn boundary_relief(pos: vec3<f32>, minimum: f32, ridge: f32, crust: f32) -> f32 {
     var weight_sum = 0.0;
     var relief = 0.0;
     for (var i = 0u; i < params.num_plates; i++) {
@@ -347,15 +362,11 @@ fn boundary_relief(pos: vec3<f32>, minimum: f32, ridge: f32) -> f32 {
             let stress = classify_boundary(pos, i, j);
             let convergence = max(-stress, 0.0);
             let divergence = max(stress, 0.0);
-            let ti = plates[i].plate_type;
-            let tj = plates[j].plate_type;
-            let continental_pair = (ti + tj) * 0.5;
             let rel_v = cross(plates[i].velocity - plates[j].velocity, pos);
             let shear = max(length(rel_v) * 2.0 - abs(stress), 0.0);
-            let collision = convergence * mix(0.10, 0.48, continental_pair) * (0.35 + ridge);
-            let spreading = divergence * mix(0.14, -0.12, continental_pair);
-            let ocean_side = 1.0 - (wi * ti + wj * tj) / (wi + wj);
-            let trench = convergence * (1.0 - abs(ti + tj - 1.0)) * ocean_side * 0.12
+            let collision = convergence * mix(0.10, 0.48, crust) * (0.35 + ridge);
+            let spreading = divergence * mix(0.14, -0.12, crust);
+            let trench = convergence * (1.0 - abs(2.0 * crust - 1.0)) * (1.0 - crust) * 0.12
                 * smooth_step(0.0, 0.025, abs(di - dj));
             relief += wi * wj * (collision + spreading - trench
                 + min(shear, 1.0) * (ridge - 0.4) * 0.05);
@@ -447,18 +458,17 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // Domain warp for complex geological shapes (coastlines, mountain curves)
     let wpos = warp_position(raw_pos);
 
-    // === Layer 1: Plate-driven elevation — PRIMARY land/ocean geography ===
+    // === Layer 1: Continents on the ocean floor — PRIMARY land/ocean geography ===
     let info = find_nearest_plates(wpos);
-    let is_continental = info.nearest_type > 0.5;
 
-    let plate_height = info.elevation;
+    let crust = crust_share(wpos);
+    let plate_height = mix(-0.30, 0.30, crust);
 
     // === Layer 1b: Noise adds coastline shape and surface texture (secondary) ===
-    let cs = params.continental_scale;
-    let c1 = snoise(wpos * cs + seed_offset(params.seed + 1000u));
-    let c2 = snoise(wpos * cs * 2.0 + seed_offset(params.seed + 1010u)) * 0.20;
-    let c3 = snoise(wpos * cs * 4.0 + seed_offset(params.seed + 1020u)) * 0.06;
-    let c4 = snoise(wpos * cs * 8.0 + seed_offset(params.seed + 1030u)) * 0.02 * high_freq_weight;
+    let c1 = snoise(wpos + seed_offset(params.seed + 1000u));
+    let c2 = snoise(wpos * 2.0 + seed_offset(params.seed + 1010u)) * 0.20;
+    let c3 = snoise(wpos * 4.0 + seed_offset(params.seed + 1020u)) * 0.06;
+    let c4 = snoise(wpos * 8.0 + seed_offset(params.seed + 1030u)) * 0.02 * high_freq_weight;
     let continental_raw = (c1 + c2 + c3 + c4) / 1.28;
     let continental = continental_elevation(continental_raw);
     let noise_detail = continental * params.amplitude * 0.20;
@@ -523,7 +533,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let belt = boundary_influence(info.second_dist - info.nearest_dist, params.boundary_width);
     let boundary_ridges = ridged_multifractal(wpos * 18.0 + seed_offset(params.seed + 2200u), 4, 2.1, 2.0, 1.0);
     height += belt * tect * params.mountain_scale * gravity_factor
-        * boundary_relief(wpos, info.nearest_dist, boundary_ridges);
+        * boundary_relief(wpos, info.nearest_dist, boundary_ridges, crust);
     if (has_history()) {
         height += history_relief(wpos, ridge) * params.mountain_scale * gravity_factor;
     }

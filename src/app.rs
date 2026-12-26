@@ -7,6 +7,7 @@ use crate::cloud_synthesis::{
     CloudSynthesisGpu, DEFAULT_STORM_INTENSITY, MAX_TROPICAL_CYCLONES, StormObstacle,
     storm_obstacle, weather_systems_with_storms,
 };
+use crate::continents;
 use crate::draft_view::{DraftView, Drawing};
 use crate::export::{self, ExportConfig, ExportHandle, ExportLayers, ExportProgress};
 use crate::gases::{Composition, Gas};
@@ -2951,10 +2952,10 @@ impl PlanetGenApp {
         if widgets::slider_row(
             ui,
             &mut self.continental_scale,
-            0.5..=4.0,
+            continents::SCALES,
             Param::advanced(
                 "Continent scale",
-                "Lower = fewer, larger continents. Higher = many small islands",
+                "How much of the planet the continents cover together. 1 = like Earth, about a third",
                 1.0,
             )
             .with(2, ""),
@@ -2968,27 +2969,20 @@ impl PlanetGenApp {
             1..=10,
             Param::new(
                 "Continents",
-                "Target number of distinct landmasses. 1 = supercontinent, 10 = archipelago",
+                "Number of separate continents. They cover the same area together, so more of them are smaller ones. With Geologic time they drift, collide and break up from there",
                 4.0,
             ),
         ) {
             self.num_continents = nc as u32;
             self.needs_terrain = true;
         }
-        // Continents gather over the mantle's cold rock instead.
-        let gathered = self.mantle_flow && self.derived.tectonics_factor > 0.0;
-        ui.add_enabled_ui(!gathered, |ui| self.size_variety_row(ui));
-    }
-
-    /// How uneven the continents are.
-    fn size_variety_row(&mut self, ui: &mut egui::Ui) {
         if widgets::slider_row(
             ui,
             &mut self.continent_size_variety,
             0.0..=1.0,
             Param::advanced(
                 "Size variety",
-                "Continent size distribution. 0 = equal sizes, 1 = one large + many small",
+                "How much the continents differ in size. 0 = all equal, 1 = one large and the others small",
                 0.35,
             )
             .with(2, ""),
@@ -3018,7 +3012,7 @@ impl PlanetGenApp {
             &mut self.mantle_flow,
             false,
             "Mantle flow",
-            "Convection in the mantle shapes the plates: they part over rising hot rock and sink over cold rock, continents gather over the cold, and plumes leave chains of volcanoes. Shown in the PLATES view. Size variety has no effect then",
+            "Convection in the mantle shapes the plates: they part over rising hot rock and sink over cold rock, continents gather over the cold, and plumes leave chains of volcanoes. Shown in the PLATES view",
         ) {
             self.needs_terrain = true;
         }

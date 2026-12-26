@@ -39,6 +39,11 @@ behaviour).
 
 ### Changed
 
+- Continents have their own shape instead of filling whole plates, and the controls do
+  what they say. Continents sets the number of separate landmasses, Size variety how much
+  they differ in size, and Continent scale how much of the planet they cover, now from 0.25
+  to 1.5. Size variety also works with Mantle flow. **Planets with moving plates get
+  different land, saved ones and presets included.**
 - Preview quality (LOW, MEDIUM, HIGH) replaces the five viewport resolutions. It is an
   advanced control in the Render tab. The default looks as before, and the browser
   version also takes `?preview=low`.

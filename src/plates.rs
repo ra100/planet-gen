@@ -1,3 +1,4 @@
+use crate::continents::{self, Block, Continent};
 use bytemuck::{Pod, Zeroable};
 
 /// GPU-compatible plate data. Passed to compute shader as storage buffer.
@@ -18,126 +19,180 @@ pub struct PlateGenParams {
     pub mass_earth: f32,
     pub ocean_fraction: f32,
     pub tectonics_factor: f32,
-    /// Continental scale: lower = fewer, larger plates. Higher = more, smaller plates.
+    /// How much of the globe continents cover, relative to Earth.
     pub continental_scale: f32,
     /// Override plate count (0 = auto from physics).
     pub num_plates_override: u32,
-    /// Target number of continental plates (1-10). 0 = derive from ocean_fraction.
+    /// Number of continents (1-10). 0 = derive from ocean_fraction.
     pub num_continents: u32,
-    /// Continent size distribution. 0 = equal sizes, 1 = one large supercontinent + small islands.
+    /// How much continents differ in size. 0 = equal, 1 = one large, many small.
     pub continent_size_variety: f32,
 }
 
-/// Generate tectonic plates from planet parameters.
-/// Returns a Vec of PlateGpu ready for GPU upload.
+/// Generate tectonic plates from planet parameters: one plate around each
+/// continent and oceanic plates between them. The records of the continents'
+/// crust follow the plates (see `TectonicHistory::gpu_records`).
+///
+/// A plate's `center` is longer than 1 by how much ground it holds: the plate
+/// with the largest `dot(center, position)` owns a point, so the edge between a
+/// large and a small plate lies nearer to the small one.
 pub fn generate_plates(params: &PlateGenParams) -> Vec<PlateGpu> {
-    let base_n = if params.num_plates_override > 0 {
-        params.num_plates_override as usize
-    } else {
-        compute_plate_count(
-            params.mass_earth,
-            params.tectonics_factor,
-            params.continental_scale,
-        )
-    };
-    let continental_count = if params.num_continents > 0 {
-        params.num_continents as usize
-    } else {
-        ((base_n as f32) * (1.0 - params.ocean_fraction)).round() as usize
-    };
-    // Ensure enough total plates: at least num_continents + 3 oceanic plates for ocean coverage
-    let n = base_n.max(continental_count + 3);
-    let centers = fibonacci_sphere(n, params.seed);
+    let base_n = plate_target(params);
+    let continental_count = continent_count(params, base_n);
+    let n = plate_total(params);
+    let continents = continents::place(
+        params.seed,
+        continental_count,
+        params.continental_scale,
+        params.continent_size_variety,
+        &[],
+    );
     let velocities = generate_angular_velocities(n, params.seed, params.tectonics_factor);
 
-    // Assign continental/oceanic by seed-based scoring, not index order.
-    // This prevents continental plates from clustering at one pole.
-    let mut plate_scores: Vec<(usize, f32)> = (0..n)
-        .map(|i| (i, hash_f32(params.seed.wrapping_add(7777), i as u32, 3)))
+    let mut centers: Vec<[f32; 3]> = continents
+        .iter()
+        .enumerate()
+        .map(|(i, continent)| {
+            // Off its middle, a continent has an active coast on one side and a
+            // quiet one on the other.
+            let turn = std::f32::consts::PI * hash_f32(params.seed.wrapping_add(7777), i as u32, 3);
+            let (east, north) = continents::tangents(continent.center);
+            let off = 0.3 * continent.radius;
+            let (sin, cos) = off.sin_cos();
+            let hold = 1.0 / (0.8 * continent.radius).min(1.0).cos();
+            std::array::from_fn(|axis| {
+                let side = east[axis] * turn.cos() + north[axis] * turn.sin();
+                hold * (continent.center[axis] * cos + side * sin)
+            })
+        })
         .collect();
-    plate_scores.sort_by(|a, b| a.1.partial_cmp(&b.1).expect("plate scores are finite"));
-    let continental_indices: Vec<bool> = {
-        let mut is_continental = vec![false; n];
-        for k in 0..continental_count.min(n) {
-            is_continental[plate_scores[k].0] = true;
-        }
-        is_continental
-    };
-
-    // Apply continent size variety: cluster continental centers toward an attractor
-    let mut final_centers = centers;
-    if params.continent_size_variety > 0.0 {
-        // Seed-derived attractor point on sphere
-        let ax = hash_f32(params.seed.wrapping_add(9999), 0, 0);
-        let ay = hash_f32(params.seed.wrapping_add(9999), 0, 1);
-        let az = hash_f32(params.seed.wrapping_add(9999), 0, 2);
-        let alen = (ax * ax + ay * ay + az * az).sqrt().max(1e-6);
-        let attractor = [ax / alen, ay / alen, az / alen];
-
-        let strength = params.continent_size_variety * 0.6; // cap lerp to avoid full collapse
-        for i in 0..n {
-            if continental_indices[i] {
-                // Lerp toward attractor, then re-normalize to sphere
-                let cx = final_centers[i][0] * (1.0 - strength) + attractor[0] * strength;
-                let cy = final_centers[i][1] * (1.0 - strength) + attractor[1] * strength;
-                let cz = final_centers[i][2] * (1.0 - strength) + attractor[2] * strength;
-                let clen = (cx * cx + cy * cy + cz * cz).sqrt().max(1e-6);
-                final_centers[i] = [cx / clen, cy / clen, cz / clen];
-            }
-        }
+    let mut oceans: Vec<[f32; 3]> = Vec::new();
+    while centers.len() + oceans.len() < n {
+        oceans.push(open_ocean(params.seed, &continents, &oceans));
     }
+    centers.extend(oceans);
 
-    let mut plates = Vec::with_capacity(n);
-    for i in 0..n {
-        plates.push(PlateGpu {
-            center: final_centers[i],
-            plate_type: if continental_indices[i] { 1.0 } else { 0.0 },
-            velocity: velocities[i],
+    let mut records: Vec<PlateGpu> = centers
+        .into_iter()
+        .zip(velocities)
+        .enumerate()
+        .map(|(i, (center, velocity))| PlateGpu {
+            center,
+            plate_type: if i < continental_count { 1.0 } else { 0.0 },
+            velocity,
             _pad: 0.0,
-        });
-    }
-    plates
+        })
+        .collect();
+    let blocks: Vec<Block> = continents.into_iter().flat_map(|c| c.blocks).collect();
+    records.push(meta_record(0, 0, 0, blocks.len()));
+    records.extend(blocks.iter().map(block_record));
+    records
 }
 
-fn compute_plate_count(mass_earth: f32, tectonics_factor: f32, continental_scale: f32) -> usize {
+/// Plates that the physics or the override asks for.
+fn plate_target(params: &PlateGenParams) -> usize {
+    if params.num_plates_override > 0 {
+        params.num_plates_override as usize
+    } else {
+        compute_plate_count(params.mass_earth, params.tectonics_factor)
+    }
+}
+
+/// How many continents the planet has.
+pub fn continent_count(params: &PlateGenParams, plates: usize) -> usize {
+    if params.num_continents > 0 {
+        params.num_continents as usize
+    } else {
+        ((plates as f32) * (1.0 - params.ocean_fraction)).round() as usize
+    }
+}
+
+/// All plates, with at least three for the ocean floor.
+pub fn plate_total(params: &PlateGenParams) -> usize {
+    let target = plate_target(params);
+    target.max(continent_count(params, target) + 3)
+}
+
+/// Of a few random places, the one farthest from the continents and from the
+/// oceanic plates so far.
+fn open_ocean(seed: u32, continents: &[Continent], oceans: &[[f32; 3]]) -> [f32; 3] {
+    let room = |place: [f32; 3]| {
+        let shore = continents
+            .iter()
+            .map(|c| continents::angle(place, c.center) - 0.8 * c.radius);
+        let plates = oceans.iter().map(|o| 0.5 * continents::angle(place, *o));
+        shore.chain(plates).fold(f32::MAX, f32::min)
+    };
+    (0..16)
+        .map(|draw| {
+            let index = 100 + 16 * oceans.len() as u32 + draw;
+            continents::random_place(seed, index)
+        })
+        .max_by(|a, b| room(*a).total_cmp(&room(*b)))
+        .expect("the range is not empty")
+}
+
+/// Marker in `plate_type` for the record that separates real plates from the
+/// records that follow them.
+pub const META_RECORD_MARKER: f32 = -1.0;
+
+/// The record after the plates: how many records of each kind follow it, as
+/// u32 bits.
+pub(crate) fn meta_record(
+    seeds: usize,
+    features: usize,
+    volcanoes: usize,
+    blocks: usize,
+) -> PlateGpu {
+    let bits = |count: usize| f32::from_bits(count as u32);
+    PlateGpu {
+        center: [bits(seeds), bits(features), bits(volcanoes)],
+        plate_type: META_RECORD_MARKER,
+        velocity: [bits(blocks), 0.0, 0.0],
+        _pad: 0.0,
+    }
+}
+
+/// A block of continental crust; the shader compares straight distances.
+pub(crate) fn block_record(block: &Block) -> PlateGpu {
+    PlateGpu {
+        center: block.center,
+        plate_type: 0.0,
+        velocity: [2.0 * (0.5 * block.radius).sin(), 0.0, 0.0],
+        _pad: 0.0,
+    }
+}
+
+/// Number of real plates in a slice of records.
+pub fn plate_count(records: &[PlateGpu]) -> usize {
+    records
+        .iter()
+        .position(|record| record.plate_type == META_RECORD_MARKER)
+        .unwrap_or(records.len())
+}
+
+/// The blocks of continental crust in a slice of records.
+pub fn crust_blocks(records: &[PlateGpu]) -> Vec<Block> {
+    let Some(meta) = records.get(plate_count(records)) else {
+        return Vec::new();
+    };
+    let blocks = meta.velocity[0].to_bits() as usize;
+    records[records.len() - blocks..]
+        .iter()
+        .map(|record| Block {
+            center: record.center,
+            radius: 2.0 * (0.5 * record.velocity[0]).asin(),
+        })
+        .collect()
+}
+
+fn compute_plate_count(mass_earth: f32, tectonics_factor: f32) -> usize {
     // Base count from physics: small planets ~5-6, Earth-like ~8-14, large ~15-20
     let base = 6.0 + mass_earth * 4.0 + tectonics_factor * 6.0;
-    // Continental scale modifies: lower scale → fewer plates (bigger continents)
-    let scale_factor = 0.4 + 0.4 * continental_scale;
-    let raw = (base * scale_factor) as usize;
+    let raw = (base * 0.8) as usize;
     // Round to even numbers to reduce frequency of discrete jumps when sliding parameters
     let even = (raw / 2) * 2;
     even.clamp(4, 24)
-}
-
-/// Fibonacci sphere: distribute N points evenly on a unit sphere, then perturb by seed.
-fn fibonacci_sphere(n: usize, seed: u32) -> Vec<[f32; 3]> {
-    let golden_ratio = (1.0 + 5.0_f64.sqrt()) / 2.0;
-    let mut points = Vec::with_capacity(n);
-
-    for i in 0..n {
-        // Fibonacci lattice on sphere
-        let theta = 2.0 * std::f64::consts::PI * (i as f64) / golden_ratio;
-        let phi = (1.0 - 2.0 * (i as f64 + 0.5) / n as f64).acos();
-
-        let x = phi.sin() * theta.cos();
-        let y = phi.cos();
-        let z = phi.sin() * theta.sin();
-
-        // Perturb by seed — larger perturbation breaks geometric regularity
-        let hash_x = hash_f32(seed, i as u32, 0) * 0.3;
-        let hash_y = hash_f32(seed, i as u32, 1) * 0.3;
-        let hash_z = hash_f32(seed, i as u32, 2) * 0.3;
-
-        let px = x as f32 + hash_x;
-        let py = y as f32 + hash_y;
-        let pz = z as f32 + hash_z;
-
-        // Re-normalize to unit sphere
-        let len = (px * px + py * py + pz * pz).sqrt();
-        points.push([px / len, py / len, pz / len]);
-    }
-    points
 }
 
 /// Generate seed-derived Euler angular velocities for each plate.
@@ -179,6 +234,13 @@ pub(crate) fn hash_f32(seed: u32, index: u32, channel: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The plates alone, without the records that follow them.
+    fn generate_plates(params: &PlateGenParams) -> Vec<PlateGpu> {
+        let mut records = super::generate_plates(params);
+        records.truncate(plate_count(&records));
+        records
+    }
 
     fn local_velocity(omega: [f32; 3], position: [f32; 3]) -> [f32; 3] {
         [
@@ -253,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn all_centers_on_unit_sphere() {
+    fn centers_reach_the_sphere_and_a_little_beyond() {
         let params = PlateGenParams {
             seed: 42,
             mass_earth: 1.0,
@@ -268,8 +330,8 @@ mod tests {
         for (i, p) in plates.iter().enumerate() {
             let len = (p.center[0].powi(2) + p.center[1].powi(2) + p.center[2].powi(2)).sqrt();
             assert!(
-                (len - 1.0).abs() < 0.01,
-                "Plate {} center not on unit sphere: len={}",
+                (0.999..1.9).contains(&len),
+                "Plate {} center out of range: len={}",
                 i,
                 len
             );
@@ -536,55 +598,5 @@ mod tests {
                 nc, continental
             );
         }
-    }
-
-    #[test]
-    fn continent_size_variety_shifts_centers() {
-        let plates_equal = generate_plates(&PlateGenParams {
-            seed: 42,
-            mass_earth: 1.0,
-            ocean_fraction: 0.7,
-            tectonics_factor: 0.85,
-            continental_scale: 1.0,
-            num_plates_override: 0,
-            num_continents: 4,
-            continent_size_variety: 0.0,
-        });
-        let plates_clustered = generate_plates(&PlateGenParams {
-            seed: 42,
-            mass_earth: 1.0,
-            ocean_fraction: 0.7,
-            tectonics_factor: 0.85,
-            continental_scale: 1.0,
-            num_plates_override: 0,
-            num_continents: 4,
-            continent_size_variety: 1.0,
-        });
-
-        // Continental plate centers should differ when variety changes
-        let cont_equal: Vec<_> = plates_equal
-            .iter()
-            .filter(|p| p.plate_type > 0.5)
-            .map(|p| p.center)
-            .collect();
-        let cont_clustered: Vec<_> = plates_clustered
-            .iter()
-            .filter(|p| p.plate_type > 0.5)
-            .map(|p| p.center)
-            .collect();
-
-        assert_eq!(cont_equal.len(), cont_clustered.len());
-        let mut any_different = false;
-        for (a, b) in cont_equal.iter().zip(cont_clustered.iter()) {
-            let dist =
-                ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
-            if dist > 0.01 {
-                any_different = true;
-            }
-        }
-        assert!(
-            any_different,
-            "Variety=1 should shift continental centers relative to variety=0"
-        );
     }
 }

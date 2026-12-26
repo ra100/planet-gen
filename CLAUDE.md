@@ -35,6 +35,7 @@ src/
   rivers/glaciers.rs — Ice-age glaciers on that network: troughs, fjords, lakes, today's valley glaciers
   gullies.rs      — Fine ridges and gullies on an export's terrain, the same as on the preview's close-up tiles
   gases.rs        — Gas mix of the air: greenhouse, scale height, scattering, ozone, smog
+  continents.rs   — Continents as blocks of crust that ride on the plates: their number, sizes and places
   mantle.rs       — Convection pattern below the plates: cuts plates from its flow, places plumes
   climate.rs      — Pressure scalings of circulation, temperature contrast and rain; mirrors climate.wgsl
   weather.rs      — Revisioned front/back cloud mass and geometry cubemaps

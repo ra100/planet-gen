@@ -2,8 +2,9 @@
 //!
 //! Plates are simulated on the CPU as rigid sets of *seeds* on the unit
 //! sphere that rotate about their Euler poles. Converging seeds of different
-//! plates collide: continental pairs merge into one plate and leave a suture,
-//! oceanic seeds subduct and leave a volcanic arc on the overriding plate.
+//! plates collide: where two continents meet, their plates merge and leave a
+//! suture; ocean floor subducts and leaves a volcanic arc on the overriding
+//! plate. Continents are blocks of crust (`continents.rs`) that ride on plates.
 //! Gaps opened by diverging plates fill with new oceanic seeds (seafloor
 //! spreading), and long-lived merged continents rift apart again, so
 //! supercontinents assemble and break up over time.
@@ -13,8 +14,13 @@
 //! dispatch, export and the Plates view keep a single plate buffer. With no
 //! simulated time the records are byte-identical to the input plates.
 
+use crate::continents::{self, Block};
 use crate::mantle::{self, Mantle, MantlePlate};
-use crate::plates::{PlateGenParams, PlateGpu, generate_plates};
+pub use crate::plates::plate_count;
+use crate::plates::{
+    PlateGenParams, PlateGpu, block_record, continent_count, crust_blocks, generate_plates,
+    meta_record, plate_total,
+};
 
 /// Simulation step.
 const STEP_MYR: f32 = 5.0;
@@ -48,10 +54,6 @@ const PLUME_TRAIL: [(f32, f32); 6] = [
     (39.0, 0.57),
     (51.0, 0.46),
 ];
-
-/// Marker in `plate_type` for the record that separates real plates from
-/// the seed and feature records that follow them.
-pub const META_RECORD_MARKER: f32 = -1.0;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FeatureKind {
@@ -103,9 +105,17 @@ pub struct SimPlate {
     next_reorganization_myr: f32,
 }
 
+/// A block of continental crust and the plate that carries it.
+#[derive(Copy, Clone, Debug)]
+pub struct Crust {
+    pub block: Block,
+    owner: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct TectonicHistory {
     pub plates: Vec<SimPlate>,
+    pub crust: Vec<Crust>,
     pub features: Vec<HistoryFeature>,
     pub events: Vec<HistoryEvent>,
     /// (time, continental plate count) sampled every step.
@@ -115,14 +125,6 @@ pub struct TectonicHistory {
     /// plates cut from the mantle flow.
     initial: Option<Vec<PlateGpu>>,
     mantle: Option<Mantle>,
-}
-
-/// Number of real plates in a record slice built by `gpu_records`.
-pub fn plate_count(records: &[PlateGpu]) -> usize {
-    records
-        .iter()
-        .position(|record| record.plate_type == META_RECORD_MARKER)
-        .unwrap_or(records.len())
 }
 
 /// Run the history and pack it for the GPU. `geologic_time_myr <= 0`
@@ -139,23 +141,18 @@ pub fn planet_records(
     mantle_flow: bool,
     geologic_time_myr: f32,
 ) -> Vec<PlateGpu> {
-    let plates = generate_plates(params);
     if mantle_flow && params.tectonics_factor > 0.0 {
-        simulate_over_mantle(&plates, params, geologic_time_myr).gpu_records()
+        simulate_over_mantle(params, geologic_time_myr).gpu_records()
     } else {
-        plate_records(&plates, params.seed, geologic_time_myr)
+        plate_records(&generate_plates(params), params.seed, geologic_time_myr)
     }
 }
 
-/// Replaces `plates` by as many plates over a convecting mantle, then lets both
-/// move for `geologic_time_myr`.
-pub fn simulate_over_mantle(
-    plates: &[PlateGpu],
-    params: &PlateGenParams,
-    geologic_time_myr: f32,
-) -> TectonicHistory {
-    let count = plates.len().min(MAX_PLATES);
-    let continents = plates.iter().filter(|p| p.plate_type > 0.5).count();
+/// Cuts the plates from a convecting mantle and lets both move for
+/// `geologic_time_myr`. Continents start on the plates over the coldest rock.
+pub fn simulate_over_mantle(params: &PlateGenParams, geologic_time_myr: f32) -> TectonicHistory {
+    let count = plate_total(params).min(MAX_PLATES);
+    let continents = continent_count(params, count).min(count);
     let mantle = Mantle::new(params.seed, count);
     let cut = mantle::plates_over(&mantle, params, count, continents, MANTLE_SEEDS);
     let sim = Simulation::over_mantle(mantle, cut, params);
@@ -163,7 +160,9 @@ pub fn simulate_over_mantle(
 }
 
 pub fn simulate(plates: &[PlateGpu], seed: u32, geologic_time_myr: f32) -> TectonicHistory {
-    let moving = plates.iter().any(|p| length(p.velocity) > 0.0);
+    let moving = plates[..plate_count(plates)]
+        .iter()
+        .any(|p| length(p.velocity) > 0.0);
     let time = if moving { geologic_time_myr } else { 0.0 };
     run(Simulation::new(plates, seed), time, Some(plates.to_vec()))
 }
@@ -183,6 +182,7 @@ fn run(
     }
     TectonicHistory {
         plates: sim.plates,
+        crust: sim.crust,
         features: sim.features,
         events: sim.events,
         continental_plate_counts: sim.counts,
@@ -216,10 +216,10 @@ impl TectonicHistory {
 
     /// Pack plates, seeds and features into one `array<Plate>` buffer.
     ///
-    /// Layout: real plates, then (only when needed) a meta record whose
-    /// `plate_type` is `META_RECORD_MARKER` and whose center holds the seed
-    /// and feature counts as u32 bits, then one record per seed (position,
-    /// owning plate index) and two per feature. A plate with several seeds
+    /// Layout: real plates, then a meta record whose `plate_type` is
+    /// `META_RECORD_MARKER` and which holds the counts of the others as u32
+    /// bits, then one record per seed (position, owning plate index), two per
+    /// feature, one per volcano and one per block of continental crust. A plate with several seeds
     /// stores `seed_start | seed_count << 16` in `_pad`; single-seed plates
     /// keep `_pad = 0` and their seed as `center`, exactly like plain plates.
     pub fn gpu_records(&self) -> Vec<PlateGpu> {
@@ -228,7 +228,6 @@ impl TectonicHistory {
         {
             return initial.clone();
         }
-        let multi_seed = self.plates.iter().any(|p| p.seeds.len() > 1);
         let mut records: Vec<PlateGpu> = Vec::with_capacity(self.plates.len());
         let mut seed_records = Vec::new();
         for (index, plate) in self.plates.iter().enumerate() {
@@ -254,19 +253,12 @@ impl TectonicHistory {
             });
         }
         let volcanoes = self.plume_volcanoes();
-        if !multi_seed && self.features.is_empty() && volcanoes.is_empty() {
-            return records;
-        }
-        records.push(PlateGpu {
-            center: [
-                f32::from_bits(seed_records.len() as u32),
-                f32::from_bits(self.features.len() as u32),
-                f32::from_bits(volcanoes.len() as u32),
-            ],
-            plate_type: META_RECORD_MARKER,
-            velocity: [0.0; 3],
-            _pad: 0.0,
-        });
+        records.push(meta_record(
+            seed_records.len(),
+            self.features.len(),
+            volcanoes.len(),
+            self.crust.len(),
+        ));
         records.extend(seed_records);
         for feature in &self.features {
             records.push(PlateGpu {
@@ -293,6 +285,7 @@ impl TectonicHistory {
             velocity: [0.0; 3],
             _pad: 0.0,
         }));
+        records.extend(self.crust.iter().map(|crust| block_record(&crust.block)));
         records
     }
 
@@ -356,6 +349,7 @@ impl SimPlate {
 
 struct Simulation {
     plates: Vec<SimPlate>,
+    crust: Vec<Crust>,
     features: Vec<HistoryFeature>,
     events: Vec<HistoryEvent>,
     counts: Vec<(f32, usize)>,
@@ -377,7 +371,8 @@ struct Simulation {
 }
 
 impl Simulation {
-    fn new(plates: &[PlateGpu], seed: u32) -> Self {
+    fn new(records: &[PlateGpu], seed: u32) -> Self {
+        let plates = &records[..plate_count(records)];
         let n = plates.len().max(1);
         let spacing = (4.0 * std::f32::consts::PI / n as f32).sqrt();
         let base_speed = plates
@@ -398,13 +393,26 @@ impl Simulation {
                 seeds_by_plate[owner].push(point);
             }
         }
+        let crust = crust_blocks(records)
+            .into_iter()
+            .map(|block| Crust {
+                block,
+                owner: (0..plates.len())
+                    .filter(|plate| plates[*plate].plate_type > 0.5)
+                    .max_by(|&a, &b| {
+                        let hold = |plate: usize| dot(block.center, plates[plate].center);
+                        hold(a).total_cmp(&hold(b))
+                    })
+                    .unwrap_or(0),
+            })
+            .collect();
         let sim_plates = plates
             .iter()
             .zip(seeds_by_plate)
             .enumerate()
             .map(|(i, (p, seeds))| SimPlate {
                 seeds: if seeds.is_empty() {
-                    vec![p.center]
+                    vec![normalize(p.center)]
                 } else {
                     seeds
                 },
@@ -418,6 +426,7 @@ impl Simulation {
             .collect();
         Self {
             plates: sim_plates,
+            crust,
             features: Vec::new(),
             events: Vec::new(),
             counts: Vec::new(),
@@ -441,6 +450,29 @@ impl Simulation {
         sim.target_seeds = plates.iter().map(|p| p.cells.len()).sum();
         sim.seed_spacing = (4.0 * std::f32::consts::PI / sim.target_seeds.max(1) as f32).sqrt();
         sim.base_speed = params.tectonics_factor * 0.5;
+        let mut carriers: Vec<usize> = (0..plates.len())
+            .filter(|plate| plates[*plate].continental)
+            .collect();
+        // The largest continent rides on the largest of these plates.
+        carriers.sort_by_key(|plate| std::cmp::Reverse(plates[*plate].cells.len()));
+        let places: Vec<[f32; 3]> = carriers
+            .iter()
+            .map(|plate| normalize(plates[*plate].cells.iter().copied().fold([0.0; 3], add)))
+            .collect();
+        sim.crust = continents::place(
+            params.seed,
+            carriers.len(),
+            params.continental_scale,
+            params.continent_size_variety,
+            &places,
+        )
+        .into_iter()
+        .zip(carriers)
+        .flat_map(|(continent, owner)| {
+            let blocks = continent.blocks.into_iter();
+            blocks.map(move |block| Crust { block, owner })
+        })
+        .collect();
         sim.plates = plates
             .into_iter()
             .enumerate()
@@ -528,6 +560,9 @@ impl Simulation {
                 feature.a = normalize(rotate(feature.a, axis, angle));
                 feature.b = normalize(rotate(feature.b, axis, angle));
             }
+            for crust in self.crust.iter_mut().filter(|c| c.owner == index) {
+                crust.block.center = normalize(rotate(crust.block.center, axis, angle));
+            }
         }
     }
 
@@ -557,10 +592,15 @@ impl Simulation {
         while index_a < self.plates.len() {
             let mut index_b = index_a + 1;
             while index_b < self.plates.len() {
-                if !touched[index_a]
-                    && !touched[index_b]
-                    && let Some((sa, sb)) = self.converging_contact(index_a, index_b, contact)
-                {
+                if touched[index_a] || touched[index_b] {
+                    index_b += 1;
+                    continue;
+                }
+                if let Some((a, b)) = self.continents_meeting(index_a, index_b) {
+                    touched[index_a] = true;
+                    touched[index_b] = true;
+                    self.join_continents(index_a, a, index_b, b);
+                } else if let Some((sa, sb)) = self.converging_contact(index_a, index_b, contact) {
                     touched[index_a] = true;
                     touched[index_b] = true;
                     self.resolve_contact(index_a, sa, index_b, sb);
@@ -593,22 +633,51 @@ impl Simulation {
         best.map(|(ia, ib, _)| (ia, ib))
     }
 
+    /// Whether continental crust of `plate` lies at `position`.
+    fn on_crust(&self, plate: usize, position: [f32; 3]) -> bool {
+        self.crust.iter().any(|crust| {
+            crust.owner == plate && angle_between(crust.block.center, position) < crust.block.radius
+        })
+    }
+
+    /// The blocks where continents of two converging plates touch.
+    fn continents_meeting(&self, a: usize, b: usize) -> Option<(Block, Block)> {
+        let blocks = |plate| self.crust.iter().filter(move |c| c.owner == plate);
+        blocks(a)
+            .flat_map(|x| blocks(b).map(move |y| (x.block, y.block)))
+            .filter(|(x, y)| x.gap(y) < 0.0)
+            .find(|(x, y)| {
+                let middle = normalize(add(x.center, y.center));
+                let motion = cross(sub(self.plates[a].omega, self.plates[b].omega), middle);
+                dot(motion, sub(y.center, x.center)) > 0.0
+            })
+    }
+
+    fn join_continents(&mut self, a: usize, at_a: Block, b: usize, at_b: Block) {
+        // Where the edges of the two blocks touch.
+        let across = sub(at_b.center, at_a.center);
+        let share = at_a.radius / (at_a.radius + at_b.radius);
+        let middle = normalize(add(at_a.center, scale(across, share)));
+        self.add_feature(FeatureKind::Suture, middle, across, 0.45, 1.0, a);
+        self.merge(a, b);
+        self.events.push(HistoryEvent {
+            time_myr: self.time,
+            kind: HistoryEventKind::Merge,
+        });
+    }
+
     fn resolve_contact(&mut self, a: usize, sa: usize, b: usize, sb: usize) {
         let pa = self.plates[a].seeds[sa];
         let pb = self.plates[b].seeds[sb];
         let mid = normalize(add(pa, pb));
-        if self.plates[a].continental && self.plates[b].continental {
-            self.add_feature(FeatureKind::Suture, mid, sub(pb, pa), 0.45, 1.0, a);
-            self.merge(a, b);
-            self.events.push(HistoryEvent {
-                time_myr: self.time,
-                kind: HistoryEventKind::Merge,
-            });
+        let (land_a, land_b) = (self.on_crust(a, pa), self.on_crust(b, pb));
+        if land_a && land_b {
+            // The last of the ocean between two continents is still closing.
             return;
         }
-        // Oceanic lithosphere subducts; for two oceanic plates the smaller one goes down.
-        let a_subducts = if self.plates[a].continental != self.plates[b].continental {
-            !self.plates[a].continental
+        // Ocean floor subducts; where both sides are ocean, the smaller plate goes down.
+        let a_subducts = if land_a != land_b {
+            land_b
         } else {
             self.plates[a].seeds.len() < self.plates[b].seeds.len()
         };
@@ -619,7 +688,7 @@ impl Simulation {
         };
         let down_pos = self.plates[down].seeds[down_seed];
         let arc_center = normalize(add(scale(mid, 0.65), scale(over_seed, 0.35)));
-        let strength = if self.plates[over].continental {
+        let strength = if self.on_crust(over, over_seed) {
             0.9
         } else {
             0.55
@@ -667,6 +736,9 @@ impl Simulation {
         plate.breakup_after_myr = 200.0 + 150.0 * unit_hash(self.seed, draw, 32);
         for feature in self.features.iter_mut().filter(|f| f.owner == b) {
             feature.owner = a;
+        }
+        for crust in self.crust.iter_mut().filter(|c| c.owner == b) {
+            crust.owner = a;
         }
     }
 
@@ -765,11 +837,16 @@ impl Simulation {
             let draw = self.draw(index as u32, 51);
             let mut normal = tangent(center, random_unit(self.seed, draw));
             let mut sides = self.partition(index, center, normal);
-            if sides.0.is_empty() || sides.1.is_empty() {
+            let splits = |sides: &(Vec<[f32; 3]>, Vec<[f32; 3]>), normal| {
+                !sides.0.is_empty()
+                    && !sides.1.is_empty()
+                    && self.divides_crust(index, center, normal)
+            };
+            if !splits(&sides, normal) {
                 normal = normalize(cross(center, normal));
                 sides = self.partition(index, center, normal);
             }
-            if sides.0.is_empty() || sides.1.is_empty() {
+            if !splits(&sides, normal) {
                 self.plates[index].breakup_after_myr += 50.0;
                 continue;
             }
@@ -792,6 +869,11 @@ impl Simulation {
                 breakup_after_myr: 200.0 + 150.0 * unit_hash(self.seed, draw, 53),
                 next_reorganization_myr: self.time + 100.0 + 100.0 * unit_hash(self.seed, draw, 54),
             });
+            for crust in self.crust.iter_mut().filter(|c| c.owner == index) {
+                if dot(sub(crust.block.center, center), normal) > 0.0 {
+                    crust.owner = new_index;
+                }
+            }
             for feature in self.features.iter_mut().filter(|f| f.owner == index) {
                 let mid = normalize(add(feature.a, feature.b));
                 if dot(sub(mid, center), normal) > 0.0 {
@@ -804,6 +886,14 @@ impl Simulation {
                 kind: HistoryEventKind::Split,
             });
         }
+    }
+
+    /// Whether a rift leaves some of a plate's continent on both sides.
+    fn divides_crust(&self, index: usize, center: [f32; 3], normal: [f32; 3]) -> bool {
+        let ahead = |crust: &Crust| dot(sub(crust.block.center, center), normal) > 0.0;
+        let mut own = self.crust.iter().filter(|c| c.owner == index);
+        own.next()
+            .is_some_and(|first| own.any(|other| ahead(other) != ahead(first)))
     }
 
     fn partition(
@@ -883,6 +973,11 @@ impl Simulation {
             for feature in &mut self.features {
                 if feature.owner > index {
                     feature.owner -= 1;
+                }
+            }
+            for crust in &mut self.crust {
+                if crust.owner > index {
+                    crust.owner -= 1;
                 }
             }
         }
@@ -1015,27 +1110,14 @@ mod tests {
         bytemuck::cast_slice(records)
     }
 
-    /// Fraction of a Fibonacci lattice owned by continental plates (nearest seed).
+    /// Fraction of a Fibonacci lattice on continental crust.
     fn continental_fraction(history: &TectonicHistory) -> f32 {
         let samples = fibonacci_points(4000);
-        let continental = samples
-            .iter()
-            .filter(|s| {
-                history
-                    .plates
-                    .iter()
-                    .map(|p| {
-                        let d = p
-                            .seeds
-                            .iter()
-                            .map(|seed| 1.0 - dot(*seed, **s))
-                            .fold(f32::MAX, f32::min);
-                        (d, p.continental)
-                    })
-                    .min_by(|a, b| a.0.total_cmp(&b.0))
-                    .is_some_and(|(_, c)| c)
-            })
-            .count();
+        let on_crust = |s: &&[f32; 3]| {
+            let mut blocks = history.crust.iter().map(|c| c.block);
+            blocks.any(|block| angle_between(block.center, **s) < block.radius)
+        };
+        let continental = samples.iter().filter(on_crust).count();
         continental as f32 / samples.len() as f32
     }
 
@@ -1043,7 +1125,6 @@ mod tests {
     fn zero_time_returns_input_plates_bit_for_bit() {
         let plates = earth_plates(42);
         assert_eq!(bytes(&plate_records(&plates, 42, 0.0)), bytes(&plates));
-        assert_eq!(plate_count(&plates), plates.len());
     }
 
     #[test]
@@ -1102,7 +1183,12 @@ mod tests {
         let seed_total = meta.center[0].to_bits() as usize;
         let feature_total = meta.center[1].to_bits() as usize;
         assert_eq!(feature_total, history.features.len());
-        assert_eq!(records.len(), count + 1 + seed_total + 2 * feature_total);
+        let blocks = crust_blocks(&records);
+        assert_eq!(blocks.len(), history.crust.len());
+        assert_eq!(
+            records.len(),
+            count + 1 + seed_total + 2 * feature_total + blocks.len()
+        );
         for (index, plate) in records[..count].iter().enumerate() {
             let packed = plate._pad.to_bits();
             let seeds = &history.plates[index].seeds;
@@ -1240,7 +1326,7 @@ mod tests {
     #[test]
     fn plume_volcanoes_trail_along_the_motion_of_their_plate() {
         let params = earth();
-        let history = simulate_over_mantle(&generate_plates(&params), &params, 0.0);
+        let history = simulate_over_mantle(&params, 0.0);
         let volcanoes = history.plume_volcanoes();
         assert!(volcanoes.len() >= 4 * PLUME_TRAIL.len());
         for chain in volcanoes.chunks_exact(PLUME_TRAIL.len()) {
@@ -1259,28 +1345,21 @@ mod tests {
         let head = records[plate_count(&records)].center.map(f32::to_bits);
         let start = plate_count(&records) + 1 + (head[0] + 2 * head[1]) as usize;
         assert_eq!(head[2] as usize, volcanoes.len());
-        assert_eq!(records.len(), start + volcanoes.len());
+        assert_eq!(records.len(), start + volcanoes.len() + history.crust.len());
         assert_eq!(records[start].center, volcanoes[0].0);
     }
 
     #[test]
     fn continents_drift_over_a_living_mantle() {
         let params = earth();
-        let plates = generate_plates(&params);
-        let history = simulate_over_mantle(&plates, &params, 1500.0);
+        let history = simulate_over_mantle(&params, 1500.0);
         let count = |kind| history.events.iter().filter(|e| e.kind == kind).count();
         assert!(count(HistoryEventKind::Merge) > 0, "continents meet");
         assert!(count(HistoryEventKind::Split) > 0, "and break up again");
         assert!(count(HistoryEventKind::Subduction) > 0);
         assert!(history.plates.len() <= MAX_PLATES);
-        let continental: usize = history
-            .plates
-            .iter()
-            .filter(|p| p.continental)
-            .map(|p| p.seeds.len())
-            .sum();
-        let share = continental as f32 / MANTLE_SEEDS as f32;
-        assert!((0.15..0.5).contains(&share), "{share}");
+        let share = continental_fraction(&history);
+        assert!((0.25..0.4).contains(&share), "{share}");
         for plate in &history.plates {
             assert!(plate.omega.iter().all(|c| c.is_finite()));
             assert!(

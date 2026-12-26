@@ -8007,7 +8007,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             &pipeline,
             &plates_buffer,
             &coord,
-            plates.len() as u32,
+            plate_count(&plates) as u32,
             &terrain_params,
             &mut progress,
             &cancel,
