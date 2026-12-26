@@ -543,6 +543,7 @@ A review of the cloud layers against photographs and measurements, from Earth to
 | 23.8 | Straight cloud bars: the rear edge of cold fronts ramps over a third of the radius, streaks sway and layered cloud in systems frays at 40-150 km | EARTH on seeds 42, 7 and 99, ARCHEAN and HOTHOUSE reviewed; mean opacity within 0.003 of before | 23.1 | cc:完了 |
 | 23.9 | Glacier lakes are fewer and larger: at least four cells, near mountains or the old ice edge, on thawed and rainy ground, [plan](docs/plans/2026-12-25-007-feat-river-rain-plan.md) | EARTH 1437 to 130 lakes, PANGEA 2139 to 8; `lakes_are_never_tiny_nor_on_frozen_or_dry_ground` passes | 23.6 | cc:完了 [2cba73c] |
 | 23.10 | Rivers reach the sea: small basins below sea level fill, spill over or keep a lake that fits their water (`rivers/inland.rs`); lakes look like water, [plan](docs/plans/2026-12-25-008-feat-rivers-reach-sea-plan.md) | `a_river_runs_through_its_lake_to_the_sea`, `a_dry_hollow_keeps_a_lake_that_its_water_can_feed` | 23.9 | cc:完了 |
+| 23.11 | Faster rivers after the RTX 4090 check: one trace a round, all cores, short pauses in the browser; no glacier lakes on dry plains; smooth lake ice up close, [plan](docs/plans/2026-12-25-008-feat-rivers-reach-sea-plan.md) | EARTH 7.7 to 3.9 s and DESERT 16.5 to 5.8 s on 4 cores; DESERT 149 to 6 glacier lakes, EARTH 62 to 58 | 23.10 | cc:完了 |
 
 ## Phase 24: Ice and Air
 
