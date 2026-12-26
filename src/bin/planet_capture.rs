@@ -4,7 +4,7 @@
 //!
 //! cargo run --release --bin planet_capture -- OUT_DIR [--preset NAME]... [--file PLANET.json]...
 //!     [--size 768] [--res 768] [--seed N] [--set FIELD=JSON]... [--terrain-only]
-//!     [--export FACE_RES]
+//!     [--export FACE_RES] [--time FRAMES]
 //!
 //! Writes per planet: `NAME-globe.png` (the file's own light), `NAME-full.png`
 //! (zero phase, four longitudes), `NAME-terminator.png` (low sun),
@@ -15,11 +15,14 @@
 //! `--export FACE_RES` instead runs the app's export (albedo and the cloud
 //! maps the Blender bridge reads) into `OUT_DIR/NAME/`, at FACE_RES per cube
 //! face (4096 is the app's 4K).
+//!
+//! `--time FRAMES` also prints the GPU time of the app's frames, turning (the
+//! clouds are drawn anew) and with only the light moving (they are kept).
 
 use planet_gen::{
     cloud_synthesis::weather_systems_with_storms,
     export::{self, ExportConfig, ExportLayers, ExportProgress},
-    gpu::GpuContext,
+    gpu::{GpuContext, PassTimer, SubmittedWork},
     planet_file::{self, PlanetFile},
     presets,
     preview::{PreviewRenderer, PreviewUniforms},
@@ -145,6 +148,10 @@ fn percentile(sorted: &[f32], p: f64) -> f32 {
     sorted[((sorted.len() - 1) as f64 * p).round() as usize]
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the command line's options are passed on as they are"
+)]
 fn capture(
     gpu: &GpuContext,
     out: &str,
@@ -153,6 +160,7 @@ fn capture(
     size: u32,
     res: u32,
     terrain_only: bool,
+    timed_frames: u32,
 ) {
     let derived = scene::derived(file);
     let ocean_level = scene::sea_level(&derived, file.water_loss);
@@ -279,6 +287,49 @@ fn capture(
             size,
         )
     };
+    if timed_frames > 0 {
+        let median = |view: &dyn Fn(f32) -> PreviewUniforms| {
+            let mut times: Vec<f64> = (0..=timed_frames)
+                .filter_map(|frame| {
+                    let timer = PassTimer::new(gpu).expect("the GPU has timestamp queries");
+                    renderer.render_interactive(
+                        gpu,
+                        &view(frame as f32),
+                        &terrain_view,
+                        Some(&dynamics.wind_continentality),
+                        Some((&weather.mass, &weather.geometry)),
+                        Some(&timer),
+                    );
+                    let frame = SubmittedWork::timed(timer);
+                    gpu.device
+                        .poll(wgpu::PollType::wait_indefinitely())
+                        .expect("the GPU finishes the frame");
+                    frame.gpu_time()
+                })
+                .skip(1)
+                .map(|time| time.as_secs_f64() * 1000.0)
+                .collect();
+            times.sort_by(f64::total_cmp);
+            times.get(times.len() / 2).copied().unwrap_or(f64::NAN)
+        };
+        for zoom in [1.0, 4.0, 10.0] {
+            let base = PreviewUniforms { zoom, ..base };
+            let still = |frame: f32| PreviewUniforms {
+                light_dir: light(0.9 + 0.01 * frame, 0.35),
+                ..with_view(&base, rotation_y(0.0))
+            };
+            println!(
+                "{name}: zoom {zoom}, {size} px: turning {:.2} ms, light {:.2} ms, no clouds {:.2} ms",
+                median(&|frame| with_view(&base, rotation_y(frame))),
+                median(&still),
+                median(&|frame| PreviewUniforms {
+                    show_clouds: 0.0,
+                    show_cloud_shadows: 0.0,
+                    ..still(frame)
+                }),
+            );
+        }
+    }
     let front = rotation_y(0.0);
     let path = |view: &str| format!("{out}/{name}-{view}.png");
 
@@ -520,7 +571,8 @@ fn main() {
         .filter(|arg| !arg.starts_with("--"))
         .expect(
             "planet_capture OUT_DIR [--preset NAME]... [--file PLANET.json]... [--size 768] \
-             [--res 768] [--seed N] [--set FIELD=JSON]... [--terrain-only] [--export FACE_RES]",
+             [--res 768] [--seed N] [--set FIELD=JSON]... [--terrain-only] [--export FACE_RES] \
+             [--time FRAMES]",
         )
         .clone();
     let value = |flag: &str| {
@@ -534,6 +586,7 @@ fn main() {
     });
     let seed: Option<u32> = value("--seed").map(|v| v.parse().expect("--seed is a u32"));
     let terrain_only = args.iter().any(|arg| arg == "--terrain-only");
+    let timed_frames: u32 = value("--time").map_or(0, |v| v.parse().expect("--time is a u32"));
     let export_resolution: Option<u32> =
         value("--export").map(|v| v.parse().expect("--export is a u32"));
     // Planet-file fields set on every planet, e.g. `--set crater_age_override=1.0`.
@@ -606,7 +659,16 @@ fn main() {
         if let Some(face_resolution) = export_resolution {
             export(&gpu, &out, &name, &file, face_resolution);
         } else {
-            capture(&gpu, &out, &name, &file, size, res, terrain_only);
+            capture(
+                &gpu,
+                &out,
+                &name,
+                &file,
+                size,
+                res,
+                terrain_only,
+                timed_frames,
+            );
         }
     }
 }

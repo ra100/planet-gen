@@ -336,7 +336,7 @@ impl SubmittedWork {
     }
 }
 
-/// Measures one render pass with the GPU's own clock.
+/// Measures a render pass, or several in a row, with the GPU's own clock.
 pub struct PassTimer {
     queries: wgpu::QuerySet,
     resolved: wgpu::Buffer,
@@ -390,6 +390,22 @@ impl PassTimer {
             query_set: &self.queries,
             beginning_of_pass_write_index: Some(0),
             end_of_pass_write_index: Some(1),
+        }
+    }
+
+    /// For the first of several passes to measure together.
+    pub fn writes_beginning(&self) -> wgpu::RenderPassTimestampWrites<'_> {
+        wgpu::RenderPassTimestampWrites {
+            end_of_pass_write_index: None,
+            ..self.writes()
+        }
+    }
+
+    /// For the last of several passes to measure together.
+    pub fn writes_end(&self) -> wgpu::RenderPassTimestampWrites<'_> {
+        wgpu::RenderPassTimestampWrites {
+            beginning_of_pass_write_index: None,
+            ..self.writes()
         }
     }
 
