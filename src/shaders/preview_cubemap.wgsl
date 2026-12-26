@@ -2049,8 +2049,16 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     let rotated = (uniforms.rotation * vec4<f32>(normal, 0.0)).xyz;
 
     // Sample height from pre-computed cubemap
-    let height = sample_surface_height(rotated);
+    var height = sample_surface_height(rotated);
     let is_ocean = height < uniforms.ocean_level;
+    let river = textureSampleLevel(river_tex, height_sampler, rotated, 0.0);
+    let lake = select(0.0, river.a, uniforms.show_water > 0.5 && !is_ocean);
+    if (lake > 0.0 && terrain_pages.tiles > 0u) {
+        // Fine tiles hold the bumpy ground under a lake; the coarse terrain has
+        // its level surface, which decides where the lake is frozen.
+        height = max(mix(height, textureSampleLevel(height_tex, height_sampler, rotated, 0.0).r, lake),
+            uniforms.ocean_level);
+    }
 
     let color_var = snoise(rotated * 8.0 + noise_seed_offset(uniforms.surface_seed, 72u));
 
@@ -2067,7 +2075,6 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
     var terrain_land_height = 0.0;
     var terrain_slope_value = 0.0;
     var mountain_snow = 0.0;
-    var lake = 0.0;
 
     // Base layer: when biomes OFF, always show clean grayscale elevation for everything
     if (pure_elevation) {
@@ -2086,8 +2093,6 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
         let mean_moisture_local = compute_moisture(rotated, height, 0.5);
         terrain_land_height = clamp(
             (height - uniforms.ocean_level) / max(1.0 - uniforms.ocean_level, 0.01), 0.0, 1.0);
-        let river = textureSampleLevel(river_tex, height_sampler, rotated, 0.0);
-        lake = select(0.0, river.a, uniforms.show_water > 0.5);
         let relief = surface_relief(rotated, height);
         terrain_slope_value = relief.x;
         if (uniforms.show_biomes > 0.5) {
