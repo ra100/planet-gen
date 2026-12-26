@@ -38,6 +38,9 @@ behaviour).
 ### Changed
 
 - Sliders, numbers and names line up in columns.
+- Controls that need moving plates, such as Continents and Mountain height, are grey on
+  planets without them, like MARS and EARLY MARS, and on giants. They never had an effect
+  there. A note says why and how to get continents.
 - Clouds along the day-night line catch the orange light of a low sun
 - Clouds draw about twice as fast while the planet turns, and faster still while only
   the light moves.

@@ -120,6 +120,52 @@ pub fn plate_params(file: &PlanetFile, derived: &DerivedProperties) -> PlateGenP
     }
 }
 
+/// Which controls of the plates have an effect on a planet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlateControls {
+    /// Where the plates are: continents, plate count, motion and outlines.
+    pub plates: bool,
+    /// The relief that plates build: mountains, detail, age.
+    pub relief: bool,
+    /// Why some controls have no effect.
+    pub note: Option<&'static str>,
+}
+
+/// A full stagnant lid replaces the relief of the plates with its own crust
+/// (`rocky_relief` in plates.wgsl), and a full gas envelope hides the ground.
+/// Lava still follows the outlines of the plates under a lid.
+pub fn plate_controls(derived: &DerivedProperties, lava_glow: f32) -> PlateControls {
+    if derived.envelope >= 1.0 {
+        return PlateControls {
+            plates: false,
+            relief: false,
+            note: Some(
+                "Gas hides the ground of this planet, so the grey controls do nothing here.",
+            ),
+        };
+    }
+    if derived.stagnant_lid >= 1.0 {
+        return PlateControls {
+            plates: lava_glow > 0.0,
+            relief: false,
+            note: Some(if lava_glow > 0.0 {
+                "This planet has no moving plates, so it has no continents: these controls only \
+                 move its lava, and the grey ones do nothing. For continents, raise Plate \
+                 activity to 0.6 or more (advanced controls, Surface history)."
+            } else {
+                "This planet has no moving plates, so it has no continents and the grey \
+                 controls do nothing here. For continents, raise Plate activity to 0.6 or more \
+                 (advanced controls, Surface history)."
+            }),
+        };
+    }
+    PlateControls {
+        plates: true,
+        relief: true,
+        note: None,
+    }
+}
+
 pub fn terrain_params(file: &PlanetFile, derived: &DerivedProperties) -> TerrainGenerationParams {
     let rivers = rivers(
         &planet_params(file),
@@ -525,5 +571,49 @@ mod tests {
             ..PlanetFile::default()
         };
         assert_eq!(star_direction(&file), [0.0, 0.0, -1.0]);
+    }
+
+    fn controls(preset: &str) -> PlateControls {
+        let file = crate::presets::preset_file(preset);
+        plate_controls(&derived(&file), file.lava_glow)
+    }
+
+    #[test]
+    fn plate_controls_work_where_plates_shape_the_ground() {
+        for preset in ["EARTH", "DESERT", "ARCHEAN", "PANGEA", "VOLCANIC"] {
+            let works = controls(preset);
+            assert!(works.plates && works.relief, "{preset}");
+            assert_eq!(works.note, None, "{preset}");
+        }
+        for preset in ["MARS", "EARLY MARS", "MOON", "VENUS", "EUROPA", "JUPITER"] {
+            let works = controls(preset);
+            assert!(!works.plates && !works.relief, "{preset}");
+            assert!(works.note.is_some(), "{preset}");
+        }
+    }
+
+    #[test]
+    fn lava_and_plate_activity_bring_plate_controls_back() {
+        let mut mars = crate::presets::preset_file("MARS");
+        let lava = plate_controls(&derived(&mars), 0.5);
+        assert!(lava.plates && !lava.relief);
+
+        mars.tectonics_override = Some(0.25);
+        let active = plate_controls(&derived(&mars), 0.0);
+        assert!(active.plates && active.relief);
+    }
+
+    #[test]
+    fn mantle_flow_places_continents_whatever_their_size_variety() {
+        let records = |continent_size_variety| {
+            let file = PlanetFile {
+                continent_size_variety,
+                ..PlanetFile::default()
+            };
+            let params = plate_params(&file, &derived(&file));
+            let records = crate::tectonic_history::planet_records(&params, true, 0.0);
+            bytemuck::cast_slice::<_, u8>(&records).to_vec()
+        };
+        assert!(records(0.0) == records(1.0));
     }
 }

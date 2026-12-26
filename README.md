@@ -210,6 +210,7 @@ The full list, advanced controls included:
 - **Continents** — Continent scale, number of continents (1-10), size variety (0 = equal sizes, 1 = supercontinent + islands)
 - **Water & erosion** — Water loss (0 = ocean world, 1 = no surface water), river valleys and glaciers (depth, 0 = none), erosion iterations, hydraulic erosion toggle
 - **Mountains and plates** — plate count (0 = auto from mass), Geologic time (Myr of plate motion), mountain height, range width, shape warp, detail, optional surface age override
+- Continents and mountains need moving plates. On planets without them, such as MARS and MOON, and on giants, these controls are grey. For continents, raise Plate activity to 0.6 or more.
 
 **Climate:**
 - **Atmosphere** — pressure, gases, dust, haze, high layers, moisture and season
