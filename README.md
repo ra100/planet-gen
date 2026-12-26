@@ -58,7 +58,7 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 ## Features
 
 **Terrain and tectonics**
-- **Plate-driven continents** — Voronoi plates on the sphere; plate type sets land/ocean elevation with smooth boundary blending, mountain ranges, rifts, and ocean-floor detail
+- **Plate-driven continents** — continents are blocks of light crust that ride on moving plates, with ocean around them; plate boundaries raise mountain ranges, open rifts and shape the ocean floor
 - **Plate motion history** — the Geologic time slider runs plates about Euler poles for up to billions of years: continents drift, collide into supercontinents and rift apart again, leaving sutures, volcanic arcs, and eroded mountain belts
 - **Plates view** — plate tint, boundary types, and per-plate velocity arrows, mirroring the terrain shader's plate assignment
 - **Continent controls** — number of separate continents (1-10), how much their sizes differ (all equal to one large and many small), and how much of the planet they cover
