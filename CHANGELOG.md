@@ -45,7 +45,8 @@ behaviour).
 - Storm controls shape the clouds more. A planet that can have tropical storms gets as
   many as Storm count asks for, in moderately thick or dry air too. The storms are larger,
   with clearer bands, and stay whole in dry air and at low Coverage. On giants, Storm
-  count and Storm size now set the ovals and spots.
+  count and Storm size now set the ovals and spots, and Intensity how strongly they
+  swirl and stand out.
 - Sliders, numbers and names line up in columns.
 - Controls that need moving plates, such as Continents and Mountain height, are grey on
   planets without them, like MARS and EARLY MARS, and on giants. They never had an effect

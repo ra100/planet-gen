@@ -32,7 +32,8 @@ struct GiantParams {
     temperature: f32, // T_eff, K
     bands: f32,       // belt-zone pairs per hemisphere
     haze: f32,
-    storms: f32,      // vortex activity, 1 = the natural number
+    storms: f32,      // number of vortices, 1 = natural
+    storm_strength: f32, // how hard they swirl and stand out, 1 = natural
     storm_size: f32,  // 1 = natural
     equator: f32,     // +1 prograde equatorial jet, -1 retrograde
     tilt: f32,        // axial tilt, rad
@@ -192,7 +193,7 @@ fn gg_vortex(prm: GiantParams, i: u32) -> GiantVortex {
     v.center = gg_spin_direction(lat, lon);
     v.b = b;
     v.a = b * aspect;
-    v.spin = sense * mix(2.4, 4.0, size);
+    v.spin = sense * mix(2.4, 4.0, size) * prm.storm_strength;
     v.kind = kind;
     return v;
 }
@@ -328,7 +329,7 @@ fn gg_albedo(p: vec3<f32>, prm: GiantParams, footprint: f32) -> vec3<f32> {
             * (1.0 - smoothstep(4.0 * spot.a, 9.0 * spot.a, behind));
     }
     let bent = phase0 + 0.05 * meander * calm * smoothstep(0.05, 0.3, phase0);
-    let phase = max(bent + (0.05 + 0.20 * belt_weight + 0.12 * flank + 0.35 * wake) * calm * turbulence, 0.0);
+    let phase = max(bent + (0.05 + 0.20 * belt_weight + 0.12 * flank + 0.35 * prm.storm_strength * wake) * calm * turbulence, 0.0);
 
     // Belt/zone profile with per-band character. Zones sit at integers and
     // belts between them, so each is numbered over its own width.
@@ -399,8 +400,9 @@ fn gg_albedo(p: vec3<f32>, prm: GiantParams, footprint: f32) -> vec3<f32> {
             footprint * 24.0);
         let streak = 0.75 * filaments + 0.45 * group;
         let latitudes = smoothstep(0.35, 0.55, lat) * (1.0 - smoothstep(1.0, 1.2, lat));
-        let bright = smoothstep(0.32, 0.75, streak) * latitudes * prm.ice * clamp(prm.storms * 1.5, 0.0, 1.0);
-        color = mix(color, vec3<f32>(0.90, 0.93, 0.95), bright * 0.8);
+        let bright = smoothstep(0.32, 0.75, streak) * latitudes * prm.ice * clamp(prm.storms * 1.5, 0.0, 1.0)
+            * prm.storm_strength;
+        color = mix(color, vec3<f32>(0.90, 0.93, 0.95), min(bright * 0.8, 1.0));
         // Methane-depleted poles and the sunlit polar hood (Uranus).
         let summer = select(prm.season - 0.5, 0.5 - prm.season, q.y < 0.0) * 2.0;
         let polar = smoothstep(0.65, 1.0, lat) * (0.55 + 0.45 * clamp(summer, 0.0, 1.0));
@@ -420,13 +422,15 @@ fn gg_albedo(p: vec3<f32>, prm: GiantParams, footprint: f32) -> vec3<f32> {
         } else if (swirl.kind == 3u) {
             core = colors[1] * vec3<f32>(0.72, 0.58, 0.48);
         }
-        let interior = swirl.inside * (0.85 + 0.15 * turbulence);
+        // Weak storms fade into their band; strong ones are deeper stained.
+        core *= pow(core / max(colors[0], vec3<f32>(0.01)), vec3<f32>(max(prm.storm_strength - 1.0, 0.0)));
+        let interior = swirl.inside * (0.85 + 0.15 * turbulence) * min(prm.storm_strength, 1.0);
         color = mix(color, core, clamp(interior, 0.0, 1.0) * mix(0.35, 1.0, contrast + prm.ice));
         // White collars (and Neptune's companion clouds) edge the ovals.
         let rim = select(colors[0] * 1.1, vec3<f32>(0.92, 0.94, 0.96), swirl.kind == 2u);
         // Around a dark spot they break into arcs instead of a drawn ring.
         let broken = select(1.0, 0.8 * smoothstep(0.0, 0.5, plume + 0.3 * meander), swirl.kind == 2u);
-        color = mix(color, rim, swirl.collar * 0.35 * broken * (1.0 - swirl.inside));
+        color = mix(color, rim, swirl.collar * min(0.35 * prm.storm_strength, 1.0) * broken * (1.0 - swirl.inside));
     }
 
     // Polar region: no bands, a mottled, bluish-grey haze with cyclones
