@@ -1,10 +1,13 @@
 use crate::gases::Composition;
+use crate::star::{self, Star};
 
 /// User-facing planet parameters that drive the entire generation pipeline.
 #[derive(Debug, Clone)]
 pub struct PlanetParams {
     /// Distance from the star in AU (0.1 - 50.0)
     pub star_distance_au: f32,
+    /// What kind of star it is; the default is the Sun.
+    pub star: Star,
     /// Planet mass in Earth masses (0.01 - 4000, giants above a few)
     pub mass_earth: f32,
     /// Stellar metallicity [Fe/H] in dex (-1.0 to 1.0)
@@ -22,6 +25,7 @@ impl Default for PlanetParams {
     fn default() -> Self {
         Self {
             star_distance_au: 1.0,
+            star: Star::default(),
             mass_earth: 1.0,
             metallicity: 0.0,
             axial_tilt_deg: 23.4,
@@ -38,6 +42,12 @@ pub struct ValidationError {
 }
 
 impl PlanetParams {
+    /// Distance from a star like the Sun that gives the same light. Climate,
+    /// air and planet type follow from it.
+    pub fn sunlike_distance_au(&self) -> f32 {
+        self.star.sunlike_distance_au(self.star_distance_au)
+    }
+
     pub fn validate(&self) -> Result<(), Vec<ValidationError>> {
         let mut errors = Vec::new();
 
@@ -45,6 +55,27 @@ impl PlanetParams {
             errors.push(ValidationError {
                 field: "star_distance_au",
                 message: format!("must be in (0, 100] AU, got {}", self.star_distance_au),
+            });
+        }
+
+        let hottest = 2.0 * star::HOTTEST_K;
+        if !(1000.0..=hottest).contains(&self.star.temperature_k) {
+            errors.push(ValidationError {
+                field: "star_temperature_k",
+                message: format!(
+                    "must be in [1000, {hottest}] K, got {}",
+                    self.star.temperature_k
+                ),
+            });
+        }
+
+        if !(0.001..=2000.0).contains(&self.star.radius()) {
+            errors.push(ValidationError {
+                field: "star_radius",
+                message: format!(
+                    "must be in [0.001, 2000] solar radii, got {}",
+                    self.star.radius()
+                ),
             });
         }
 
@@ -219,6 +250,17 @@ pub struct DerivedProperties {
 }
 
 impl DerivedProperties {
+    /// Angle in radians by which the air bends a ray that enters it, grazes
+    /// the ground and leaves again: 1.2° on Earth, twice the lift of a setting
+    /// sun. Capped for dense air, whose lower part no ray gets through.
+    pub fn refraction(&self) -> f32 {
+        /// Refractive index of Earth's air at the ground, less 1.
+        const EARTH_REFRACTIVITY: f32 = 2.9e-4;
+        let heights = self.radius_km / self.rayleigh_scale_height_km();
+        let refractivity = EARTH_REFRACTIVITY * self.rayleigh_density().clamp(0.0, 3.0);
+        refractivity * (std::f32::consts::TAU * heights).sqrt()
+    }
+
     /// Isothermal molecular scale height, calibrated to terrestrial air.
     /// A chosen gas mix stretches or shrinks it by its molar mass.
     pub fn rayleigh_scale_height_km(&self) -> f32 {
@@ -269,7 +311,7 @@ impl DerivedProperties {
     /// As `from_params`, with the rocky-surface overrides applied.
     pub fn from_params_with(params: &PlanetParams, overrides: &SurfaceOverrides) -> Self {
         let mass = params.mass_earth;
-        let distance = params.star_distance_au;
+        let distance = params.sunlike_distance_au();
         let frost_line_au = compute_frost_line(params.metallicity);
         let planet_type = classify_planet(distance, frost_line_au);
         let envelope = overrides

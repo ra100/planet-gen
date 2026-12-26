@@ -5,6 +5,7 @@
 //! step: undoing a slider must not turn the planet back.
 
 use crate::planet_file::PlanetFile;
+use crate::scene;
 use crate::weather::transport_resolution;
 
 /// Steps kept; one is under a kilobyte.
@@ -26,6 +27,7 @@ pub fn rebuild_between(before: &PlanetFile, after: &PlanetFile) -> Rebuild {
     let mut view = PlanetFile {
         light_azimuth: after.light_azimuth,
         light_elevation: after.light_elevation,
+        exposure: after.exposure,
         height_scale: after.height_scale,
         show_atmosphere: after.show_atmosphere,
         show_ao: after.show_ao,
@@ -47,7 +49,6 @@ pub fn rebuild_between(before: &PlanetFile, after: &PlanetFile) -> Rebuild {
         aurora: after.aurora,
         high_layers: after.high_layers,
         night_lights: after.night_lights,
-        star_color_temp: after.star_color_temp,
         haze: after.haze,
         haze_tint: after.haze_tint,
         city_light_hue: after.city_light_hue,
@@ -57,6 +58,14 @@ pub fn rebuild_between(before: &PlanetFile, after: &PlanetFile) -> Rebuild {
     // Structure only needs new weather where the solver changes its grid.
     if transport_resolution(before.cloud_synthesis) == transport_resolution(after.cloud_synthesis) {
         view.cloud_synthesis = after.cloud_synthesis;
+    }
+    // Another star that gives the same light only looks different.
+    let [light_before, light_after] =
+        [before, after].map(|file| scene::planet_params(file).sunlike_distance_au());
+    if (light_before / light_after - 1.0).abs() < 1.0e-4 {
+        view.star_temperature_k = after.star_temperature_k;
+        view.star_radius = after.star_radius;
+        view.star_distance_au = after.star_distance_au;
     }
     copy_viewport(after, &mut view);
     if view == *after {
@@ -84,6 +93,7 @@ fn copy_viewport(from: &PlanetFile, to: &mut PlanetFile) {
     to.rot = from.rot;
     to.zoom = from.zoom;
     to.pan = from.pan;
+    to.camera_height = from.camera_height;
 }
 
 /// True when `a` and `b` describe the same planet, whatever the viewport.
@@ -180,6 +190,26 @@ mod tests {
         assert_eq!(history.redo(&with_seed(1)), Some(with_seed(2)));
         assert_eq!(history.redo(&with_seed(2)), Some(with_seed(3)));
         assert_eq!(history.redo(&with_seed(3)), None);
+    }
+
+    #[test]
+    fn another_star_with_the_same_light_only_redraws_the_planet() {
+        let sun = with_seed(1);
+        let dwarf = crate::star::Star {
+            temperature_k: 3000.0,
+            radius: None,
+        };
+        let moved = PlanetFile {
+            star_temperature_k: dwarf.temperature_k,
+            star_distance_au: dwarf.distance_with_light_of(Default::default(), 1.0),
+            ..with_seed(1)
+        };
+        assert_eq!(rebuild_between(&sun, &moved), Rebuild::View);
+        let colder = PlanetFile {
+            star_temperature_k: dwarf.temperature_k,
+            ..with_seed(1)
+        };
+        assert_eq!(rebuild_between(&sun, &colder), Rebuild::Terrain);
     }
 
     #[test]

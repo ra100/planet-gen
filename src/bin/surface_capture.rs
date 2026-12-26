@@ -89,7 +89,7 @@ fn main() {
         height_scale: 3.0,
         zoom: 1.0,
         surface_seed: seed,
-        star_color_temp: 0.5,
+        star_radius: 0.004_65,
         show_ao: 1.0,
         show_water: 1.0,
         show_ice: 1.0,

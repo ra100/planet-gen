@@ -6,15 +6,18 @@
 //! planet looks exactly as it was left. `DerivedProperties` are recomputed
 //! on load — they are deterministic from `PlanetParams`.
 
+use crate::camera;
 use crate::gases::Composition;
 use crate::planet::PlanetParams;
+use crate::star::{self, Star};
 use serde::{Deserialize, Serialize};
 
 /// Magic string identifying a planet-gen file.
 pub const FILE_FORMAT: &str = "planet-gen";
 /// Current file format version. v2 added viewport state (view_mode, rot,
-/// zoom, pan); v1 files load with the factory view defaults.
-pub const FILE_VERSION: u32 = 2;
+/// zoom, pan); v1 files load with the factory view defaults. v3 replaced the
+/// star's colour by its temperature and size.
+pub const FILE_VERSION: u32 = 3;
 
 /// Sun angles of the factory view, in radians (50° and 20°).
 pub const DEFAULT_LIGHT_AZIMUTH: f32 = 50.0 * std::f32::consts::PI / 180.0;
@@ -33,6 +36,14 @@ pub struct PlanetFile {
     pub version: u32,
     // Physics (PlanetParams)
     pub star_distance_au: f32,
+    /// Effective temperature of the star in K.
+    pub star_temperature_k: f32,
+    /// Radius of the star in solar units; None follows the temperature.
+    pub star_radius: Option<f32>,
+    /// Colour of the star in files up to version 2; `checked_load` turns it
+    /// into a temperature and leaves `None`.
+    #[serde(skip_serializing)]
+    pub star_color_temp: Option<f32>,
     pub mass_earth: f32,
     pub metallicity: f32,
     pub axial_tilt_deg: f32,
@@ -46,6 +57,8 @@ pub struct PlanetFile {
     pub erosion_iterations: u32,
     pub light_azimuth: f32,
     pub light_elevation: f32,
+    /// Exposure of the picture in stops; it brightens what the star lights.
+    pub exposure: f32,
     pub height_scale: f32,
     // Layer toggles
     pub show_atmosphere: bool,
@@ -134,7 +147,6 @@ pub struct PlanetFile {
     /// Airglow and thin clouds high in the air [0, 1]; 0 shows none.
     pub high_layers: f32,
     pub night_lights: f32,
-    pub star_color_temp: f32,
     pub city_light_hue: f32,
     // Viewport state (v2) — the view as the user left it
     pub view_mode: u32,
@@ -143,6 +155,9 @@ pub struct PlanetFile {
     pub zoom: f32,
     /// Viewport pan in NDC units.
     pub pan: [f32; 2],
+    /// Height of the camera over the ground in planet radii; [`camera::FAR`]
+    /// looks from far away.
+    pub camera_height: f32,
     // Identity
     pub planet_name: String,
 }
@@ -157,6 +172,9 @@ impl Default for PlanetFile {
             format: FILE_FORMAT.to_owned(),
             version: FILE_VERSION,
             star_distance_au: params.star_distance_au,
+            star_temperature_k: params.star.temperature_k,
+            star_radius: params.star.radius,
+            star_color_temp: None,
             mass_earth: params.mass_earth,
             metallicity: params.metallicity,
             axial_tilt_deg: params.axial_tilt_deg,
@@ -170,6 +188,7 @@ impl Default for PlanetFile {
             // Sun ahead and to the right: most of the visible side is lit.
             light_azimuth: DEFAULT_LIGHT_AZIMUTH,
             light_elevation: DEFAULT_LIGHT_ELEVATION,
+            exposure: 0.0,
             height_scale: 3.0,
             show_atmosphere: true,
             show_ao: true,
@@ -223,12 +242,12 @@ impl Default for PlanetFile {
             aurora: 0.0,
             high_layers: 0.0,
             night_lights: 0.0,
-            star_color_temp: 0.5,
             city_light_hue: 0.0,
             view_mode: 0,
             rot: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             zoom: 1.0,
             pan: [0.0, 0.0],
+            camera_height: camera::FAR,
             planet_name: format!("planet_{}", params.seed),
         }
     }
@@ -256,7 +275,8 @@ fn finite(name: &str, value: f32) -> Result<(), String> {
 /// `PlanetParams::validate()` ranges. Never clamps — an out-of-range file
 /// describes a different planet than the one saved.
 pub fn checked_load(json: &str) -> Result<PlanetFile, String> {
-    let file: PlanetFile = serde_json::from_str(json).map_err(|e| format!("invalid JSON: {e}"))?;
+    let mut file: PlanetFile =
+        serde_json::from_str(json).map_err(|e| format!("invalid JSON: {e}"))?;
 
     if file.format != FILE_FORMAT {
         return Err(format!(
@@ -276,6 +296,22 @@ pub fn checked_load(json: &str) -> Result<PlanetFile, String> {
     }
 
     finite("star_distance_au", file.star_distance_au)?;
+    if let Some(color) = file.star_color_temp.take() {
+        finite("star_color_temp", color)?;
+        // The colour did not change the climate, so the planet moves to where
+        // the star it stands for gives the same light.
+        let star = Star {
+            temperature_k: star::temperature_of_old_color(color),
+            radius: None,
+        };
+        file.star_temperature_k = star.temperature_k;
+        file.star_distance_au = star.distance_with_light_of(Star::default(), file.star_distance_au);
+    }
+    finite("star_temperature_k", file.star_temperature_k)?;
+    if let Some(radius) = file.star_radius {
+        finite("star_radius", radius)?;
+    }
+    finite("camera_height", file.camera_height)?;
     finite("mass_earth", file.mass_earth)?;
     finite("metallicity", file.metallicity)?;
     finite("axial_tilt_deg", file.axial_tilt_deg)?;
@@ -286,6 +322,7 @@ pub fn checked_load(json: &str) -> Result<PlanetFile, String> {
     finite("season", file.season)?;
     finite("light_azimuth", file.light_azimuth)?;
     finite("light_elevation", file.light_elevation)?;
+    finite("exposure", file.exposure)?;
     finite("height_scale", file.height_scale)?;
     finite("mountain_scale", file.mountain_scale)?;
     finite("boundary_width", file.boundary_width)?;
@@ -334,7 +371,6 @@ pub fn checked_load(json: &str) -> Result<PlanetFile, String> {
     finite("aurora", file.aurora)?;
     finite("high_layers", file.high_layers)?;
     finite("night_lights", file.night_lights)?;
-    finite("star_color_temp", file.star_color_temp)?;
     finite("city_light_hue", file.city_light_hue)?;
     finite("zoom", file.zoom)?;
     for (r, row) in file.rot.iter().enumerate() {
@@ -348,6 +384,10 @@ pub fn checked_load(json: &str) -> Result<PlanetFile, String> {
 
     let params = PlanetParams {
         star_distance_au: file.star_distance_au,
+        star: Star {
+            temperature_k: file.star_temperature_k,
+            radius: file.star_radius,
+        },
         mass_earth: file.mass_earth,
         metallicity: file.metallicity,
         axial_tilt_deg: file.axial_tilt_deg,
@@ -518,6 +558,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_old_star_colour_becomes_a_star_that_gives_the_same_light() {
+        let load = |json: &str| checked_load(json).expect("loads");
+        let file = load(
+            r#"{"format":"planet-gen","version":2,"star_distance_au":1.15,"star_color_temp":0.85}"#,
+        );
+        assert!(file.star_temperature_k < 4500.0 && file.star_distance_au < 0.5);
+        let light = crate::scene::planet_params(&file).sunlike_distance_au();
+        assert!((light - 1.15).abs() < 1.0e-4, "{light}");
+        // Saving and loading again changes nothing more.
+        let json = serde_json::to_string(&file).expect("serializes");
+        assert_eq!(load(&json), file);
+        let sun = load(
+            r#"{"format":"planet-gen","version":2,"star_distance_au":1.52,"star_color_temp":0.5}"#,
+        );
+        assert_eq!((sun.star_distance_au, sun.star_radius), (1.52, None));
+        assert_eq!(sun.star_temperature_k, star::SUN_TEMPERATURE_K);
+    }
+
+    #[test]
     fn roundtrip_default() {
         let file = PlanetFile::default();
         let json = serde_json::to_string_pretty(&file).unwrap();
@@ -537,7 +596,7 @@ mod tests {
         // Spot-check defaults that would be wrong as silent zeros.
         assert!(!file.show_erosion);
         assert!(file.show_clouds);
-        assert_eq!(file.star_color_temp, 0.5);
+        assert_eq!(file.star_temperature_k, star::SUN_TEMPERATURE_K);
         assert_eq!(file.ring_tilt, 15.0);
         assert_eq!(file.cloud_seed, 42u32.wrapping_add(1000));
         assert_eq!(file.planet_name, "planet_42");

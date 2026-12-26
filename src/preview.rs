@@ -35,12 +35,12 @@ pub struct PreviewUniforms {
     pub zoom: f32,               // viewport zoom (1.0 = default, >1 = zoomed in)
     pub pan_x: f32,              // viewport pan in NDC units
     pub pan_y: f32,
-    pub cloud_coverage: f32,  // 0.0 = clear, 1.0 = overcast
-    pub cloud_seed: u32,      // noise seed for cloud pattern
-    pub night_lights: f32,    // 0.0 = pristine, 1.0 = heavily urbanized
-    pub star_color_temp: f32, // 0.0 = blue hot star, 0.5 = sun-like, 1.0 = red dwarf
-    pub city_light_hue: f32,  // 0.0 = warm amber, 0.5 = white, 1.0 = cool blue
-    pub show_ao: f32,         // 1.0 = AO enabled, 0.0 = disabled
+    pub cloud_coverage: f32, // 0.0 = clear, 1.0 = overcast
+    pub cloud_seed: u32,     // noise seed for cloud pattern
+    pub night_lights: f32,   // 0.0 = pristine, 1.0 = heavily urbanized
+    pub star_radius: f32,    // half the apparent size of the star, radians
+    pub city_light_hue: f32, // 0.0 = warm amber, 0.5 = white, 1.0 = cool blue
+    pub show_ao: f32,        // 1.0 = AO enabled, 0.0 = disabled
     // Layer toggles (1.0 = enabled, 0.0 = disabled)
     pub show_water: f32,
     pub show_ice: f32,
@@ -80,8 +80,15 @@ pub struct PreviewUniforms {
     /// Pixels that the cloud columns reach beyond each edge of the view. The
     /// renderer sets it.
     pub cloud_column_margin: f32,
-    /// Fills up the numbers before the layers to a multiple of 16 bytes.
-    pub padding: f32,
+    /// From the planet's centre in its radii; 0 looks from far away, along
+    /// parallel rays.
+    pub camera_distance: f32,
+    /// Colour of the starlight, times the exposure of the picture.
+    pub star_red: f32,
+    pub star_green: f32,
+    pub star_blue: f32,
+    /// Angle by which the air bends a ray that grazes the ground.
+    pub air_refraction: f32,
     pub high_layers: [AirLayer; LAYERS],
 }
 
@@ -634,7 +641,11 @@ impl CloudColumnsKey {
             // The light and what only colours the picture leave the columns as they are.
             uniforms: PreviewUniforms {
                 light_dir: [0.0; 3],
-                star_color_temp: 0.0,
+                star_radius: 0.0,
+                star_red: 0.0,
+                star_green: 0.0,
+                star_blue: 0.0,
+                air_refraction: 0.0,
                 night_lights: 0.0,
                 city_light_hue: 0.0,
                 lava_glow: 0.0,
@@ -1876,7 +1887,7 @@ mod tests {
             cloud_coverage: 0.5,
             cloud_seed: 42,
             night_lights: 0.0,
-            star_color_temp: 0.5,
+            star_radius: 0.004_65,
             city_light_hue: 0.0,
             show_ao: 1.0,
             show_water: 1.0,
@@ -1908,7 +1919,11 @@ mod tests {
             methane: 0.0,
             aurora: AuroraUniforms::default(),
             cloud_column_margin: 0.0,
-            padding: 0.0,
+            camera_distance: 0.0,
+            star_red: 1.0,
+            star_green: 0.98,
+            star_blue: 0.96,
+            air_refraction: 0.0,
             high_layers: [AirLayer::default(); LAYERS],
         }
     }
@@ -5407,6 +5422,81 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
         );
         let lit = |image: &[u8]| image.chunks_exact(4).filter(|p| p[0] > 60).count();
         assert!(lit(&hazy_land) > lit(&land), "smog stands above the limb");
+    }
+
+    #[test]
+    fn a_near_camera_sees_the_ground_and_the_sun_where_they_are() {
+        use crate::camera::Camera;
+
+        let gpu = GpuContext::new().expect("GPU init failed");
+        let renderer = PreviewRenderer::new(&gpu);
+        let terrain = TectonicTerrain {
+            faces: std::array::from_fn(|_| vec![0.2; 1024]),
+            resolution: 32,
+        };
+        let view = renderer.upload_terrain(&gpu, &terrain);
+        let size = 256;
+        let (distance, zoom, pan) = (1.5f32, 2.0, [0.3, 1.8]);
+        let edge = (1.0 / distance).asin();
+        let planet = PreviewUniforms {
+            camera_distance: distance,
+            zoom,
+            pan_x: pan[0],
+            pan_y: pan[1],
+            show_clouds: 0.0,
+            show_cloud_shadows: 0.0,
+            atmosphere_density: 0.0,
+            // Two degrees above the edge at the top of the picture.
+            star_radius: 0.01,
+            light_dir: [0.0, -(edge + 0.035).sin(), -(edge + 0.035).cos()],
+            ..uniforms()
+        };
+        let camera = Camera {
+            distance,
+            zoom,
+            pan,
+        };
+        let place = |index: usize| {
+            [index as u32 % size, index as u32 / size]
+                .map(|pixel| (pixel as f32 + 0.5) / size as f32)
+        };
+
+        let albedo = PreviewUniforms {
+            view_mode: 19,
+            star_radius: 0.0,
+            ..planet
+        };
+        let ground = renderer.render(&gpu, &albedo, &view, None, None, size);
+        let wrong = ground
+            .chunks(4)
+            .enumerate()
+            .filter(|(index, pixel)| {
+                // Stars are bright too, so look at the ground only.
+                camera.ground_at(place(*index)).is_some() && pixel[1] < 20
+            })
+            .count();
+        assert!(wrong < 40, "{wrong} pixels show no ground");
+
+        let sky = renderer.render(&gpu, &planet, &view, None, None, size);
+        let bright: Vec<[f32; 2]> = sky
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[..3].iter().all(|&channel| channel > 245))
+            .map(|(index, _)| place(index))
+            .collect();
+        assert!(!bright.is_empty(), "no sun");
+        let count = bright.len() as f32;
+        let middle = [0, 1].map(|axis| bright.iter().map(|at| at[axis]).sum::<f32>() / count);
+        // Straight above the planet's edge, which stands 1 from the middle.
+        let below = |tangent: f32| {
+            let y = middle[1] + tangent;
+            camera.ground_at([middle[0], y]).is_some()
+        };
+        assert!(
+            (middle[0] - (0.5 + 0.425 * pan[0])).abs() < 0.03,
+            "{middle:?}"
+        );
+        assert!(!below(0.0) && below(0.1), "{middle:?}");
     }
 
     #[test]

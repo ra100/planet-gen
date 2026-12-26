@@ -2064,7 +2064,7 @@ fn cloud_export_uniforms(snapshot: WeatherSnapshot, cloud_thin_lift: f32) -> Pre
         cloud_coverage: snapshot.coverage,
         cloud_seed: snapshot.seed,
         night_lights: 0.0,
-        star_color_temp: 0.0,
+        star_radius: 0.004_65,
         city_light_hue: 0.0,
         show_ao: 0.0,
         show_water: 0.0,
@@ -2096,7 +2096,11 @@ fn cloud_export_uniforms(snapshot: WeatherSnapshot, cloud_thin_lift: f32) -> Pre
         methane: 0.0,
         aurora: crate::aurora::AuroraUniforms::default(),
         cloud_column_margin: 0.0,
-        padding: 0.0,
+        camera_distance: 0.0,
+        star_red: 1.0,
+        star_green: 0.98,
+        star_blue: 0.96,
+        air_refraction: 0.0,
         high_layers: Default::default(),
     }
 }
@@ -4344,7 +4348,7 @@ async fn export_planet(
         .map_err(|e| format!("Failed to create output dir: {e}"))?;
 
     let effective_ocean = derived.ocean_fraction * (1.0 - water_loss);
-    let rocky = RockyUniforms::from_derived(derived, params.star_distance_au);
+    let rocky = RockyUniforms::from_derived(derived, params.sunlike_distance_au());
     let giant =
         GiantUniforms::from_derived(derived, params.rotation_period_h, config.storm_intensity);
     let ocean_level = crate::scene::terrain_sea_level(derived, water_loss);
@@ -4997,7 +5001,7 @@ async fn export_planet(
 
     if let Some(pipeline) = emission_pipeline.as_ref() {
         progress.begin("emission");
-        let rocky = RockyUniforms::from_derived(derived, params.star_distance_au);
+        let rocky = RockyUniforms::from_derived(derived, params.sunlike_distance_au());
         let stage = stage_map_layer(
             gpu,
             pipeline,

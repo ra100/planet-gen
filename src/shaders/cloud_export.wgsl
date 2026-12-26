@@ -3,7 +3,7 @@ struct Uniforms {
     base_temp_c: f32, ocean_fraction: f32, axial_tilt_rad: f32, view_mode: u32,
     season: f32, atmosphere_density: f32, atmosphere_height: f32, height_scale: f32,
     zoom: f32, pan_x: f32, pan_y: f32, cloud_coverage: f32, cloud_seed: u32,
-    night_lights: f32, star_color_temp: f32, city_light_hue: f32, show_ao: f32,
+    night_lights: f32, star_radius: f32, city_light_hue: f32, show_ao: f32,
     show_water: f32, show_ice: f32, show_biomes: f32, show_clouds: f32,
     show_atmosphere_layer: f32, show_cities: f32, cloud_opacity: f32,
     cloud_advection: f32, rotation_rate: f32, atm_pressure: f32, _pad4: f32,

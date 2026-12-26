@@ -162,7 +162,7 @@ fn main() {
                 cloud_coverage: 0.0,
                 cloud_seed: 0,
                 night_lights: 0.0,
-                star_color_temp: 0.5,
+                star_radius: 0.004_65,
                 city_light_hue: 0.0,
                 show_ao: 1.0,
                 show_water: 1.0,
@@ -194,7 +194,11 @@ fn main() {
                 methane: 0.0,
                 aurora: planet_gen::aurora::AuroraUniforms::default(),
                 cloud_column_margin: 0.0,
-                padding: 0.0,
+                camera_distance: 0.0,
+                star_red: 1.0,
+                star_green: 0.98,
+                star_blue: 0.96,
+                air_refraction: 0.0,
                 high_layers: Default::default(),
             };
 

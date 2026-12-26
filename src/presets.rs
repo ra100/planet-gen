@@ -4,6 +4,7 @@
 use crate::cloud_synthesis::DEFAULT_STORM_INTENSITY;
 use crate::planet::PlanetParams;
 use crate::planet_file::PlanetFile;
+use crate::star::Star;
 
 pub const PRESETS: [&str; 28] = [
     "EARTH",
@@ -41,6 +42,8 @@ pub const PRESETS: [&str; 28] = [
 fn preset_base(file: &mut PlanetFile) {
     let params = PlanetParams::default();
     file.star_distance_au = params.star_distance_au;
+    file.star_temperature_k = params.star.temperature_k;
+    file.star_radius = params.star.radius;
     file.mass_earth = params.mass_earth;
     file.metallicity = params.metallicity;
     file.axial_tilt_deg = params.axial_tilt_deg;
@@ -93,7 +96,6 @@ fn preset_base(file: &mut PlanetFile) {
     file.aurora = 0.0;
     file.high_layers = 0.0;
     file.night_lights = 0.0;
-    file.star_color_temp = 0.5;
     file.city_light_hue = 0.0;
 }
 
@@ -274,13 +276,18 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             // A tidally locked ocean world of a red dwarf. The pole that the
             // season keeps under the star stands for the permanent day side:
             // open water there, ice everywhere else.
-            file.star_distance_au = 1.15;
+            // As close to its cool star as Proxima Centauri b.
+            let star = Star {
+                temperature_k: 3042.0,
+                radius: None,
+            };
+            file.star_temperature_k = star.temperature_k;
+            file.star_distance_au = star.distance_with_light_of(Star::default(), 1.15);
             file.axial_tilt_deg = 90.0;
             file.season = 1.0;
             file.rotation_period_h = 500.0;
             file.water_loss = 0.2;
             file.cloud_coverage = 0.12;
-            file.star_color_temp = 0.85;
         }
         "LAVA WORLD" => {
             // Kepler-10 b: a 20 h year, one side always lit and hot enough to melt.

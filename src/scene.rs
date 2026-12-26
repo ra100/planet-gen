@@ -4,11 +4,13 @@
 
 use crate::air_layers;
 use crate::aurora::AuroraUniforms;
+use crate::camera;
 use crate::planet::{AtmosphereType, DerivedProperties, PlanetParams, SurfaceOverrides};
 use crate::planet_file::PlanetFile;
 use crate::plates::PlateGenParams;
 use crate::preview::{GiantUniforms, PreviewUniforms, RockyUniforms};
 use crate::rivers::Rivers;
+use crate::star::Star;
 use crate::terrain_compute::{
     RockyTerrainParams, TerrainGenerationParams, earth_relative_rotation_rate,
 };
@@ -17,6 +19,10 @@ use crate::weather::{WeatherSnapshot, transport_resolution};
 pub fn planet_params(file: &PlanetFile) -> PlanetParams {
     PlanetParams {
         star_distance_au: file.star_distance_au,
+        star: Star {
+            temperature_k: file.star_temperature_k,
+            radius: file.star_radius,
+        },
         mass_earth: file.mass_earth,
         metallicity: file.metallicity,
         axial_tilt_deg: file.axial_tilt_deg,
@@ -159,7 +165,7 @@ pub fn derive_terrain_params(
     geologic_time_myr: f32,
     mantle_flow: bool,
 ) -> TerrainGenerationParams {
-    let dist_factor = (params.star_distance_au.ln() / 3.0_f32.ln()).clamp(0.0, 1.0);
+    let dist_factor = (params.sunlike_distance_au().ln() / 3.0_f32.ln()).clamp(0.0, 1.0);
     let beta = (1.47 + 0.91 * dist_factor + 0.3 * params.metallicity).clamp(1.2, 3.0);
     let gain = 2.0_f32.powf(-(beta - 1.0) / 2.0);
     let amplitude = 0.6 + 0.6 * params.mass_earth.powf(0.3).min(2.0);
@@ -302,6 +308,60 @@ pub fn star_direction(file: &PlanetFile) -> [f32; 3] {
     })
 }
 
+/// Where the star stands in a ready-made view of the planet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SunView {
+    /// Behind the viewer's shoulder, seen from far away.
+    Day,
+    /// Just clear of the planet's edge, seen from a low orbit.
+    Dawn,
+    /// Half set, flattened and reddened by the air.
+    Dusk,
+}
+
+/// `file` with its camera, light and exposure set for `view`.
+pub fn sun_view(file: &PlanetFile, view: SunView) -> PlanetFile {
+    const ORBIT: f32 = 0.08;
+    const ZOOM: f32 = 3.0;
+    /// Where the picture's middle looks: a little above the planet's edge.
+    const AIM: f32 = 1.2;
+    let factory = PlanetFile::default();
+    let framed = PlanetFile {
+        view_mode: 0,
+        pan: [0.0, 0.0],
+        light_azimuth: factory.light_azimuth,
+        light_elevation: factory.light_elevation,
+        exposure: factory.exposure,
+        camera_height: factory.camera_height,
+        zoom: factory.zoom,
+        ..file.clone()
+    };
+    if view == SunView::Day {
+        return framed;
+    }
+    let derived = derived(file);
+    let distance = camera::distance(ORBIT, derived.atmosphere_shell_height());
+    let above = if view == SunView::Dawn {
+        planet_params(file)
+            .star
+            .angular_radius(file.star_distance_au)
+    } else if file.show_atmosphere {
+        -0.45 * derived.refraction()
+    } else {
+        0.0
+    };
+    PlanetFile {
+        camera_height: ORBIT,
+        zoom: ZOOM,
+        pan: [0.0, AIM * ZOOM],
+        // Straight behind the planet, then up to the edge at the top.
+        light_azimuth: -std::f32::consts::FRAC_PI_2,
+        light_elevation: -((1.0 / distance).asin() + above),
+        exposure: 3.0,
+        ..framed
+    }
+}
+
 /// Preview uniforms for the current settings. `weather` is the snapshot whose
 /// cubemaps are bound, when one has finished.
 pub fn preview_uniforms(
@@ -311,6 +371,11 @@ pub fn preview_uniforms(
 ) -> PreviewUniforms {
     let rot = file.rot;
     let (haze, haze_tint) = global_haze(file, derived);
+    let params = planet_params(file);
+    let [star_red, star_green, star_blue] = params
+        .star
+        .color()
+        .map(|channel| channel * file.exposure.exp2());
     let chosen_gases = (derived.gases_chosen && derived.envelope < 0.5).then_some(derived.gases);
     PreviewUniforms {
         rotation: [
@@ -345,7 +410,7 @@ pub fn preview_uniforms(
             .map(|snapshot| snapshot.seed)
             .unwrap_or(file.cloud_seed),
         night_lights: file.night_lights,
-        star_color_temp: file.star_color_temp,
+        star_radius: params.star.angular_radius(file.star_distance_au),
         city_light_hue: file.city_light_hue,
         show_ao: flag(file.show_ao),
         show_water: flag(file.show_water),
@@ -360,7 +425,7 @@ pub fn preview_uniforms(
         atm_pressure: derived.surface_pressure_bar,
         cloud_detail: file.cloud_detail,
         cloud_thin_lift: file.cloud_thin_lift,
-        rocky: RockyUniforms::from_derived(derived, file.star_distance_au),
+        rocky: RockyUniforms::from_derived(derived, params.sunlike_distance_au()),
         giant: GiantUniforms::from_derived(derived, file.rotation_period_h, file.storm_intensity),
         haze: if file.show_atmosphere { haze } else { 0.0 },
         haze_tint,
@@ -379,7 +444,15 @@ pub fn preview_uniforms(
             AuroraUniforms::default()
         },
         cloud_column_margin: 0.0,
-        padding: 0.0,
+        camera_distance: camera::distance(file.camera_height, derived.atmosphere_shell_height()),
+        star_red,
+        star_green,
+        star_blue,
+        air_refraction: if file.show_atmosphere {
+            derived.refraction()
+        } else {
+            0.0
+        },
         high_layers: air_layers::from_derived(
             derived,
             air_layers::Haze {
@@ -410,6 +483,24 @@ pub fn preview_uniforms(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dawn_stands_over_the_edge_and_dusk_behind_it() {
+        let file = PlanetFile::default();
+        let edge = |file: &PlanetFile| {
+            let distance =
+                camera::distance(file.camera_height, derived(file).atmosphere_shell_height());
+            let [_, _, z] = light_direction(file);
+            (-z).acos() - (1.0 / distance).asin()
+        };
+        let (dawn, dusk) = (
+            sun_view(&file, SunView::Dawn),
+            sun_view(&file, SunView::Dusk),
+        );
+        assert!(edge(&dawn) > 0.0, "{}", edge(&dawn));
+        assert!(edge(&dusk) < 0.0, "{}", edge(&dusk));
+        assert_eq!(sun_view(&dusk, SunView::Day), file);
+    }
 
     #[test]
     fn the_star_stands_over_the_point_that_faces_the_light() {
