@@ -73,6 +73,7 @@ struct Uniforms {
     ozone: f32,            // ozone column relative to Earth's
     rayleigh: f32,         // molecular scattering per bar relative to Earth's air
     methane: f32,          // volume share of methane
+    cloud_column_margin: f32, // pixels that the cloud columns reach beyond each edge of the view
 }
 
 const CLOUD_RAY_SAMPLES: u32 = 8u;
@@ -234,6 +235,9 @@ struct TerrainPages {
 }
 @group(0) @binding(12) var detail_tex: texture_2d<f32>;
 @group(0) @binding(13) var<storage, read> terrain_pages: TerrainPages;
+// The view's synthesized cloud columns, drawn beforehand by fs_cloud_columns.
+@group(0) @binding(14) var cloud_column_mass_tex: texture_2d<f32>;
+@group(0) @binding(15) var cloud_column_geometry_tex: texture_2d<f32>;
 
 const DETAIL_TILE_POINTS: f32 = 256.0;
 
@@ -805,6 +809,74 @@ fn cloud_detail_multipliers(noise: CloudDetailNoise, mass: vec4<f32>) -> vec3<f3
     return mix(vec3<f32>(1.0), multipliers, cloud_detail_amount());
 }
 
+// ---- Synthesized cloud columns of the view ----
+// Synthesis costs more than the rest of the planet and depends on neither the
+// light nor the layer's height, so its own pass draws one column per pixel.
+// The clouds read their pixel's column, their shadows any column around it.
+
+// Top of the clouds along one ray and where the ray leaves them.
+struct CloudSpan {
+    front_z: f32,
+    back_z: f32,
+}
+
+fn cloud_span(ndc: vec2<f32>) -> CloudSpan {
+    let r2 = dot(ndc, ndc);
+    let surface_z = sqrt(max(1.0 - r2, 0.0));
+    let hit = r2 < 1.0;
+    let above = normalize(vec3<f32>(ndc, select(0.0001, surface_z, hit)));
+    let top_km = sample_weather_cube(weather_geometry_tex, (uniforms.rotation * vec4<f32>(above, 0.0)).xyz).a;
+    let radius = 1.0 + top_km / max(uniforms.planet_radius_km, 1.0);
+    let front = sqrt(max(radius * radius - r2, 0.0));
+    return CloudSpan(front, select(-front, surface_z, hit));
+}
+
+// World direction whose column stands for all clouds along the ray: that of
+// the first of the cloud samples.
+fn cloud_column_direction(ndc: vec2<f32>, front_z: f32, back_z: f32) -> vec3<f32> {
+    let z = front_z - 0.5 * (front_z - back_z) / f32(CLOUD_RAY_SAMPLES);
+    return (uniforms.rotation * vec4<f32>(normalize(vec3<f32>(ndc, z)), 0.0)).xyz;
+}
+
+// Place of a view position in the columns' textures, in pixels.
+fn cloud_column_pixel(ndc: vec2<f32>) -> vec2<f32> {
+    let view_size = f32(textureDimensions(cloud_column_mass_tex).x) - 2.0 * uniforms.cloud_column_margin;
+    let uv = (ndc * uniforms.zoom + vec2<f32>(uniforms.pan_x, uniforms.pan_y)) * 0.425 + 0.5;
+    return uv * view_size + uniforms.cloud_column_margin;
+}
+
+fn cloud_column_at_pixel(ndc: vec2<f32>) -> CsCloud {
+    let pixel = vec2<i32>(floor(cloud_column_pixel(ndc)));
+    return CsCloud(textureLoad(cloud_column_mass_tex, pixel, 0), textureLoad(cloud_column_geometry_tex, pixel, 0));
+}
+
+// Mass of the column over a point of the surface.
+fn cloud_column_mass_over(direction: vec3<f32>) -> vec4<f32> {
+    // A pixel holds the column where its ray enters the clouds, which lies
+    // nearer to the disk's centre than the ground behind it.
+    let top_km = sample_weather_cube(weather_geometry_tex, direction).a;
+    let entry_km = top_km * (1.0 - 0.5 / f32(CLOUD_RAY_SAMPLES));
+    let view = (vec4<f32>(direction, 0.0) * uniforms.rotation).xyz;
+    let pixel = cloud_column_pixel(view.xy * (1.0 + entry_km / max(uniforms.planet_radius_km, 1.0)));
+    let size = vec2<f32>(textureDimensions(cloud_column_mass_tex));
+    return textureSampleLevel(cloud_column_mass_tex, height_sampler, pixel / size, 0.0);
+}
+
+struct CloudColumns {
+    @location(0) mass: vec4<f32>,
+    @location(1) geometry: vec4<f32>,
+}
+
+@fragment
+fn fs_cloud_columns(in: VertexOutput) -> CloudColumns {
+    let ndc = ((in.uv - 0.5) * 2.0 / 0.85 - vec2<f32>(uniforms.pan_x, uniforms.pan_y)) / uniforms.zoom;
+    let footprint = cloud_sphere_pixel_footprint(ndc, dpdx(ndc), dpdy(ndc));
+    let span = cloud_span(ndc);
+    if (span.front_z <= 0.0) { return CloudColumns(vec4<f32>(0.0), vec4<f32>(0.0)); }
+    let cloud = cloud_synthesis_cloud(cloud_column_direction(ndc, span.front_z, span.back_z), footprint);
+    return CloudColumns(cloud.mass, cloud.geometry);
+}
+
 // Surface shadow of the detailed clouds. The smooth solver shadow remains
 // the `cloud_detail` = 0 result; detail casts each column's own billows.
 fn cloud_detail_surface_shadow(
@@ -833,7 +905,7 @@ fn cloud_detail_surface_shadow(
     if (cs_strength() > 0.0) {
         // The synthesized column casting the shadow; it needs no lattice warp.
         lookup = center;
-        mass = cloud_synthesis_mass(center, angular_pixel_footprint);
+        mass = cloud_column_mass_over(center);
     }
     let detail = cloud_detail_multipliers(noise, mass);
     let depth = (mass.r * LOW_OPTICAL_WEIGHT * 0.90 * detail.x + mass.g * 1.65 * detail.y
@@ -866,16 +938,14 @@ fn ray_march_clouds(
     var in_scatter = vec3<f32>(0.0);
     let detail_amount = cloud_detail_amount();
     var detail_noise = CloudDetailNoise(vec3<f32>(0.0), 1.0, 0.0, vec3<f32>(0.0));
-    // Synthesized column mass, evaluated once per ray like the detail noise.
-    // Both sit before the loop, at its first sample: inside it, behind a
-    // first-step check, drivers that unroll the loop compile them for every
-    // step, and the NVIDIA driver did not finish within half a minute.
+    // The detail noise sits before the loop, at its first sample: inside it,
+    // behind a first-step check, drivers that unroll the loop compile it for
+    // every step, and the NVIDIA driver did not finish within half a minute.
     let synthesis = cs_strength() > 0.0;
     var synthesized = CsCloud(vec4<f32>(0.0), vec4<f32>(0.0));
-    let first_direction = normalize(vec3<f32>(ndc, z_start - 0.5 * step_len));
-    let first_world = (uniforms.rotation * vec4<f32>(first_direction, 0.0)).xyz;
+    let first_world = cloud_column_direction(ndc, z_start, z_end);
     if (detail_amount > 0.0) { detail_noise = cloud_detail_noise(first_world, angular_pixel_footprint); }
-    if (synthesis) { synthesized = cloud_synthesis_cloud(first_world, angular_pixel_footprint); }
+    if (synthesis) { synthesized = cloud_column_at_pixel(ndc); }
 
     for (var i = 0u; i < CLOUD_RAY_SAMPLES; i++) {
         let segment_start = vec3<f32>(ndc, z_start - f32(i) * step_len);

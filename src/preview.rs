@@ -6,13 +6,17 @@ use crate::plates::PlateGpu;
 use crate::rivers::RiverMap;
 use crate::terrain_compute::TectonicTerrain;
 use bytemuck::{Pod, Zeroable};
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    sync::Arc,
+};
 use wgpu::util::DeviceExt;
 
 pub const DEFAULT_PREVIEW_SIZE: u32 = 768;
 
 #[repr(C)]
-#[derive(Copy, Clone, Pod, Zeroable)]
+#[derive(Copy, Clone, Pod, Zeroable, PartialEq)]
 pub struct PreviewUniforms {
     pub rotation: [[f32; 4]; 4],
     pub light_dir: [f32; 3],
@@ -70,8 +74,11 @@ pub struct PreviewUniforms {
     pub rayleigh: f32,
     /// Volume share of methane, which absorbs red light.
     pub methane: f32,
+    /// Pixels that the cloud columns reach beyond each edge of the view. The
+    /// renderer sets it.
+    pub cloud_column_margin: f32,
     /// Fills up the shader's struct to a multiple of 16 bytes.
-    pub padding: [f32; 2],
+    pub padding: f32,
 }
 
 /// Giant-planet cloud deck (giant.wgsl) for the preview and texture
@@ -242,7 +249,7 @@ impl AirTables {
     }
 }
 
-fn air_table_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -397,6 +404,14 @@ struct PipelineKey {
     parts: Parts,
 }
 
+impl PipelineKey {
+    const CLOUD_COLUMNS: Self = Self {
+        format: CloudColumns::FORMAT,
+        view_mode: 0,
+        parts: Parts::ALL,
+    };
+}
+
 enum PipelineSlot {
     Building(PipelineBuild),
     Ready(wgpu::RenderPipeline),
@@ -409,6 +424,115 @@ impl PipelineSlot {
             Self::Ready(_) => true,
         }
     }
+}
+
+struct FramePipelines {
+    cloud_columns: Option<wgpu::RenderPipeline>,
+    planet: wgpu::RenderPipeline,
+}
+
+/// The synthesized cloud columns of one view, see `fs_cloud_columns` in
+/// `preview_cubemap.wgsl`.
+#[derive(Clone)]
+struct CloudColumns {
+    /// Pixels along one side.
+    size: u32,
+    mass: wgpu::TextureView,
+    geometry: wgpu::TextureView,
+}
+
+impl CloudColumns {
+    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+    fn new(gpu: &GpuContext, size: u32) -> Self {
+        let texture = |label| {
+            gpu.device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: size,
+                        height: size,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: Self::FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        Self {
+            size,
+            mass: texture("cloud column mass"),
+            geometry: texture("cloud column geometry"),
+        }
+    }
+
+    /// Pixels to add at each edge of a view of `size` pixels, so that the
+    /// clouds that shade its border are drawn too. In steps, so that zooming
+    /// seldom needs new textures.
+    fn margin(uniforms: &PreviewUniforms, size: u32) -> u32 {
+        /// The highest a shadow's cloud stands, in km.
+        const TALLEST_KM: f32 = 25.0;
+        let reach = 0.425 * uniforms.zoom * TALLEST_KM / uniforms.planet_radius_km.max(1.0);
+        let share = [1.0 / 64.0, 1.0 / 32.0, 1.0 / 16.0]
+            .into_iter()
+            .find(|&share| share >= reach)
+            .unwrap_or(1.0 / 8.0);
+        (size as f32 * share).ceil() as u32 + 1
+    }
+}
+
+/// What the kept cloud columns were drawn from.
+#[derive(PartialEq)]
+struct CloudColumnsKey {
+    uniforms: PreviewUniforms,
+    terrain: wgpu::TextureView,
+    wind: Option<wgpu::TextureView>,
+    weather: Option<(wgpu::TextureView, wgpu::TextureView)>,
+}
+
+impl CloudColumnsKey {
+    fn new(uniforms: &PreviewUniforms, inputs: &FrameInputs<'_>) -> Self {
+        Self {
+            // The light and what only colours the picture leave the columns as they are.
+            uniforms: PreviewUniforms {
+                light_dir: [0.0; 3],
+                star_color_temp: 0.0,
+                night_lights: 0.0,
+                city_light_hue: 0.0,
+                lava_glow: 0.0,
+                cloud_opacity: 0.0,
+                show_ao: 0.0,
+                show_water: 0.0,
+                show_ice: 0.0,
+                show_biomes: 0.0,
+                show_clouds: 0.0,
+                show_cloud_shadows: 0.0,
+                show_atmosphere_layer: 0.0,
+                show_cities: 0.0,
+                ..*uniforms
+            },
+            terrain: inputs.terrain.clone(),
+            wind: inputs.wind.cloned(),
+            weather: inputs
+                .weather
+                .map(|(mass, geometry)| (mass.clone(), geometry.clone())),
+        }
+    }
+}
+
+/// The fields that a picture of the planet is drawn from.
+#[derive(Clone, Copy)]
+struct FrameInputs<'a> {
+    terrain: &'a wgpu::TextureView,
+    /// Wind and continentality, or the pressure for its map view.
+    wind: Option<&'a wgpu::TextureView>,
+    /// Cloud mass and geometry.
+    weather: Option<(&'a wgpu::TextureView, &'a wgpu::TextureView)>,
 }
 
 /// How much of a view [`PreviewRenderer::render_interactive`] can draw without
@@ -431,6 +555,12 @@ pub struct PreviewRenderer {
     sampler: wgpu::Sampler,
     plate_buffer: wgpu::Buffer,
     synthesis_buffer: wgpu::Buffer,
+    /// Whether the uploaded cloud synthesis has any strength.
+    synthesizes_clouds: Cell<bool>,
+    /// Columns of the last interactive frame and what they show.
+    cloud_columns: RefCell<Option<(CloudColumnsKey, CloudColumns)>>,
+    /// Bound while there are no columns.
+    no_cloud_columns: CloudColumns,
     air_tables: RefCell<Option<AirTables>>,
     river_view: wgpu::TextureView,
     /// Atlas and page table of the fine terrain, see `terrain_detail.rs`.
@@ -585,9 +715,9 @@ impl PreviewRenderer {
                             },
                             count: None,
                         },
-                        air_table_entry(8),
-                        air_table_entry(9),
-                        air_table_entry(10),
+                        texture_entry(8),
+                        texture_entry(9),
+                        texture_entry(10),
                         // River map
                         wgpu::BindGroupLayoutEntry {
                             binding: 11,
@@ -600,7 +730,9 @@ impl PreviewRenderer {
                             count: None,
                         },
                         // Fine terrain: atlas and page table
-                        air_table_entry(12),
+                        texture_entry(12),
+                        texture_entry(14),
+                        texture_entry(15),
                         wgpu::BindGroupLayoutEntry {
                             binding: 13,
                             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -653,6 +785,9 @@ impl PreviewRenderer {
             sampler,
             plate_buffer,
             synthesis_buffer,
+            synthesizes_clouds: Cell::new(false),
+            cloud_columns: Default::default(),
+            no_cloud_columns: CloudColumns::new(gpu, 1),
             air_tables: Default::default(),
             river_view: river_cubemap(gpu, 1, &[0; 24]),
             detail: no_detail.clone(),
@@ -681,6 +816,7 @@ impl PreviewRenderer {
         let small_one_underway = pipelines
             .iter()
             .any(|(key, slot)| key.parts != Parts::ALL && !slot.is_ready());
+        let draws_columns = self.draws_cloud_columns(uniforms);
         let mut compile = |key: PipelineKey| {
             if small_one_underway && key.parts != Parts::ALL {
                 return false;
@@ -700,7 +836,8 @@ impl PreviewRenderer {
                 })
                 .is_ready()
         };
-        if compile(complete) {
+        let columns_ready = !draws_columns || compile(PipelineKey::CLOUD_COLUMNS);
+        if compile(complete) && columns_ready {
             Compiled::Everything
         } else if uniforms.view_mode == 0
             && compile(PipelineKey {
@@ -716,13 +853,14 @@ impl PreviewRenderer {
 
     /// The pipeline that draws the view of `uniforms` into a target of
     /// `format`: the complete one, or the one without clouds while only that is
-    /// ready. Waits for the compiler if there is neither.
-    fn pipeline(
+    /// ready. Waits for the compiler if there is neither. With it comes the
+    /// pipeline for the cloud columns, if the picture needs them.
+    fn pipelines(
         &self,
         gpu: &GpuContext,
         format: wgpu::TextureFormat,
         uniforms: &PreviewUniforms,
-    ) -> wgpu::RenderPipeline {
+    ) -> FramePipelines {
         let complete = PipelineKey {
             format,
             view_mode: uniforms.view_mode,
@@ -734,18 +872,40 @@ impl PreviewRenderer {
         };
         let mut pipelines = self.pipelines.borrow_mut();
         let is_ready = |key| pipelines.get(key).is_some_and(PipelineSlot::is_ready);
-        let key = if !is_ready(&complete) && is_ready(&without_clouds) {
+        let draws_columns = self.draws_cloud_columns(uniforms);
+        let all_ready =
+            is_ready(&complete) && (!draws_columns || is_ready(&PipelineKey::CLOUD_COLUMNS));
+        let key = if !all_ready && is_ready(&without_clouds) {
             without_clouds
         } else {
             complete
         };
-        let pipeline = match pipelines.remove(&key) {
-            Some(PipelineSlot::Ready(pipeline)) => pipeline,
-            Some(PipelineSlot::Building(build)) => build.finish(),
-            None => create_pipeline(&gpu.device, &self.shader_source, &self.pipeline_layout, key),
+        let mut take = |key: PipelineKey| {
+            let pipeline = match pipelines.remove(&key) {
+                Some(PipelineSlot::Ready(pipeline)) => pipeline,
+                Some(PipelineSlot::Building(build)) => build.finish(),
+                None => {
+                    create_pipeline(&gpu.device, &self.shader_source, &self.pipeline_layout, key)
+                }
+            };
+            pipelines.insert(key, PipelineSlot::Ready(pipeline.clone()));
+            pipeline
         };
-        pipelines.insert(key, PipelineSlot::Ready(pipeline.clone()));
-        pipeline
+        FramePipelines {
+            cloud_columns: (draws_columns && key.parts.clouds)
+                .then(|| take(PipelineKey::CLOUD_COLUMNS)),
+            planet: take(key),
+        }
+    }
+
+    /// Whether the picture shows synthesized clouds or their shadows.
+    fn draws_cloud_columns(&self, uniforms: &PreviewUniforms) -> bool {
+        // The lit planet and the CLOUD DENSITY map march through the clouds.
+        matches!(uniforms.view_mode, 0 | 9)
+            && self.synthesizes_clouds.get()
+            && uniforms.cloud_coverage > 0.0
+            && uniforms.cloud_opacity > 0.0
+            && (uniforms.show_clouds > 0.0 || uniforms.show_cloud_shadows > 0.0)
     }
 
     fn create_target(gpu: &GpuContext, size: u32) -> (wgpu::Texture, wgpu::TextureView) {
@@ -818,7 +978,15 @@ impl PreviewRenderer {
         );
     }
 
+    /// Call this when the weather, wind or terrain textures get new contents:
+    /// the next interactive frame then draws its clouds anew.
+    pub fn clouds_changed(&self) {
+        *self.cloud_columns.borrow_mut() = None;
+    }
+
     pub fn upload_cloud_synthesis(&self, gpu: &GpuContext, synthesis: &CloudSynthesisGpu) {
+        self.synthesizes_clouds.set(synthesis.control[0] > 0.0);
+        self.clouds_changed();
         gpu.queue
             .write_buffer(&self.synthesis_buffer, 0, bytemuck::bytes_of(synthesis));
     }
@@ -862,12 +1030,15 @@ impl PreviewRenderer {
         self.encode_render(
             gpu,
             &mut encoder,
-            &self.pipeline(gpu, Self::INTERACTIVE_FORMAT, uniforms),
+            &self.pipelines(gpu, Self::INTERACTIVE_FORMAT, uniforms),
             uniforms,
-            cubemap_view,
-            cloud_view,
-            weather_views,
-            &self.target_view,
+            FrameInputs {
+                terrain: cubemap_view,
+                wind: cloud_view,
+                weather: weather_views,
+            },
+            (&self.target_view, self.size),
+            true,
             timer,
         );
         if let Some(timer) = timer {
@@ -884,21 +1055,18 @@ impl PreviewRenderer {
         &self,
         gpu: &GpuContext,
         encoder: &mut wgpu::CommandEncoder,
-        pipeline: &wgpu::RenderPipeline,
+        pipelines: &FramePipelines,
         uniforms: &PreviewUniforms,
-        cubemap_view: &wgpu::TextureView,
-        cloud_view: Option<&wgpu::TextureView>,
-        weather_views: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
-        render_view: &wgpu::TextureView,
+        inputs: FrameInputs<'_>,
+        (render_view, size): (&wgpu::TextureView, u32),
+        keep_clouds: bool,
         timer: Option<&PassTimer>,
     ) {
-        let uniform_buffer = gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("preview uniforms"),
-                contents: bytemuck::bytes_of(uniforms),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
+        let FrameInputs {
+            terrain: cubemap_view,
+            wind: cloud_view,
+            weather: weather_views,
+        } = inputs;
 
         let dummy_cloud_tex;
         let dummy_cloud_view;
@@ -969,68 +1137,143 @@ impl PreviewRenderer {
             Some(tables) if tables.atmosphere == atmosphere => tables,
             outdated => outdated.insert(AirTables::new(gpu, atmosphere)),
         };
-        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("preview bind group"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(cubemap_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(effective_cloud_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(effective_mass_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(effective_geometry_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: self.plate_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: self.synthesis_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: wgpu::BindingResource::TextureView(&air_tables.transmittance),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 9,
-                    resource: wgpu::BindingResource::TextureView(&air_tables.multiple_scattering),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 10,
-                    resource: wgpu::BindingResource::TextureView(&air_tables.skylight),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 11,
-                    resource: wgpu::BindingResource::TextureView(&self.river_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 12,
-                    resource: wgpu::BindingResource::TextureView(&self.detail.0),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 13,
-                    resource: self.detail.1.as_entire_binding(),
-                },
-            ],
-        });
+        let bind_group = |uniforms: &PreviewUniforms, columns: &CloudColumns| {
+            let uniform_buffer = gpu
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("preview uniforms"),
+                    contents: bytemuck::bytes_of(uniforms),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("preview bind group"),
+                layout: &self.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(cubemap_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(effective_cloud_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(effective_mass_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(effective_geometry_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: self.plate_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: self.synthesis_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::TextureView(&air_tables.transmittance),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: wgpu::BindingResource::TextureView(
+                            &air_tables.multiple_scattering,
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: wgpu::BindingResource::TextureView(&air_tables.skylight),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 11,
+                        resource: wgpu::BindingResource::TextureView(&self.river_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 12,
+                        resource: wgpu::BindingResource::TextureView(&self.detail.0),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 13,
+                        resource: self.detail.1.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 14,
+                        resource: wgpu::BindingResource::TextureView(&columns.mass),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: wgpu::BindingResource::TextureView(&columns.geometry),
+                    },
+                ],
+            })
+        };
+
+        let mut kept = self.cloud_columns.borrow_mut();
+        let mut columns = self.no_cloud_columns.clone();
+        let mut margin = 0;
+        let mut columns_drawn = false;
+        if let Some(pipeline) = &pipelines.cloud_columns {
+            margin = CloudColumns::margin(uniforms, size);
+            let columns_size = size + 2 * margin;
+            let key = CloudColumnsKey::new(uniforms, &inputs);
+            let previous = if keep_clouds { kept.take() } else { None };
+            let previous = previous.filter(|(_, columns)| columns.size == columns_size);
+            let up_to_date = previous.as_ref().is_some_and(|(drawn, _)| *drawn == key);
+            columns = previous.map_or_else(
+                || CloudColumns::new(gpu, columns_size),
+                |(_, columns)| columns,
+            );
+            if !up_to_date {
+                // The same view with a wider frame around it.
+                let shrink = size as f32 / columns_size as f32;
+                let wider = PreviewUniforms {
+                    zoom: uniforms.zoom * shrink,
+                    pan_x: uniforms.pan_x * shrink,
+                    pan_y: uniforms.pan_y * shrink,
+                    ..*uniforms
+                };
+                let attachment = |view| {
+                    Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })
+                };
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("cloud columns pass"),
+                    color_attachments: &[attachment(&columns.mass), attachment(&columns.geometry)],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: timer.map(PassTimer::writes_beginning),
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &bind_group(&wider, &self.no_cloud_columns), &[]);
+                pass.draw(0..3, 0..1);
+                columns_drawn = true;
+            }
+            if keep_clouds {
+                *kept = Some((key, columns.clone()));
+            }
+        }
+        let uniforms = PreviewUniforms {
+            cloud_column_margin: margin as f32,
+            ..*uniforms
+        };
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("preview pass"),
@@ -1049,11 +1292,15 @@ impl PreviewRenderer {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: timer.map(PassTimer::writes),
+            timestamp_writes: timer.map(if columns_drawn {
+                PassTimer::writes_end
+            } else {
+                PassTimer::writes
+            }),
             occlusion_query_set: None,
         });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_pipeline(&pipelines.planet);
+        pass.set_bind_group(0, &bind_group(&uniforms, &columns), &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -1261,12 +1508,15 @@ impl PreviewRenderer {
         self.encode_render(
             gpu,
             &mut encoder,
-            &self.pipeline(gpu, wgpu::TextureFormat::Rgba8UnormSrgb, uniforms),
+            &self.pipelines(gpu, wgpu::TextureFormat::Rgba8UnormSrgb, uniforms),
             uniforms,
-            cubemap_view,
-            cloud_view,
-            weather_views,
-            &render_view,
+            FrameInputs {
+                terrain: cubemap_view,
+                wind: cloud_view,
+                weather: weather_views,
+            },
+            (&render_view, size),
+            false,
             None,
         );
 
@@ -1304,12 +1554,15 @@ impl PreviewRenderer {
         self.encode_render(
             gpu,
             &mut encoder,
-            &self.pipeline(gpu, Self::INTERACTIVE_FORMAT, uniforms),
+            &self.pipelines(gpu, Self::INTERACTIVE_FORMAT, uniforms),
             uniforms,
-            cubemap_view,
-            cloud_view,
-            weather_views,
-            &target_view,
+            FrameInputs {
+                terrain: cubemap_view,
+                wind: cloud_view,
+                weather: weather_views,
+            },
+            (&target_view, size),
+            false,
             None,
         );
         let readback = encode_readback(gpu, &mut encoder, &target, size);
@@ -1333,6 +1586,18 @@ fn create_pipeline(
     }: PipelineKey,
 ) -> wgpu::RenderPipeline {
     let started = web_time::Instant::now();
+    let (entry_point, target_count) = match format {
+        CloudColumns::FORMAT => ("fs_cloud_columns", 2),
+        PreviewRenderer::INTERACTIVE_FORMAT => ("fs_main_display", 1),
+        _ => ("fs_main", 1),
+    };
+    let targets = std::array::from_fn::<_, 2, _>(|_| {
+        Some(wgpu::ColorTargetState {
+            format,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })
+    });
     let source = parts.apply(shader_source).replace(
         "const VIEW: u32 = 0u;",
         &format!("const VIEW: u32 = {view_mode}u;"),
@@ -1352,16 +1617,8 @@ fn create_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some(if format == PreviewRenderer::INTERACTIVE_FORMAT {
-                "fs_main_display"
-            } else {
-                "fs_main"
-            }),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            entry_point: Some(entry_point),
+            targets: &targets[..target_count],
             compilation_options: Default::default(),
         }),
         primitive: wgpu::PrimitiveState {
@@ -1374,7 +1631,7 @@ fn create_pipeline(
         cache: None,
     });
     log::info!(
-        "preview pipeline of view {view_mode}, clouds {}: {:.0}ms",
+        "preview pipeline {entry_point} of view {view_mode}, clouds {}: {:.0}ms",
         parts.clouds,
         started.elapsed().as_secs_f64() * 1000.0
     );
@@ -1497,7 +1754,8 @@ mod tests {
             ozone: 0.0,
             rayleigh: 1.0,
             methane: 0.0,
-            padding: [0.0; 2],
+            cloud_column_margin: 0.0,
+            padding: 0.0,
         }
     }
 
@@ -5063,6 +5321,89 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
                 .max();
             assert!(largest_step <= Some(1), "{:?}: {largest_step:?}", key.parts);
         }
+    }
+
+    #[test]
+    fn kept_clouds_look_the_same_as_newly_drawn_ones() {
+        const SIZE: u32 = 128;
+        let gpu = Arc::new(GpuContext::new().expect("GPU init failed"));
+        let mut renderer = PreviewRenderer::new(&gpu);
+        renderer.resize_target(&gpu, SIZE, |_| {});
+        renderer.upload_cloud_synthesis(
+            &gpu,
+            &CloudSynthesisGpu {
+                control: [1.0, 0.0, 1.0, 1.0],
+                climate: [30.0, 60.0, 45.0, 1.0],
+                ..CloudSynthesisGpu::disabled()
+            },
+        );
+        let terrain = renderer.upload_cubemap_r16(&gpu, &std::array::from_fn(|_| vec![0.0; 4]), 2);
+        let faces = |texel: [f32; 4]| std::array::from_fn(|_| texel.repeat(4));
+        let mass = renderer.upload_cubemap_rgba16(&gpu, &faces([0.05, 0.02, 0.01, 0.5]), 2);
+        let geometry = renderer.upload_cubemap_rgba16(&gpu, &faces([1.0, 2.5, 8.0, 12.0]), 2);
+        let weather = Some((&mass, &geometry));
+
+        // Draws one interactive frame, and returns it with a picture that
+        // never reuses clouds.
+        let frames = |uniforms: &PreviewUniforms| {
+            renderer.render_interactive(&gpu, uniforms, &terrain, None, weather, None);
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            let readback = encode_readback(&gpu, &mut encoder, &renderer.target, SIZE);
+            gpu.queue.submit(Some(encoder.finish()));
+            let kept = async {
+                crate::gpu::map_read(&gpu, readback.slice(..), None).await?;
+                Ok::<_, String>(read_rows(&readback, SIZE))
+            };
+            let new = renderer.capture(&gpu, uniforms, &terrain, None, weather, SIZE);
+            (
+                pollster::block_on(kept).expect("interactive frame"),
+                pollster::block_on(new).expect("captured frame"),
+            )
+        };
+        let columns = || {
+            let kept = renderer.cloud_columns.borrow();
+            kept.as_ref().map(|(_, columns)| columns.mass.clone())
+        };
+        let start = PreviewUniforms {
+            show_clouds: 1.0,
+            show_cloud_shadows: 1.0,
+            zoom: 3.0,
+            ..uniforms()
+        };
+        let (kept, new) = frames(&start);
+        assert_eq!(kept, new);
+        let first = columns().expect("synthesized clouds are kept");
+
+        let relit = PreviewUniforms {
+            light_dir: [0.9, 0.1, 0.4],
+            ..start
+        };
+        let (kept, new) = frames(&relit);
+        assert_eq!(kept, new, "another light");
+        assert_eq!(columns(), Some(first));
+
+        for (change, uniforms) in [
+            (
+                "pan",
+                PreviewUniforms {
+                    pan_x: 0.3,
+                    ..relit
+                },
+            ),
+            ("zoom", PreviewUniforms { zoom: 9.0, ..relit }),
+            (
+                "cover",
+                PreviewUniforms {
+                    cloud_coverage: 0.9,
+                    ..relit
+                },
+            ),
+        ] {
+            let (kept, new) = frames(&uniforms);
+            assert_eq!(kept, new, "{change}");
+        }
+        renderer.clouds_changed();
+        assert_eq!(columns(), None);
     }
 
     #[test]

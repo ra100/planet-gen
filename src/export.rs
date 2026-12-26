@@ -2094,7 +2094,8 @@ fn cloud_export_uniforms(snapshot: WeatherSnapshot, cloud_thin_lift: f32) -> Pre
         ozone: 0.0,
         rayleigh: 1.0,
         methane: 0.0,
-        padding: [0.0; 2],
+        cloud_column_margin: 0.0,
+        padding: 0.0,
     }
 }
 

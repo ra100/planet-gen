@@ -9,6 +9,8 @@ behaviour).
 
 ### Changed
 
+- Clouds draw about twice as fast while the planet turns, and faster still while only
+  the light moves. They look the same as before.
 - Airless worlds are lit by Hapke's model with values measured on the Moon and
   Europa: brightness across the disk and from full to crescent follows the real
   Moon.
