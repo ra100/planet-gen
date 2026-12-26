@@ -7,6 +7,32 @@ it in Blender 4.2+ with Edit > Preferences > Get Extensions > Install from Disk
 this folder's contents, or symlink it into Blender's `scripts/addons/` as
 `planetgen_addon`. The panel is under **View3D > Sidebar > Planet Gen**.
 
+## Live planet
+
+1. Start Planet Gen on the same computer.
+2. In the Planet Gen panel, press **Connect**.
+
+The planet and a cloud shell appear in the collection `Planet Gen Live`, and follow
+every change made in the app. The app's window can be hidden meanwhile. On planets
+without weather clouds, like MARS, MOON and JUPITER, the cloud shell is hidden.
+Material Preview and Rendered viewports show the maps; Solid does not.
+
+- **1K / 2K / 4K** is the height of the maps. Larger maps take longer after every
+  change.
+- Move, turn and scale `Planet Gen Planet` as you like, or give it another material:
+  new maps change only the images. The clouds go with it. Deleted objects come back
+  with the next maps.
+- During a render nothing changes, and the app leaves the GPU alone. New maps follow
+  after it.
+- The maps are packed into the .blend file, so the planet stays when the app is closed
+  or the file is opened elsewhere. An opened file does not connect by itself.
+- The settings of the planet are in the custom property `planetgen_planet` of
+  `Planet Gen Planet`: the content of a planet file, which the app can load.
+
+The app listens on this computer only, and the add-on proves itself with a key from a
+file that only your user can read (`~/.cache/planet-gen/blender-link.json`, on Windows
+`%LOCALAPPDATA%\planet-gen`). One Blender can be connected at a time.
+
 ## Cloud bridge
 
 Planet Gen decides *where* clouds are from its weather solver (land, sea,
@@ -83,6 +109,7 @@ were exported, the cloud families and climate fields for custom node work.
 
 ### Frame
 
-Blender is Z-up and Planet Gen is Y-up: planet `(x, y, z)` is Blender
+Blender is Z-up and the exported maps are Y-up (the top row is what the app shows on
+top): map `(x, y, z)` is Blender
 `(x, z, -y)`. Longitude 0 faces Blender `-Y`. The mapping uses object
 coordinates, so it works on any sphere mesh regardless of its UVs.

@@ -2,6 +2,8 @@ pub mod air_layers;
 pub mod app;
 pub mod atmosphere;
 pub mod aurora;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod bridge;
 pub mod camera;
 pub mod climate;
 pub mod cloud_synthesis;

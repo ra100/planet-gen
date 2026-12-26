@@ -55,6 +55,8 @@ half = "2"
 web-time = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Key of the live link to Blender
+getrandom = "0.3"
 eframe = { version = "0.33", features = ["wgpu", "persistence"] }
 
 # Browser build: WebGPU only. eframe's default `glow` feature would take over

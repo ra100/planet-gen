@@ -164,6 +164,7 @@ fn main() {
             storm_intensity: planet_gen::cloud_synthesis::DEFAULT_STORM_INTENSITY,
             lava_glow: 0.0,
             star_direction: [0.0, 0.0, 1.0],
+            river_meshes: planet_gen::rivers::MeshCache::default(),
         };
         let terrain_params = TerrainGenerationParams {
             seed,

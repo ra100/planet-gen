@@ -90,6 +90,7 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 - **Turntable** — one full turn of the planet as numbered PNG frames that loop
 - **Selective texture export** — albedo, AO, roughness, cloud density and height, height, emission, water mask, and normals at 2K, 4K, 8K, or 16K, into a folder you choose (remembered between sessions)
 - **Smooth AO** — `ao.png` is a broad, hill-scale occlusion field without pixel speckle; it can optionally be baked into the albedo
+- **Live link to Blender** — the planet in your Blender scene follows every change you make in the app
 - **Blender add-on** — one-click import of exported textures with an auto-wired Principled BSDF, plus a cloud bridge that adds billow detail to the exported clouds at render time
 
 ## Planet Types
@@ -279,12 +280,17 @@ Download `planet-gen-blender-*.zip` from the [Releases page](https://github.com/
 
 1. **Blender 4.2 or newer:** Edit > Preferences > Get Extensions > ⌄ menu > Install from Disk, and pick the zip. **Blender 4.1:** use `planet-gen-blender-*-legacy.zip` under Edit > Preferences > Add-ons > Install.
 2. Enable "Planet Gen Importer" if it is not enabled already.
-3. 3D Viewport sidebar (N panel) > Planet Gen tab: "Import Planet" then "Create Planet".
-4. For clouds, select a shell sphere and press "Drive Clouds"; "Aligned Surface" puts the albedo on the planet in the same frame.
+3. **Live planet:** with the app running on the same computer, open the 3D Viewport sidebar (N panel) > Planet Gen tab and press **Connect**. The planet and its clouds appear and follow every change in the app. Not in the browser version.
+4. **Exported folder:** in the same tab, "Import Planet" then "Create Planet".
+5. For clouds of an exported folder, select a shell sphere and press "Drive Clouds"; "Aligned Surface" puts the albedo on the planet in the same frame.
+
+<p align="center">
+  <img src="docs/images/blender-live.png" width="960" alt="The app on the left and Blender on the right, both showing the same planet; the app's Blender section says that Blender has this planet">
+</p>
 
 From a source checkout, zip the folder yourself: `cd blender_addon && zip -r ../planet_gen_blender.zip .`
 
-See [blender_addon/README.md](blender_addon/README.md) for the cloud bridge's controls and headless use.
+See [blender_addon/README.md](blender_addon/README.md) for the live link, the cloud bridge's controls and headless use.
 
 ## Cloud Textures
 
@@ -351,6 +357,7 @@ src/
   weather.rs            -- Revisioned cloud mass and geometry cubemaps
   cloud_synthesis.rs    -- Weather-system catalogue for cloud synthesis
   preview.rs            -- Preview renderer, uniforms, GPU field bindings
+  bridge.rs             -- Live link to Blender: sends new maps after every change
   export.rs             -- Tiled equirectangular export with selective layers
   export_staging.rs     -- Memory-mapped staging for large exports
   openexr_writer.rs     -- Native OpenEXR writer (C++ bridge)
@@ -367,7 +374,7 @@ src/
     cloud_export.wgsl        -- Optical depth and reconstruction export
     albedo_map.wgsl, normal_map.wgsl, roughness_map.wgsl, emission_map.wgsl
                              -- Export map shaders
-blender_addon/          -- Blender importer and cloud bridge
+blender_addon/          -- Blender importer, live link and cloud bridge
 ```
 
 ## Roadmap
@@ -392,6 +399,7 @@ See [Plans.md](Plans.md) for the full implementation plan.
 - [x] Phase 20: Giant planets, icy worlds, and rings
 - [ ] Phase 21: Browser version (check on real GPUs left)
 - [ ] Phase 22: Quick improvements
+- [ ] Phase 29: Live link to Blender (maps done; light, settings and camera to come)
 
 ## Troubleshooting
 

@@ -247,6 +247,11 @@ pub fn cloud_coverage(file: &PlanetFile, derived: &DerivedProperties) -> f32 {
     }
 }
 
+/// Whether the preview draws any weather clouds: it leaves out ones this thin.
+pub fn has_clouds(file: &PlanetFile, derived: &DerivedProperties) -> bool {
+    cloud_coverage(file, derived) > 0.001
+}
+
 /// Air density of the visible sky. An opaque haze hides the lower air: the top
 /// of Venus's cloud deck lies near 0.1 bar, and only the gas above scatters
 /// blue.
