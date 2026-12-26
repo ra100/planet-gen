@@ -1390,14 +1390,45 @@ fn composite_haze(background: vec3<f32>, ndc: vec2<f32>, sun: vec3<f32>, s_color
 // are many thousand times fainter than daylight, so like the city lights they
 // are shown as an eye used to the dark sees them, and only on the night side.
 
+// Aim for steps this long over the ground, in planet radii.
+const AURORA_STRIDE: f32 = 0.006;
+const AURORA_NO_LANE: f32 = -1.0e6;
+
 fn aurora_bell(x: f32) -> f32 {
     return exp(-x * x);
 }
 
-// Glow at height `x` (in e-folding heights over the lower edge) above `q` of
-// the planet's frame. Curtains thinner than `blur` (radians) are drawn as wide
-// as that and dimmer.
-fn aurora_emission(q: vec3<f32>, x: f32, sun: vec3<f32>, blur: f32) -> vec3<f32> {
+// Colour at height `x` (in e-folding heights over the lower edge) of curtains
+// and of the even glow between them.
+fn aurora_colour(x: f32, curtain: f32, veil: f32) -> vec3<f32> {
+    let green = smooth_step(-0.3, 0.5, x) * exp(-max(x, 0.0) / 1.7);
+    let fringe = aurora_bell((x + 0.05) / 0.35);
+    let violet = smooth_step(-0.3, 0.5, x) * exp(-max(x, 0.0) / 3.0);
+    let red = aurora_bell((x - 5.5) / 2.6);
+    let oxygen = uniforms.aurora_oxygen
+        * (vec3<f32>(0.05, 1.0, 0.20) * green * (curtain + veil)
+            + vec3<f32>(1.0, 0.05, 0.04) * red * (0.03 * curtain + 0.22 * veil));
+    let nitrogen = uniforms.aurora_nitrogen
+        * (vec3<f32>(0.22, 0.10, 1.0) * violet * 0.10 * curtain
+            + vec3<f32>(1.0, 0.18, 0.50) * fringe * 0.4 * curtain * uniforms.aurora_strength);
+    let hydrogen = uniforms.aurora_hydrogen
+        * vec3<f32>(1.0, 0.22, 0.55) * green * (curtain + veil);
+    // Gone at the top, where the march begins.
+    return (oxygen + nitrogen + hydrogen) * (1.0 - smooth_step(6.5, 10.0, x));
+}
+
+// Glow at a point of a ray: `at` holds the direction in the planet's frame and
+// the height, `moved` their change since the last point, and `slide` the length
+// of that way over the ground. Curtains thinner than a `pixel`, or than the
+// step across them, are drawn as wide as that and dimmer. `last_lane` hands
+// the curtains' coordinate from one point to the next.
+fn aurora_emission(
+    at: vec4<f32>, moved: vec4<f32>, sun: vec3<f32>, pixel: f32, slide: f32,
+    last_lane: ptr<function, f32>,
+) -> vec3<f32> {
+    let previous = *last_lane;
+    *last_lane = AURORA_NO_LANE;
+    let q = at.xyz;
     let pole = vec3<f32>(uniforms.aurora_pole_x, uniforms.aurora_pole_y, uniforms.aurora_pole_z);
     let night = smooth_step(0.10, -0.15, dot(q, sun));
     if (night <= 0.0) {
@@ -1423,47 +1454,51 @@ fn aurora_emission(q: vec3<f32>, x: f32, sun: vec3<f32>, blur: f32) -> vec3<f32>
     let bend = snoise(q * 5.0 + offset);
     let fold = snoise(q * 17.0 + offset * 1.7);
     let oval = aurora_bell((place - 0.5 + 0.25 * bend) / 0.5) * (0.35 + 0.65 * midnight);
-    let spots = smooth_step(0.5, 0.95, snoise(q * 2.6 - offset) + 0.45 * snoise(q * 0.9 + offset));
+    let spots = smooth_step(0.35, 1.05, snoise(q * 2.6 - offset) + 0.45 * snoise(q * 0.9 + offset)
+        + 0.12 * bend);
     let zone = mix(oval, spots, patchy);
     if (zone < 0.01) {
         return vec3<f32>(0.0);
     }
 
-    // Folds and rays much smaller than the blur would only flicker.
-    let fine = 1.0 - smooth_step(0.004, 0.018, blur);
     // Arcs side by side, about three across the oval.
     let spacing = max(width / 3.0, 0.03);
+    // Folds much smaller than a step would only flicker.
+    let fine = 1.0 - smooth_step(0.003, 0.008, max(pixel, slide));
     let lane = colatitude / spacing + bend + 0.3 * fold * (0.6 + 0.4 * bend)
         + 0.07 * fine * snoise(q * 61.0 - offset);
+    *last_lane = lane;
+    // How far the step went across the curtains: less than its way over the
+    // ground where it runs along them, more where they fold.
+    let even = slide / spacing;
+    let crossed = select(lane - previous, even, previous == AURORA_NO_LANE);
+    let blur = max(pixel, 1.2 * max(abs(crossed) * spacing, 0.4 * slide));
+
     let arc = floor(lane);
-    let apart = abs(lane - arc - 0.5) * spacing;
+    let aside = lane - arc - 0.5;
+    let apart = abs(aside) * spacing;
     let thin = 0.0025;
     let thick = sqrt(thin * thin + blur * blur);
-    let sheet = aurora_bell(apart / thick) * thin / thick;
-    // The soft glow around it ends halfway to the next one.
-    let gap = 1.0 - 2.0 * apart / spacing;
+    // It and the soft glow around it end halfway to the next one.
+    let gap = 1.0 - 2.0 * abs(aside);
+    let sheet = aurora_bell(apart / thick) * thin / thick
+        * (1.0 - 16.0 * aside * aside * aside * aside);
     let halo = 0.10 * exp(-apart / (5.0 * thin + blur)) * gap * gap;
-    let lit = smooth_step(-0.25, 0.85, 0.75 * snoise(q * 4.0 + vec3<f32>(arc * 7.3) + offset)
-        + 0.45 * snoise(q * 11.0 - vec3<f32>(arc * 3.1) + offset)) * 1.4;
-    // Rays: fine folds along a curtain.
-    let rays = 1.0 + 0.55 * fine * snoise(q * 130.0 + offset);
-    let curtain = zone * (sheet * rays + halo) * lit * 6.0;
-    let veil = zone * 0.035;
 
-    let green = smooth_step(-0.3, 0.5, x) * exp(-max(x, 0.0) / 1.7);
-    let fringe = aurora_bell((x + 0.05) / 0.35);
-    let violet = smooth_step(-0.3, 0.5, x) * exp(-max(x, 0.0) / 3.0);
-    let red = aurora_bell((x - 5.5) / 2.6);
-    let oxygen = uniforms.aurora_oxygen
-        * (vec3<f32>(0.05, 1.0, 0.20) * green * (curtain + veil)
-            + vec3<f32>(1.0, 0.05, 0.04) * red * (0.03 * curtain + 0.22 * veil));
-    let nitrogen = uniforms.aurora_nitrogen
-        * (vec3<f32>(0.22, 0.10, 1.0) * violet * 0.10 * curtain
-            + vec3<f32>(1.0, 0.18, 0.50) * fringe * 0.4 * curtain * uniforms.aurora_strength);
-    let hydrogen = uniforms.aurora_hydrogen
-        * vec3<f32>(1.0, 0.22, 0.55) * green * (curtain + veil);
-    // Gone at the top, where the march begins.
-    return (oxygen + nitrogen + hydrogen) * night * (1.0 - smooth_step(6.5, 10.0, x));
+    // The points around a curtain all take its look where the ray passes
+    // through it. Each with its own would draw the steps as lines.
+    // Where it runs along the curtain there is no such place, and no rays.
+    let turned = crossed * crossed + 0.3 * even * even + 1.0e-9;
+    let faced = crossed * crossed / turned;
+    let back = aside * crossed / turned;
+    let through = at - moved * clamp(back, -3.0, 3.0);
+    let lit = smooth_step(-0.25, 0.85, 0.75 * snoise(through.xyz * 4.0 + vec3<f32>(arc * 7.3) + offset)
+        + 0.45 * snoise(through.xyz * 11.0 - vec3<f32>(arc * 3.1) + offset)) * 1.4;
+    // Rays: fine folds along a curtain.
+    let rays = 1.0 + 0.55 * (1.0 - smooth_step(0.004, 0.018, pixel + 2.0 * slide * (1.0 - faced)))
+        * snoise(through.xyz * 130.0 + offset);
+    let curtain = zone * (sheet * rays + halo) * lit * 6.0;
+    return (aurora_colour(through.w, curtain, 0.0) + aurora_colour(at.w, 0.0, zone * 0.035)) * night;
 }
 
 fn aurora_glow(ndc: vec2<f32>, sun_view: vec3<f32>, pixel: f32) -> vec3<f32> {
@@ -1481,23 +1516,36 @@ fn aurora_glow(ndc: vec2<f32>, sun_view: vec3<f32>, pixel: f32) -> vec3<f32> {
     let sides = select(1.0, 2.0, r2 >= 1.0);
     // The far side rises softly behind the planet's edge.
     let past_edge = smooth_step(0.0, 2.0 * pixel, sqrt(r2) - 1.0);
-    let steps = 20.0 * sides;
+    // Slanted rays pass more curtains. Whole numbers of steps would leave
+    // contours where they change; the last step lies in the dark either way.
+    let steps = clamp(near * sqrt(min(r2, 1.0)) / AURORA_STRIDE, 16.0, 40.0) * sides;
     let stride = near * sides / steps;
     var glow = vec3<f32>(0.0);
+    var lane = AURORA_NO_LANE;
+    var last = vec4<f32>(0.0);
+    var far_side = false;
     for (var i = 0.0; i < steps; i += 1.0) {
         var z = z_top - (i + 0.5) * stride;
         var seen = 1.0;
         if (z < z_bottom) {
             z -= 2.0 * z_bottom;
             seen = past_edge;
+            if (!far_side && z_bottom > 0.0) {
+                lane = AURORA_NO_LANE;
+            }
+            far_side = true;
         }
-        let at = vec3<f32>(ndc, z);
-        let radius = length(at);
-        let x = (radius - 1.0 - uniforms.aurora_base) / uniforms.aurora_scale;
+        let point = vec3<f32>(ndc, z);
+        let radius = length(point);
         // Along the ground a step covers this much, less the slant upward.
         let slide = stride * sqrt(max(1.0 - z * z / (radius * radius), 0.0));
-        let q = (uniforms.rotation * vec4<f32>(at / radius, 0.0)).xyz;
-        glow += seen * aurora_emission(q, x, sun, max(pixel, 1.2 * slide));
+        let at = vec4<f32>(
+            (uniforms.rotation * vec4<f32>(point / radius, 0.0)).xyz,
+            (radius - 1.0 - uniforms.aurora_base) / uniforms.aurora_scale,
+        );
+        let moved = select(at - last, vec4<f32>(0.0), lane == AURORA_NO_LANE);
+        glow += seen * aurora_emission(at, moved, sun, pixel, slide, &lane);
+        last = at;
     }
     return glow * stride / uniforms.aurora_scale * mix(0.18, 0.5, uniforms.aurora_strength);
 }
