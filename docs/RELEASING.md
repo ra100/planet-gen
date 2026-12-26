@@ -12,7 +12,7 @@ Releases are built by [`.github/workflows/release.yml`](../.github/workflows/rel
    git push origin vX.Y.Z
    ```
 
-5. The workflow checks the tag matches `Cargo.toml`, builds every bundle, and creates a **draft** release with the files and a `SHA256SUMS.txt`. Check the draft on the Releases page and press Publish. The macOS bundles come from a second workflow, [`release-macos.yml`](../.github/workflows/release-macos.yml), because GitHub often has no free macOS machine. It starts by itself and adds them to the same release. If one is missing, use "Re-run failed jobs" on that workflow in the Actions tab.
+5. The workflow checks the tag matches `Cargo.toml`, builds every bundle, and creates a **draft** release with the files and a `SHA256SUMS.txt`. Check the draft on the Releases page and press Publish. The macOS bundles come from a second workflow, [`release-macos.yml`](../.github/workflows/release-macos.yml), because GitHub often has no free macOS machine. It starts by itself and adds them, with their rows in the download table, to the same release. The notes name no macOS file that isn't there. If one is missing, use "Re-run failed jobs" on that workflow in the Actions tab.
 
 | Bundle | Built on | Notes |
 | --- | --- | --- |
