@@ -3133,6 +3133,42 @@ mod tests {
     }
 
     #[test]
+    fn plate_settings_shape_the_ground_only_on_gpu_terrain_with_plates() {
+        let gpu = GpuContext::new().expect("GPU init failed");
+        let pipeline = TerrainComputePipeline::new(&gpu);
+        let ground = |file: &crate::planet_file::PlanetFile| {
+            let derived = crate::scene::derived(file);
+            let plates = generate_plates(&crate::scene::plate_params(file, &derived));
+            let terrain = crate::scene::terrain_params(file, &derived);
+            pipeline
+                .generate_params(&gpu, &plates, 32, &terrain)
+                .faces
+                .concat()
+        };
+        for (preset, shapes) in [("EARTH", true), ("MARS", false), ("EARLY MARS", false)] {
+            let file = crate::presets::preset_file(preset);
+            let controls = crate::scene::plate_controls(&crate::scene::derived(&file), 0.0);
+            assert_eq!((controls.plates, controls.relief), (shapes, shapes));
+            let before = ground(&file);
+            let mut changes = vec![file; 7];
+            changes[0].num_continents = 10;
+            changes[1].continental_scale = 3.0;
+            changes[2].continent_size_variety = 1.0;
+            changes[3].warp_strength = 2.0;
+            changes[4].mountain_scale = 2.5;
+            changes[5].detail_scale = 2.5;
+            changes[6].age_override = Some(0.9);
+            for (index, changed) in changes.iter().enumerate() {
+                assert_eq!(
+                    ground(changed) != before,
+                    shapes,
+                    "{preset}, change {index}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn stagnant_lid_terrain_records_impacts_tiles_match_and_earth_is_unchanged() {
         let gpu = GpuContext::new().expect("GPU init failed");
         let pipeline = TerrainComputePipeline::new(&gpu);

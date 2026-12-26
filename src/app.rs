@@ -2789,47 +2789,12 @@ impl PlanetGenApp {
     }
 
     fn tab_terrain(&mut self, ui: &mut egui::Ui) {
+        let works = scene::plate_controls(&self.derived, self.lava_glow);
         widgets::section_header(ui, "continents");
-        if widgets::slider_row(
-            ui,
-            &mut self.continental_scale,
-            0.5..=4.0,
-            Param::advanced(
-                "Continent scale",
-                "Lower = fewer, larger continents. Higher = many small islands",
-                1.0,
-            )
-            .with(2, ""),
-        ) {
-            self.needs_terrain = true;
+        if let Some(note) = works.note {
+            widgets::note(ui, note);
         }
-        let mut nc = self.num_continents as i32;
-        if widgets::int_row(
-            ui,
-            &mut nc,
-            1..=10,
-            Param::new(
-                "Continents",
-                "Target number of distinct landmasses. 1 = supercontinent, 10 = archipelago",
-                4.0,
-            ),
-        ) {
-            self.num_continents = nc as u32;
-            self.needs_terrain = true;
-        }
-        if widgets::slider_row(
-            ui,
-            &mut self.continent_size_variety,
-            0.0..=1.0,
-            Param::advanced(
-                "Size variety",
-                "Continent size distribution. 0 = equal sizes, 1 = one large + many small",
-                0.35,
-            )
-            .with(2, ""),
-        ) {
-            self.needs_terrain = true;
-        }
+        ui.add_enabled_ui(works.plates, |ui| self.continent_rows(ui));
 
         widgets::section_header(ui, "water & erosion");
         if widgets::slider_row(
@@ -2896,109 +2861,10 @@ impl PlanetGenApp {
         }
 
         widgets::section_header(ui, "mountains & plates");
-        let mut plates = self.num_plates_override as i32;
-        if widgets::int_row(
-            ui,
-            &mut plates,
-            0..=30,
-            Param::advanced(
-                "Plates",
-                "Number of tectonic plates. 0 = auto from planet mass",
-                0.0,
-            ),
-        ) {
-            self.num_plates_override = plates as u32;
-            self.needs_terrain = true;
-        }
-        if widgets::advanced_toggle_row(
-            ui,
-            &mut self.mantle_flow,
-            false,
-            "Mantle flow",
-            "Convection in the mantle shapes the plates: they part over rising hot rock and sink over cold rock, continents gather over the cold, and plumes leave chains of volcanoes. Shown in the PLATES view. Size variety has no effect then",
-        ) {
-            self.needs_terrain = true;
-        }
-        if widgets::slider_row(
-            ui,
-            &mut self.geologic_time_myr,
-            0.0..=crate::tectonic_history::MAX_GEOLOGIC_TIME_MYR,
-            Param::advanced(
-                "Geologic time",
-                "Simulate plate motion for this long: continents drift, collide into supercontinents and rift apart, leaving eroded mountain belts, volcanic arcs and rifts. 0 = present-day plates only",
-                0.0,
-            )
-            .with(0, " Myr"),
-        ) {
-            self.needs_terrain = true;
-        }
-        if widgets::slider_row(
-            ui,
-            &mut self.mountain_scale,
-            0.0..=3.0,
-            Param::new(
-                "Mountain height",
-                "Multiplier for tectonic mountain height. 0 = flat, 1 = default, 3 = extreme",
-                1.0,
-            )
-            .with(2, ""),
-        ) {
-            self.needs_terrain = true;
-        }
-        if widgets::slider_row(
-            ui,
-            &mut self.boundary_width,
-            0.03..=0.30,
-            Param::advanced(
-                "Range width",
-                "How wide mountain ranges spread from plate boundaries. Low = narrow ridges, high = broad highlands",
-                0.10,
-            )
-            .with(2, ""),
-        ) {
-            self.needs_terrain = true;
-        }
-        if widgets::slider_row(
-            ui,
-            &mut self.warp_strength,
-            0.0..=3.0,
-            Param::advanced(
-                "Shape warp",
-                "How organic plate boundaries look. 0 = geometric, 1 = default, 3 = very irregular",
-                1.0,
-            )
-            .with(2, ""),
-        ) {
-            self.needs_terrain = true;
-        }
-        if widgets::slider_row(
-            ui,
-            &mut self.detail_scale,
-            0.0..=3.0,
-            Param::new(
-                "Detail",
-                "Fine terrain noise intensity. 0 = smooth, 1 = default, 3 = very rough",
-                1.0,
-            )
-            .with(2, ""),
-        ) {
-            self.needs_terrain = true;
-        }
-
-        if widgets::override_row(
-            ui,
-            &mut self.age_override,
-            self.derived.surface_age,
-            0.0..=1.0,
-            Param::advanced(
-                "Surface age",
-                "0 = young (sharp ridges, active volcanism), 1 = old (smooth peneplains). AUTO follows plate activity and mass",
-                self.derived.surface_age,
-            )
-            .with(2, ""),
-        ) {
-            self.needs_terrain = true;
-        }
+        ui.add_enabled_ui(works.plates, |ui| self.plate_rows(ui));
+        ui.add_enabled_ui(works.relief, |ui| self.mountain_rows(ui));
+        ui.add_enabled_ui(works.plates, |ui| self.warp_row(ui));
+        ui.add_enabled_ui(works.relief, |ui| self.detail_rows(ui));
 
         widgets::advanced_header(ui, "surface history");
         let auto = DerivedProperties::from_params(&self.params);
@@ -3101,6 +2967,176 @@ impl PlanetGenApp {
                 self.age_override.unwrap_or(self.derived.surface_age)
             ),
         );
+    }
+
+    /// How large the continents are and how many.
+    fn continent_rows(&mut self, ui: &mut egui::Ui) {
+        if widgets::slider_row(
+            ui,
+            &mut self.continental_scale,
+            0.5..=4.0,
+            Param::advanced(
+                "Continent scale",
+                "Lower = fewer, larger continents. Higher = many small islands",
+                1.0,
+            )
+            .with(2, ""),
+        ) {
+            self.needs_terrain = true;
+        }
+        let mut nc = self.num_continents as i32;
+        if widgets::int_row(
+            ui,
+            &mut nc,
+            1..=10,
+            Param::new(
+                "Continents",
+                "Target number of distinct landmasses. 1 = supercontinent, 10 = archipelago",
+                4.0,
+            ),
+        ) {
+            self.num_continents = nc as u32;
+            self.needs_terrain = true;
+        }
+        // Continents gather over the mantle's cold rock instead.
+        let gathered = self.mantle_flow && self.derived.tectonics_factor > 0.0;
+        ui.add_enabled_ui(!gathered, |ui| self.size_variety_row(ui));
+    }
+
+    /// How uneven the continents are.
+    fn size_variety_row(&mut self, ui: &mut egui::Ui) {
+        if widgets::slider_row(
+            ui,
+            &mut self.continent_size_variety,
+            0.0..=1.0,
+            Param::advanced(
+                "Size variety",
+                "Continent size distribution. 0 = equal sizes, 1 = one large + many small",
+                0.35,
+            )
+            .with(2, ""),
+        ) {
+            self.needs_terrain = true;
+        }
+    }
+
+    /// The plates and how they moved.
+    fn plate_rows(&mut self, ui: &mut egui::Ui) {
+        let mut plates = self.num_plates_override as i32;
+        if widgets::int_row(
+            ui,
+            &mut plates,
+            0..=30,
+            Param::advanced(
+                "Plates",
+                "Number of tectonic plates. 0 = auto from planet mass",
+                0.0,
+            ),
+        ) {
+            self.num_plates_override = plates as u32;
+            self.needs_terrain = true;
+        }
+        if widgets::advanced_toggle_row(
+            ui,
+            &mut self.mantle_flow,
+            false,
+            "Mantle flow",
+            "Convection in the mantle shapes the plates: they part over rising hot rock and sink over cold rock, continents gather over the cold, and plumes leave chains of volcanoes. Shown in the PLATES view. Size variety has no effect then",
+        ) {
+            self.needs_terrain = true;
+        }
+        if widgets::slider_row(
+            ui,
+            &mut self.geologic_time_myr,
+            0.0..=crate::tectonic_history::MAX_GEOLOGIC_TIME_MYR,
+            Param::advanced(
+                "Geologic time",
+                "Simulate plate motion for this long: continents drift, collide into supercontinents and rift apart, leaving eroded mountain belts, volcanic arcs and rifts. 0 = present-day plates only",
+                0.0,
+            )
+            .with(0, " Myr"),
+        ) {
+            self.needs_terrain = true;
+        }
+    }
+
+    /// Mountain ranges along the plates.
+    fn mountain_rows(&mut self, ui: &mut egui::Ui) {
+        if widgets::slider_row(
+            ui,
+            &mut self.mountain_scale,
+            0.0..=3.0,
+            Param::new(
+                "Mountain height",
+                "Multiplier for tectonic mountain height. 0 = flat, 1 = default, 3 = extreme",
+                1.0,
+            )
+            .with(2, ""),
+        ) {
+            self.needs_terrain = true;
+        }
+        if widgets::slider_row(
+            ui,
+            &mut self.boundary_width,
+            0.03..=0.30,
+            Param::advanced(
+                "Range width",
+                "How wide mountain ranges spread from plate boundaries. Low = narrow ridges, high = broad highlands",
+                0.10,
+            )
+            .with(2, ""),
+        ) {
+            self.needs_terrain = true;
+        }
+    }
+
+    /// How far the outlines of the plates wander.
+    fn warp_row(&mut self, ui: &mut egui::Ui) {
+        if widgets::slider_row(
+            ui,
+            &mut self.warp_strength,
+            0.0..=3.0,
+            Param::advanced(
+                "Shape warp",
+                "How organic plate boundaries look. 0 = geometric, 1 = default, 3 = very irregular",
+                1.0,
+            )
+            .with(2, ""),
+        ) {
+            self.needs_terrain = true;
+        }
+    }
+
+    /// Fine relief and wear of the plates' crust.
+    fn detail_rows(&mut self, ui: &mut egui::Ui) {
+        if widgets::slider_row(
+            ui,
+            &mut self.detail_scale,
+            0.0..=3.0,
+            Param::new(
+                "Detail",
+                "Fine terrain noise intensity. 0 = smooth, 1 = default, 3 = very rough",
+                1.0,
+            )
+            .with(2, ""),
+        ) {
+            self.needs_terrain = true;
+        }
+
+        if widgets::override_row(
+            ui,
+            &mut self.age_override,
+            self.derived.surface_age,
+            0.0..=1.0,
+            Param::advanced(
+                "Surface age",
+                "0 = young (sharp ridges, active volcanism), 1 = old (smooth peneplains). AUTO follows plate activity and mass",
+                self.derived.surface_age,
+            )
+            .with(2, ""),
+        ) {
+            self.needs_terrain = true;
+        }
     }
 
     /// Which gases the air holds and how much of each. Returns changed.

@@ -205,7 +205,8 @@ fn slider_and_number(
             .on_hover_text(tip);
 
         // A slider reports drags only, so its double-click is read directly.
-        let slider_double_clicked = slider.contains_pointer()
+        let slider_double_clicked = slider.enabled()
+            && slider.contains_pointer()
             && ui.input(|input| {
                 input
                     .pointer
@@ -572,6 +573,12 @@ pub fn key_cap(ui: &mut egui::Ui, key: &str) {
                     .color(theme::TEXT_DIM),
             );
         });
+}
+
+/// Quiet explanation above the controls it is about, wrapped to the panel.
+pub fn note(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).small().color(theme::TEXT_DIM)).wrap());
+    ui.add_space(4.0);
 }
 
 /// Accent-filled primary action button (functionalist: one per view).
