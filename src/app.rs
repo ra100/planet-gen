@@ -808,6 +808,10 @@ impl PlanetGenApp {
             .weather
             .as_ref()
             .and_then(WeatherLifecycle::front_snapshot);
+        if snapshot.is_none() {
+            self.preview_renderer
+                .expect_cloud_synthesis(self.cloud_synthesis > 0.0);
+        }
         let key = snapshot.map(|snapshot| (snapshot, self.cloud_synthesis, self.storm_intensity));
         if key == self.cloud_synthesis_key {
             return;
@@ -905,6 +909,7 @@ impl PlanetGenApp {
     /// Compiles the shader of the chosen view in the background. False while
     /// there is nothing to draw it with; the last picture stays until then.
     fn compile_shaders(&mut self, ctx: &egui::Context) -> bool {
+        self.sync_cloud_synthesis();
         let compiled = self
             .preview_renderer
             .compile_for(&self.gpu, &self.build_uniforms());

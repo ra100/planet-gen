@@ -863,10 +863,10 @@ fn cloud_column_over(direction: vec3<f32>) -> CloudColumn3d {
     let view = (vec4<f32>(direction, 0.0) * uniforms.rotation).xyz;
     let pixel = cloud_column_pixel(view.xy * (1.0 + entry_km / max(uniforms.planet_radius_km, 1.0)));
     let uv = pixel / vec2<f32>(textureDimensions(cloud_column_depth_tex));
-    return CloudColumn3d(
-        textureSampleLevel(cloud_column_depth_tex, height_sampler, uv, 0.0).rgb,
-        textureSampleLevel(cloud_column_heights_tex, height_sampler, uv, 0.0),
-    );
+    let depth = textureSampleLevel(cloud_column_depth_tex, height_sampler, uv, 0.0).rgb;
+    // Most of the sky is clear, and there the heights don't matter.
+    if (all(depth <= vec3<f32>(0.0))) { return CloudColumn3d(vec3<f32>(0.0), vec4<f32>(0.0)); }
+    return CloudColumn3d(depth, textureSampleLevel(cloud_column_heights_tex, height_sampler, uv, 0.0));
 }
 
 struct CloudColumns {
@@ -928,23 +928,38 @@ fn cloud_segment_depth(column: CloudColumn3d, start: vec3<f32>, end: vec3<f32>, 
     return column.depth * share * (length(end - start) * radius_km / (2.0 * half_rise));
 }
 
-const CLOUD_SUN_STEPS: u32 = 10u;
+// Most steps toward the sun from the ground and from within a cloud.
+const CLOUD_SHADOW_STEPS: f32 = 72.0;
+const CLOUD_SHADE_STEPS: f32 = 20.0;
 // Ice crystals scatter most sunlight on in nearly its old direction, so thin
 // ice cloud dims what lies below far less than it shows itself.
 const CLOUD_ICE_SHADE: f32 = 0.3;
 
+// Size of a pixel at the centre of the view in planet radii.
+fn cloud_column_pixel_angle() -> f32 {
+    let view_size = f32(textureDimensions(cloud_column_depth_tex).x) - 2.0 * uniforms.cloud_column_margin;
+    return 1.0 / (0.425 * uniforms.zoom * view_size);
+}
+
 // Optical depth of the clouds between a point (world space, planet radii) and
-// the sun. Steps grow with distance: near clouds shade in more detail.
-fn cloud_sun_depth(start: vec3<f32>, sun: vec3<f32>, radius_km: f32) -> f32 {
+// the sun. Steps grow with distance: near clouds shade in more detail. A low
+// sun and small pixels take more of them, because steps longer than a cloud
+// break its shadow into a row of copies. Their number is fractional, so that
+// shadows do not jump while the sun or the zoom changes it.
+fn cloud_sun_depth(start: vec3<f32>, sun: vec3<f32>, radius_km: f32, most_steps: f32) -> f32 {
     let top_km = sample_weather_cube(weather_geometry_tex, normalize(start)).a;
-    let exit = ray_sphere_positive_intersection(start, sun, 1.0 + top_km / radius_km);
+    let exit = max(ray_sphere_positive_intersection(start, sun, 1.0 + top_km / radius_km), 0.0);
+    let across = length(cross(normalize(start), sun)) * exit;
+    let steps = clamp(across / cloud_column_pixel_angle(), 6.0, most_steps);
     var depth = 0.0;
     var near = start;
-    for (var k = 1u; k <= CLOUD_SUN_STEPS; k++) {
-        let share = f32(k) / f32(CLOUD_SUN_STEPS);
-        let far = start + sun * max(exit, 0.0) * share * share;
+    for (var k = 1.0; k < steps + 1.0; k += 1.0) {
+        let share = min(k / steps, 1.0);
+        let far = start + sun * exit * share * share;
         let column = cloud_column_over(normalize(near + far));
-        depth += dot(cloud_segment_depth(column, near, far, radius_km), vec3<f32>(1.0, 1.0, CLOUD_ICE_SHADE));
+        if (any(column.depth > vec3<f32>(0.0))) {
+            depth += dot(cloud_segment_depth(column, near, far, radius_km), vec3<f32>(1.0, 1.0, CLOUD_ICE_SHADE));
+        }
         near = far;
     }
     // Hidden clouds can still cast shadows.
@@ -957,7 +972,7 @@ fn cloud_detail_surface_shadow(
     world_direction: vec3<f32>, sun_dir: vec3<f32>, radius_km: f32, angular_pixel_footprint: f32,
 ) -> f32 {
     if (WITH_CLOUD_COLUMNS) {
-        return exp(-cloud_sun_depth(normalize(world_direction), sun_dir, radius_km));
+        return exp(-cloud_sun_depth(normalize(world_direction), sun_dir, radius_km, CLOUD_SHADOW_STEPS));
     }
     let solver_shadow = cloud_surface_shadow(world_direction, sun_dir, radius_km, angular_pixel_footprint);
     let amount = cloud_detail_amount();
@@ -1140,10 +1155,10 @@ const CLOUD_VIEW_STEPS: u32 = 16u;
 // one, hence the first octave's 2. The later octaves keep more energy than
 // Wrenninge's halves: thick clouds hand most of their light on sideways, and
 // with less of it their tops looked like stone.
-const CLOUD_OCTAVE_GAIN: f32 = 1.6;
+const CLOUD_OCTAVE_GAIN: f32 = 1.45;
 
 fn cloud_sunlight(depth: f32, phase: f32) -> f32 {
-    let octaves = vec4<f32>(0.32 * phase, 0.26, 0.22, 0.2);
+    let octaves = vec4<f32>(0.2 * phase, 0.24, 0.28, 0.28);
     return CLOUD_OCTAVE_GAIN * dot(octaves, exp(-depth * vec4<f32>(2.0, 1.0, 0.4, 0.1)));
 }
 
@@ -1199,7 +1214,7 @@ fn ray_march_cloud_columns(
             let light_km = dot(centres, depths) / depth;
             let place = point_at_altitude(start, end, start_km, end_km, light_km);
             let lit_from = (uniforms.rotation * vec4<f32>(place, 0.0)).xyz;
-            let sunlight = cloud_sunlight(cloud_sun_depth(lit_from, sun_world, radius_km), phase)
+            let sunlight = cloud_sunlight(cloud_sun_depth(lit_from, sun_world, radius_km, CLOUD_SHADE_STEPS), phase)
                 * smooth_step(-0.025, 0.16, dot(direction, sun_dir)) * CLOUD_IRRADIANCE;
             let sun_color = star * atmosphere_sun_transmittance(middle, sun_dir) * sunlight;
             let sky_light = sky * twilight_sky(dot(direction, sun_dir));
