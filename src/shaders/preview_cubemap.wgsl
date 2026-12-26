@@ -1404,22 +1404,30 @@ fn aurora_glow(ndc: vec2<f32>, sun_view: vec3<f32>, pixel: f32) -> vec3<f32> {
 // ---- High layers ----
 
 // Length of the ray's near half through a layer, weighted by its density, so
-// that looking straight down gives 1. The substitution keeps the integrand
+// that looking straight down gives 1, and how far above the ray's lowest point
+// `r` the layer lies on average there. The substitution keeps the integrand
 // smooth where the ray grazes the layer.
-fn layer_path(r: f32, layer: AirLayer) -> f32 {
+fn layer_path(r: f32, layer: AirLayer) -> vec2<f32> {
     let low = max(r, layer.radius - 2.6 * layer.spread);
     let high = layer.radius + 2.6 * layer.spread;
     if (low >= high) {
-        return 0.0;
+        return vec2<f32>(0.0);
     }
     var path = 0.0;
+    var above = 0.0;
     for (var i = 0u; i < 10u; i++) {
         let s = (f32(i) + 0.5) / 10.0;
-        let rho = low + (high - low) * s * s;
+        let step_up = (high - low) * s * s;
+        // Kept apart from `r`: their difference is lost in rounding where the
+        // ray only grazes the layer.
+        let lift = (low - r) + step_up;
+        let rho = low + step_up;
         let away = (rho - layer.radius) / layer.spread;
-        path += exp(-0.5 * away * away) * s * rho / sqrt(max((rho - r) * (rho + r), 1.0e-12));
+        let part = exp(-0.5 * away * away) * s * rho / sqrt(max(lift * (rho + r), 1.0e-16));
+        path += part;
+        above += part * lift;
     }
-    return path * 0.2 * (high - low) / (layer.spread * 2.5066283);
+    return vec2<f32>(path * 0.2 * (high - low) / (layer.spread * 2.5066283), above / max(path, 1.0e-20));
 }
 
 // Sunlight at `pos`, which may lie above the air that the tables cover.
@@ -1457,14 +1465,15 @@ fn composite_high_layers(background: vec3<f32>, ndc: vec2<f32>, sun: vec3<f32>, 
     for (var i = 0u; i < 4u; i++) {
         let layer = uniforms.high_layers[i];
         if (layer.depth <= 0.0 && layer.glow <= 0.0) { continue; }
-        let path = layer_path(r, layer);
+        let crossing = layer_path(r, layer);
+        let path = crossing.x;
         if (path <= 0.0) { continue; }
         // Even a ray along the layer's top meets it in a near and a far half.
-        let z = sqrt(max(layer.radius * layer.radius - r * r, 0.0) + layer.spread * layer.radius);
+        let z = sqrt(crossing.y * (2.0 * r + crossing.y));
         // The far half first, then the near one.
         for (var side = select(1u, 0u, r > 1.0); side < 2u; side++) {
             let seen = select(past_edge, 1.0, side == 1u);
-            let point = normalize(vec3<f32>(ndc, select(-z, z, side == 1u))) * max(r, layer.radius);
+            let point = vec3<f32>(ndc, select(-z, z, side == 1u));
             let q = normalize((uniforms.rotation * vec4<f32>(point, 0.0)).xyz);
             var amount = seen * path;
             if (layer.hemisphere != 0.0) {
