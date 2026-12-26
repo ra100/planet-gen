@@ -7,109 +7,80 @@ behaviour).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-26
+
 ### Added
 
-- New presets: EARLY MARS, EYEBALL, LAVA WORLD, SUB-NEPTUNE and IO.
-- Rock close to its star melts: a glowing magma ocean on the day side, rafts of
-  crust at its edge and cracks that glow at night.
-- `emission.exr` and the EMISSION view hold the glow of magma and of lava along
-  plate boundaries, next to city lights.
-- Young volcanic crusts without air, far from the star, are covered in sulphur,
-  in the preview and in the exported albedo.
-- Mantle flow: convection shapes the plates, gathers continents over sinking rock
-  and leaves chains of volcanoes over plumes. The PLATES view shows its heat. Off
-  by default.
-- The Climate tab chooses the gases of the air and their shares. They set the
-  temperature, the height and colour of the sky, ozone and smog. AUTO keeps every
-  planet as it was.
-- Rivers wind instead of running along the squares of their grid, with rounded
-  corners. Planets with river valleys get new river courses.
+- Rivers run from the mountains to the sea and cut branching valleys. There are many
+  on wet windward coasts and slopes, and few behind mountains and far from the sea.
+  Dry basins keep a lake without an outlet. Rivers wind and follow no grid, and
+  exports have exactly the rivers of the preview. River valleys sets the depth;
+  saved planets keep their terrain until you raise it. Planets that already have
+  river valleys, from the browser version, get new river courses.
 - Glaciers of past ice ages cut troughs, lakes and fjords, and valley glaciers show
   between cold mountains. The Glaciers slider sets the depth. Saved planets load
   without them.
-
-### Changed
-
-- Zooming in sharpens the terrain to the pixels of the screen, up to 16,320 points
-  along a cube face, only for the part in view. Turntables keep the coarse terrain.
-- On a slow GPU the viewport draws at half size while you drag, zoom or move a
-  slider, and at full size as soon as the view settles. The GPU's own clock decides
-  what is slow, so a fast GPU stays sharp.
-- The first start no longer freezes while the planet's shader compiles, in the
-  browser and on the desktop: the window works at once, the planet appears without
-  clouds first, and the clouds follow. Maps opened for the first time compile in
-  the background too.
-- Lava glow follows the volcanoes of the plates: rifts, chains above sinking
-  plates and plumes. Before, every steep slope on land glowed.
-- Winds and weather follow the air pressure. Thick air blows slower, in more and
-  narrower belts, with less contrast between equator and poles, smaller storms,
-  less rain and longer-lived cloud. Thin air has fewer, wider belts, stronger
-  seasons and clearer skies. Earth's weather at 1 bar stays the same.
-- Rivers follow the rain that the simulated winds bring: many on wet windward coasts
-  and slopes, few behind mountains and far from the sea. Planets with river valleys get
-  new river courses.
-- Big rivers no longer end in small pits inland: those fill up, spill over and send
-  the river on to the sea. Only dry basins keep a lake without an outlet.
-- Lakes have the colour, gloss and winter ice of water, also in exports.
-- Glaciers leave fewer and larger lakes, near mountains and the old edge of the ice,
-  instead of speckles over frozen and dry plains.
-- Snow, sea ice, plants, erosion, rivers and glaciers follow the air pressure too, in
-  the preview and in exported maps. Thick air warms the poles and rains less, thin air
-  lets the ice spread. Existing planets away from 1 bar change; Earth does not.
-- Sea ice has a ragged edge of lobes, filaments and loose floes, different on every
-  seed, in the preview and in exported maps. Before, every planet had the same smooth,
-  almost square pack around each pole.
-- Clouds follow the air pressure: above about 1.5 bar storms weaken and broken
-  cloud closes into thick decks streaked by the wind.
-- Weather fronts meander and break up along their tails instead of ending in
-  straight white bars, and thick cloud shows thinner and denser parts, in the
-  preview and in exported clouds.
-- Streaks and fronts in weather systems have frayed edges. In places they still ended
-  in straight white bars, in the preview and in exported clouds.
-- HOTHOUSE has 8 bar of air.
-- The haze of VENUS shows the dark Y of its upper clouds and wind-drawn streaks.
-- Gas giants: folded, turbulent belts, blue-grey festoons, striped zones and a
-  churned wake beside the great spot; methane clouds on ice giants gather in
-  groups. Preview and exported albedo.
-- Clouds appear sooner: at full Structure the weather moves on a coarser grid,
-  about 18 times less work with a software GPU, and the clouds look the same.
-  Below full Structure, and for `cloud_drivers.exr`, it keeps the fine grid.
-- Mountains and valleys show from orbit: sunlight picks out relief that the height
-  map is too coarse to hold, strongest on high ground. The Relief slider now works
-  up to 10. The Moon, Mars and other cratered worlds look as before.
-- Rivers no longer follow a grid: they run between points scattered evenly over the
-  planet, wind more, and their valleys have round slopes. Planets with river valleys
-  get new river courses, in the preview and in exported maps.
-- Close up, land with rivers shows ridges and gullies that run down its slopes
-  instead of even grain, and flat land is calmer. Exports of 2K faces and more
-  have the same ones, in height and normals too.
-- Exports have exactly the rivers of the preview. Before, small streams could take
-  another way. Some small streams move on planets with river valleys.
-- Shield volcanoes no longer rise from a crust with a crater age near zero.
-
-## [0.6.0] - 2026-12-25
-
-### Added
-
+- The Climate tab chooses the gases of the air and their shares. They set the
+  temperature, the height and colour of the sky, ozone and smog. AUTO shows the air
+  that fits the planet.
+- Mantle flow: convection shapes the plates, gathers continents over sinking rock
+  and leaves chains of volcanoes over plumes. The PLATES view shows its heat. Off
+  by default.
+- New presets: VENUS, TITAN, ARCHEAN (hazy early Earth), PANGEA, DESERT, EARLY MARS,
+  EYEBALL, LAVA WORLD, SUB-NEPTUNE and IO.
+- Rock close to its star melts: a glowing magma ocean on the day side, rafts of
+  crust at its edge and cracks that glow at night.
+- Young volcanic crusts without air, far from the star, are covered in sulphur,
+  in the preview and in the exported albedo.
+- Haze and Haze color: a global veil, or an opaque deck that hides the ground. The
+  haze of VENUS shows the dark Y of its upper clouds and wind-drawn streaks.
+- Dust on a dry world with air piles up as sand seas in the lowlands.
+- `emission.exr` and the EMISSION view hold the glow of magma and of lava along
+  plate boundaries, next to city lights.
 - Undo and redo for every planet setting (Ctrl+Z, Ctrl+Shift+Z).
 - SAVE IMAGE (P) writes the current view as a PNG of at least 2048 px.
 - COPY LINK (C) copies a link that opens the planet in the browser version.
 - SAVE TURNTABLE writes one full turn of the planet as PNG frames that loop.
-- Release bundles for Intel Macs and Linux on Arm.
-- New presets: VENUS, TITAN, ARCHEAN (hazy early Earth), PANGEA and DESERT.
-- Haze and Haze color: a global veil, or an opaque deck that hides the ground.
-- Dust on a dry world with air piles up as sand seas in the lowlands.
-- Rivers run from the mountains to the sea and cut branching valleys. Large ones
-  show with green banks in the preview and in the exported albedo. River valleys
-  sets the depth; saved planets keep their terrain until you raise it.
 - Planet files open by dropping them onto the window or with
   `planet-gen FILE.json`.
+- Release bundles for Intel Macs and Linux on Arm.
 
 ### Changed
 
 - Atmospheres are physically based: light scatters more than once, the sky
   lights the ground and clouds, and ozone colours twilight on living worlds.
   Earth gets a blue-white limb instead of a yellow one, and a blue dusk.
+- Zooming in sharpens the terrain to the pixels of the screen, up to 16,320 points
+  along a cube face, only for the part in view. Turntables keep the coarse terrain.
+- Mountains and valleys show from orbit: sunlight picks out relief that the height
+  map is too coarse to hold, strongest on high ground. The Relief slider now works
+  up to 10. The Moon, Mars and other cratered worlds look as before.
+- Close up, land with rivers shows ridges and gullies that run down its slopes
+  instead of even grain, and flat land is calmer. Exports of 2K faces and more
+  have the same ones, in height and normals too.
+- The first start no longer freezes while the planet's shader compiles, in the
+  browser and on the desktop: the window works at once, the planet appears without
+  clouds first, and the clouds follow. Maps opened for the first time compile in
+  the background too.
+- On a slow GPU the viewport draws at half size while you drag, zoom or move a
+  slider, and at full size as soon as the view settles. The GPU's own clock decides
+  what is slow, so a fast GPU stays sharp.
+- Clouds appear sooner: at full Structure the weather moves on a coarser grid,
+  about 18 times less work with a software GPU, and the clouds look the same.
+  Below full Structure, and for `cloud_drivers.exr`, it keeps the fine grid.
+- Winds and weather follow the air pressure. Thick air blows slower, in more and
+  narrower belts, with less contrast between equator and poles, smaller storms,
+  less rain and longer-lived cloud. Thin air has fewer, wider belts, stronger
+  seasons and clearer skies. Earth's weather at 1 bar stays the same.
+- Snow, sea ice, plants and erosion follow the air pressure too, in the preview and
+  in exported maps. Thick air warms the poles and rains less, thin air lets the ice
+  spread. Existing planets away from 1 bar change; Earth does not.
+- Clouds follow the air pressure: above about 1.5 bar storms weaken and broken
+  cloud closes into thick decks streaked by the wind. HOTHOUSE has 8 bar of air.
+- Thick cloud shows thinner and denser parts, in the preview and in exported clouds.
+- Gas giants: folded, turbulent belts, blue-grey festoons, striped zones and a
+  churned wake beside the great spot; methane clouds on ice giants gather in
+  groups. Preview and exported albedo.
 - Mars has a clearer sky, so its dark regions stay visible under the dust.
 - Rocky worlds beyond about 3 AU are colder: the vapours of a strong
   greenhouse freeze out there.
@@ -118,8 +89,16 @@ behaviour).
 
 ### Fixed
 
+- Sea ice has a ragged edge of lobes, filaments and loose floes, different on every
+  seed, in the preview and in exported maps. Before, every planet had the same smooth,
+  almost square pack around each pole.
+- Weather fronts and streaks meander and fray along their edges instead of ending in
+  straight white bars, in the preview and in exported clouds.
+- Lava glow follows the volcanoes of the plates: rifts, chains above sinking
+  plates and plumes. Before, every steep slope on land glowed.
 - SNOWBALL shows an ice-covered planet with a blue ice belt around the equator
   instead of brown rock. Other frozen planets with water ice over as well.
+- Shield volcanoes no longer rise from a crust with a crater age near zero.
 - Showing a slider no longer changes a planet whose value lies outside the
   slider's range: URANUS keeps its 97.8° tilt and MERCURY its 1408 h day.
 - The view bar takes two rows instead of six, which leaves more room for the
