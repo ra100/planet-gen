@@ -7,6 +7,8 @@ behaviour).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-26
+
 ### Added
 
 - Dawns and dusks: the sun stands in the sky with its real size, color and brightness.
@@ -86,11 +88,9 @@ behaviour).
 - Rivers and lakes have crisp edges at every zoom that follow the fine terrain. Up close,
   lakes had stair-stepped shores, rivers were blurry bands, and ragged patches of sea
   showed on low land. Exports draw the same rivers and lakes without the steps.
-- Thin rivers have no gaps up close, and rivers join without a break.
 - Small turquoise patches of sea, some with straight edges, no longer show inland.
 - The line between ground and air at the planet's edge is smooth up close.
 - Stars in the background no longer look cut in half when you zoom in.
-- No bright dot on the planet's edge below a rising sun.
 - The ice caps of MARS and other cold, dry worlds have many thin, broken troughs and a
   ragged edge, in exports too, instead of three smooth arms like a pinwheel.
 
