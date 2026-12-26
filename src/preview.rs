@@ -771,7 +771,9 @@ impl PreviewRenderer {
                 "\n",
                 include_str!("shaders/giant.wgsl"),
                 "\n",
-                include_str!("shaders/plate_motion.wgsl")
+                include_str!("shaders/plate_motion.wgsl"),
+                "\n",
+                include_str!("shaders/water_edges.wgsl")
             ),
             cloud_density,
             include_str!("shaders/cloud_wind_fallback.wgsl"),
@@ -3315,7 +3317,9 @@ mod tests {
                 "\n",
                 include_str!("shaders/giant.wgsl"),
                 "\n",
-                include_str!("shaders/plate_motion.wgsl")
+                include_str!("shaders/plate_motion.wgsl"),
+                "\n",
+                include_str!("shaders/water_edges.wgsl")
             ),
             include_str!("shaders/cloud_density.wgsl"),
             include_str!("shaders/cloud_wind_fallback.wgsl"),
@@ -3526,7 +3530,9 @@ fn layer_profile_oracle() {
                 "\n",
                 include_str!("shaders/giant.wgsl"),
                 "\n",
-                include_str!("shaders/plate_motion.wgsl")
+                include_str!("shaders/plate_motion.wgsl"),
+                "\n",
+                include_str!("shaders/water_edges.wgsl")
             ),
             include_str!("shaders/cloud_density.wgsl"),
             include_str!("shaders/cloud_wind_fallback.wgsl"),
@@ -3733,7 +3739,9 @@ fn layer_profile_oracle() {
                 "\n",
                 include_str!("shaders/giant.wgsl"),
                 "\n",
-                include_str!("shaders/plate_motion.wgsl")
+                include_str!("shaders/plate_motion.wgsl"),
+                "\n",
+                include_str!("shaders/water_edges.wgsl")
             ),
             include_str!("shaders/cloud_density.wgsl"),
             include_str!("shaders/cloud_wind_fallback.wgsl"),
@@ -4722,7 +4730,9 @@ fn layer_profile_oracle() {
                 "\n",
                 include_str!("shaders/giant.wgsl"),
                 "\n",
-                include_str!("shaders/plate_motion.wgsl")
+                include_str!("shaders/plate_motion.wgsl"),
+                "\n",
+                include_str!("shaders/water_edges.wgsl")
             ),
             include_str!("shaders/cloud_density.wgsl"),
             include_str!("shaders/cloud_wind_fallback.wgsl"),

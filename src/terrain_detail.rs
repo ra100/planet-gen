@@ -386,8 +386,8 @@ impl TerrainDetail {
             return;
         };
         source.carving = Some(match raw {
-            Some(raw) => carving_texture(gpu, raw, shaped),
-            None => carving_texture(gpu, shaped, shaped),
+            Some(raw) => carving_texture(gpu, raw, shaped, source.sea_level),
+            None => carving_texture(gpu, shaped, shaped, source.sea_level),
         });
     }
 
@@ -622,11 +622,25 @@ fn encode_finish(
     pass.dispatch_workgroups(TILE_POINTS / 2 / 8, TILE_POINTS / 16, 1);
 }
 
+/// Least height of land in the carving texture. River valleys end a hair above
+/// the sea, which 16-bit floats would round to below it.
+const LEAST_LAND: f32 = 0.004;
+
+/// The height of the ground, kept on its side of the shore.
+fn land_or_sea(height: f32, sea_level: f32) -> f32 {
+    if height > sea_level {
+        height.max(sea_level + LEAST_LAND)
+    } else {
+        height
+    }
+}
+
 /// `shaped` minus `raw` and `shaped` itself, one layer per face.
 pub(crate) fn carving_texture(
     gpu: &GpuContext,
     raw: &TectonicTerrain,
     shaped: &TectonicTerrain,
+    sea_level: f32,
 ) -> wgpu::TextureView {
     let texels: Vec<[u16; 2]> = shaped
         .faces
@@ -634,7 +648,8 @@ pub(crate) fn carving_texture(
         .flatten()
         .zip(raw.faces.iter().flatten())
         .map(|(shaped, raw)| {
-            [shaped - raw, *shaped].map(|height| half::f16::from_f32(height).to_bits())
+            let ground = land_or_sea(*shaped, sea_level);
+            [shaped - raw, ground].map(|height| half::f16::from_f32(height).to_bits())
         })
         .collect();
     gpu.device
@@ -666,6 +681,18 @@ pub(crate) fn carving_texture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn low_valleys_stay_above_the_sea_in_16_bits() {
+        for step in 0..2000 {
+            let sea_level = -1.0 + step as f32 * 0.001;
+            let stored = |height: f32| half::f16::from_f32(height).to_f32();
+            // Fine relief and gullies may each halve the height of a valley.
+            let valley = stored(land_or_sea(sea_level + 1.0e-6, sea_level));
+            let lowest = sea_level + 0.25 * (valley - sea_level);
+            assert!(stored(lowest) > sea_level, "sea level {sea_level}");
+        }
+    }
 
     fn view(zoom: f32, pan: [f32; 2]) -> DetailView {
         DetailView {

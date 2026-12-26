@@ -63,6 +63,7 @@ fn height_at(x: u32, y: u32) -> f32 {
     var ground = heights[y * TILE_POINTS + x] + shaping.x;
     // Fine relief opens no pools of sea in the middle of the land.
     if (shaping.y > tile.sea_level) {
+        // `LEAST_LAND` in terrain_detail.rs keeps this apart from the sea in 16 bits.
         ground = max(ground, mix(tile.sea_level, shaping.y, 0.5));
     }
     return ground + gullies(carving, dir, ground, spacing, tile.gullies, tile.sea_level, tile.seed);

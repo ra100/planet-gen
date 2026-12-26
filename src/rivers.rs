@@ -74,6 +74,12 @@ const ROUGHNESS: f32 = 0.004;
 /// Levels of the flood queue and the height they cover above the sea.
 const FLOOD_LEVELS: usize = 1 << 14;
 
+/// Share of the ground around a place that lies under a lake at its shore.
+const LAKE_SHORE: f32 = 0.4;
+
+/// Largest squared distance to a river that the river map holds, in cells.
+const RIVER_REACH: f32 = 1.5;
+
 /// Runoff cells a river gathers before it shows, about 500 m³/s on Earth, and
 /// those of the largest ones, near the Congo.
 const VISIBLE_FLOW: f32 = 100.0;
@@ -807,6 +813,15 @@ impl RiverNetwork {
 /// Water surface of the lake among these points, and how much of the place it
 /// covers.
 fn lake(lakes: &[f32], shares: &[(usize, f32)]) -> Option<(f32, f32)> {
+    let (surface, share) = lake_share(lakes, shares)?;
+    Some((
+        surface,
+        smoothstep(LAKE_SHORE - 0.1, LAKE_SHORE + 0.1, share),
+    ))
+}
+
+/// Water surface of the lake among these points, and how many of them it covers.
+fn lake_share(lakes: &[f32], shares: &[(usize, f32)]) -> Option<(f32, f32)> {
     let (mut surface, mut share) = (0.0, 0.0);
     for &(point, weight) in shares {
         if lakes[point].is_finite() {
@@ -814,7 +829,7 @@ fn lake(lakes: &[f32], shares: &[(usize, f32)]) -> Option<(f32, f32)> {
             share += weight;
         }
     }
-    (share > 0.0).then(|| (surface / share, smoothstep(0.3, 0.5, share)))
+    (share > 0.0).then(|| (surface / share, share))
 }
 
 /// Places of the points once those along rivers have moved onto smooth lines,
@@ -950,30 +965,64 @@ fn mean(shares: &[(usize, f32)], of: impl Fn(usize) -> f32) -> f32 {
     shares.iter().map(|&(point, share)| of(point) * share).sum()
 }
 
+/// Weights of the four samples around a place `f` of the way from the second to
+/// the third, as `water_weights` in `water_edges.wgsl`.
+fn catmull_rom(f: f32) -> [f32; 4] {
+    [
+        f * (-0.5 + f * (1.0 - 0.5 * f)),
+        1.0 + f * f * (-2.5 + 1.5 * f),
+        f * (0.5 + f * (2.0 - 1.5 * f)),
+        f * f * (-0.5 + 0.5 * f),
+    ]
+}
+
 /// Cube map of the rivers for the surface colour, about 10 km per texel on
 /// Earth. Texel centres follow the GPU's cube maps.
 #[derive(Debug, Clone)]
 pub struct RiverMap {
-    /// Per texel: green banks, the water of rivers, glacier ice and lakes, from 0
-    /// to 255.
+    /// Per texel, from 0 to 255: the size of the river around, how near it is,
+    /// glacier ice, and how much of the ground around lies under a lake. The
+    /// edges of rivers and lakes are found after filtering, in
+    /// `water_edges.wgsl`, or they would show the texels as stairs.
     pub faces: [Vec<[u8; 4]>; 6],
 }
 
 impl RiverMap {
     pub const RESOLUTION: usize = 1024;
 
-    /// How much of a place on a face a lake covers, filtered like the shaders do.
-    pub fn lake_at(&self, face: usize, u: f32, v: f32) -> f32 {
-        let last = Self::RESOLUTION - 1;
-        let place = |u: f32| (u * Self::RESOLUTION as f32 - 0.5).clamp(0.0, last as f32);
+    /// How much of a place on a face a lake covers, for a map of this many
+    /// pixels along a face; the same as `lake_cover` in `water_edges.wgsl`.
+    pub fn lake_at(&self, face: usize, u: f32, v: f32, face_resolution: u32) -> f32 {
+        let place = |u: f32| u * Self::RESOLUTION as f32 - 0.5;
         let (x, y) = (place(u), place(v));
-        let (left, top) = (x as usize, y as usize);
-        let texel = |x: usize, y: usize| {
-            f32::from(self.faces[face][y.min(last) * Self::RESOLUTION + x.min(last)][3]) / 255.0
+        let (columns, rows) = (catmull_rom(x - x.floor()), catmull_rom(y - y.floor()));
+        let mut share = 0.0;
+        for (j, row) in rows.iter().enumerate() {
+            for (i, column) in columns.iter().enumerate() {
+                let texel = |start: f32, step: usize| start.floor() as i32 + step as i32 - 1;
+                share += column * row * self.lake_share(face, texel(x, i), texel(y, j));
+            }
+        }
+        let pixel = std::f32::consts::FRAC_PI_2 / face_resolution as f32;
+        let half_width = (100.0 * pixel).clamp(0.02, 0.1);
+        smoothstep(LAKE_SHORE - half_width, LAKE_SHORE + half_width, share)
+    }
+
+    /// Lake channel of a texel; past the edge of a face, of the one on the next.
+    fn lake_share(&self, face: usize, column: i32, row: i32) -> f32 {
+        let size = Self::RESOLUTION;
+        let inside = |index: i32| usize::try_from(index).ok().filter(|&index| index < size);
+        let (face, column, row) = match (inside(column), inside(row)) {
+            (Some(column), Some(row)) => (face, column, row),
+            _ => {
+                let place = |index: i32| (index as f32 + 0.5) / size as f32;
+                let [x, y, z] = cube_to_sphere(face as u32, place(column), place(row));
+                let (face, u, v) = direction_to_face_uv(x, y, z);
+                let texel = |u: f32| ((u * size as f32) as usize).min(size - 1);
+                (face, texel(u), texel(v))
+            }
         };
-        let row =
-            |y: usize| texel(left, y) + (texel(left + 1, y) - texel(left, y)) * (x - left as f32);
-        row(top) + (row(top + 1) - row(top)) * (y - top as f32)
+        f32::from(self.faces[face][row * size + column][3]) / 255.0
     }
 
     /// Draws every river and glacier as a smooth line that widens with its
@@ -1015,15 +1064,14 @@ impl RiverMap {
                     [cover[0], cover[1]] = rivers.cover(grid, cell, point());
                 }
                 if near_lake[cell]
-                    && let Some((_, lake)) = lake(lakes, finder.shares(face, u, v))
+                    && let Some((_, share)) = lake_share(lakes, finder.shares(face, u, v))
                 {
-                    cover[3] = lake;
+                    cover[3] = share;
                 }
                 if let Some(ice) = &ice
                     && ice.near[cell]
                 {
                     cover[2] = ice.ice_cover(grid, cell, point());
-                    cover[1] *= 1.0 - cover[2];
                     cover[3] *= 1.0 - cover[2];
                 }
                 *texel = cover.map(|cover| (cover * 255.0).round() as u8);
@@ -1134,21 +1182,23 @@ impl Reaches {
         }
     }
 
-    /// Banks and water that the rivers around `cell` put on `point`.
+    /// Size of the river around `cell` whose water comes nearest to `point`,
+    /// and how near its middle is: one minus the squared distance in cells over
+    /// [`RIVER_REACH`], which stays smooth across the river. Zero is no river.
     fn cover(&self, grid: &Grid, cell: usize, point: [f32; 3]) -> [f32; 2] {
         let cell_width = grid.spacing();
-        // Rivers narrower than a texel tint it by the share they cover.
-        const TEXEL: f32 = 0.5;
+        let mut nearest = f32::INFINITY;
         let mut cover = [0.0_f32; 2];
         for cell in std::iter::once(cell).chain(grid.around(cell)) {
             let pieces = self.starts[cell] as usize..self.starts[cell + 1] as usize;
             for reach in &self.pieces[pieces] {
                 let distance = distance_to(point, reach.from, reach.to) / cell_width;
-                let bank = distance / (0.28 + 0.47 * reach.size);
-                let width = 0.08 + 0.42 * reach.size * reach.size;
-                let water = ((width + TEXEL) * 0.5 - distance) / width.min(TEXEL);
-                cover[0] = cover[0].max((0.45 + 0.55 * reach.size) * (-bank * bank).exp());
-                cover[1] = cover[1].max(water.clamp(0.0, 1.0) * (width / TEXEL).min(1.0));
+                let from_water = distance - 0.21 * reach.size * reach.size;
+                let near = 1.0 - distance * distance / RIVER_REACH;
+                if from_water < nearest && near > 0.0 {
+                    nearest = from_water;
+                    cover = [0.2 + 0.8 * reach.size, near];
+                }
             }
         }
         cover
@@ -1567,22 +1617,51 @@ mod tests {
         for (cell, &centre) in centres.iter().enumerate() {
             let receiver = carved.receiver[cell] as usize;
             if land[cell] && land[receiver] && carved.flow[cell] >= VISIBLE_FLOW {
-                let [banks, water, ..] =
+                let [size, near, ..] =
                     texel(wind(mix(centre, centres[receiver], 0.5), mesh.spacing));
                 rivers += 1;
-                assert!(banks > 100 && water > 10, "cell {cell}: {banks}, {water}");
+                assert!(size > 50 && near > 215, "cell {cell}: {size}, {near}");
             } else if mesh
                 .around(cell)
                 .chain([cell])
                 .all(|n| !land[n] && mesh.around(n).all(|n| !land[n]))
             {
-                let [banks, water, ice, _] = texel(centre);
-                assert!(
-                    banks < 40 && water == 0 && ice == 0,
-                    "river in the open sea"
-                );
+                let [_, near, ice, _] = texel(centre);
+                assert!(near < 128 && ice == 0, "river in the open sea");
             }
         }
         assert!(rivers > 50, "only {rivers} river cells");
+    }
+
+    #[test]
+    fn a_shore_on_the_coarse_river_map_is_smooth_across_faces() {
+        // Everything on one side of a slanted great circle is a lake.
+        let size = RiverMap::RESOLUTION;
+        let pole = normalized([0.3, 0.8, 0.52]);
+        let place = |index: usize| (index as f32 + 0.5) / size as f32;
+        let map = RiverMap {
+            faces: std::array::from_fn(|face| {
+                let texel = |index: usize| {
+                    let point =
+                        cube_to_sphere(face as u32, place(index % size), place(index / size));
+                    let share = LAKE_SHORE + 200.0 * dot(point, pole);
+                    [0, 0, 0, (share.clamp(0.0, 1.0) * 255.0).round() as u8]
+                };
+                (0..size * size).map(texel).collect()
+            }),
+        };
+        let texel = std::f32::consts::FRAC_PI_2 / size as f32;
+        let east = normalized([pole[2], 0.0, -pole[0]]);
+        let north = rain::cross(pole, east);
+        for step in 0..5000 {
+            let (sin, cos) = (step as f32 * 0.001_257).sin_cos();
+            let shore: [f32; 3] = std::array::from_fn(|i| cos * east[i] + sin * north[i]);
+            for (side, water) in [(0.2, 1.0), (-0.2, 0.0)] {
+                let [x, y, z] = std::array::from_fn(|i| shore[i] + side * texel * pole[i]);
+                let (face, u, v) = direction_to_face_uv(x, y, z);
+                let cover = map.lake_at(face, u, v, 16_384);
+                assert_eq!(cover, water, "step {step}, side {side}");
+            }
+        }
     }
 }

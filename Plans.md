@@ -581,6 +581,7 @@ Heavy steps made faster, by less work first and by small learned models where th
 | 26.7 | First start without a freeze: the planet's shader compiles in the background (`pipeline_build.rs`), and a smaller one without clouds and unused planet types (`WITH_*` in `preview_cubemap.wgsl`) draws the planet until it is ready | `the_first_picture_shows_the_same_planet_without_clouds`; run in the app and in Chromium on software GPUs | - | cc:完了 |
 | 26.8 | Cloud synthesis runs once per pixel and view, in a pass of its own, instead of twice in every frame (`fs_cloud_columns`), [plan](docs/plans/2026-12-26-001-feat-cloud-columns-plan.md) | `kept_clouds_look_the_same_as_newly_drawn_ones`; EARTH, HOTHOUSE and EYEBALL within one level of 255 on 99.9 % of the pixels; EARTH turns in 3.2 to 3.8 ms on an RTX 4090 | - | cc:完了 [PR #60] |
 | 26.9 | Light through the clouds' real shape, with density profiles per layer, [plan](docs/plans/2026-12-26-001-feat-cloud-columns-plan.md) | Before/after pictures for R's review | 26.8 | cc:完了 [PR #62] |
+| 26.10 | One edge for all water: the river map holds smooth quantities (size and nearness of rivers, share of lakes) instead of edges, and the shaders draw the edges as sharp as the picture (`water_edges.wgsl`); low land no longer rounds to below the sea in the fine tiles | `a_shore_on_the_coarse_river_map_is_smooth_across_faces`, `low_valleys_stay_above_the_sea_in_16_bits`; R's planet 983484686 and EARTH before/after | - | cc:完了 |
 
 ## Phase 27: Light from Published Photometry
 

@@ -57,6 +57,7 @@ src/
     cloud_column_mips.wgsl — Coarser levels of the view's cloud columns, for soft far shadows
     terrain_detail.wgsl  — Finishes a fine terrain tile: adds valleys, erosion and gullies, packs the heights
     gullies.wgsl         — Ridges and gullies that run downhill, shared by the fine tiles and the export
+    water_edges.wgsl     — Edges of rivers and lakes from the coarse river map, shared by preview and export
     plate_motion.wgsl    — Plate lookup shared by preview and emission export; lava along boundaries
     rocky.wgsl           — Stagnant-lid crust (craters, basins, maria, volcanoes, dichotomy), regolith albedo, sulphur, magma, frost, Hapke light
 web/index.html, Trunk.toml — Browser page built by trunk (see docs/WEB.md)
