@@ -73,6 +73,23 @@ struct Uniforms {
     ozone: f32,            // ozone column relative to Earth's
     rayleigh: f32,         // molecular scattering per bar relative to Earth's air
     methane: f32,          // volume share of methane
+    // Auroras (aurora.rs); zero strength draws none.
+    aurora_strength: f32,
+    aurora_pole_x: f32,    // magnetic north pole in the planet's frame
+    aurora_pole_y: f32,
+    aurora_pole_z: f32,
+    aurora_inner_night: f32, // magnetic colatitudes of the oval's edges
+    aurora_inner_noon: f32,
+    aurora_outer_night: f32,
+    aurora_outer_noon: f32,
+    aurora_base: f32,      // height of the lower edge, planet radii
+    aurora_scale: f32,     // height over which the glow fades, planet radii
+    aurora_top: f32,       // radius of the highest glow
+    aurora_oxygen: f32,
+    aurora_nitrogen: f32,
+    aurora_hydrogen: f32,
+    aurora_patchy: f32,    // 1 = no global field, patches instead of ovals
+    aurora_padding: f32,
     cloud_column_margin: f32, // pixels that the cloud columns reach beyond each edge of the view
 }
 
@@ -90,6 +107,7 @@ const WITH_GIANT: bool = true;
 const WITH_ROCK: bool = true;
 const WITH_HAZE: bool = true;
 const WITH_RINGS: bool = true;
+const WITH_AURORA: bool = true;
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var height_tex: texture_cube<f32>;
@@ -1195,6 +1213,125 @@ fn composite_haze(background: vec3<f32>, ndc: vec2<f32>, sun: vec3<f32>, s_color
 }
 
 // ---- Temperature ----
+// ---- Auroras ----
+// Curtains a few kilometres thick that follow the magnetic ovals, lit from
+// about 100 km up: a pink lower edge and blue-violet of nitrogen, the green
+// line of oxygen, and its slow red line far above; hydrogen glows rose. They
+// are many thousand times fainter than daylight, so like the city lights they
+// are shown as an eye used to the dark sees them, and only on the night side.
+
+fn aurora_bell(x: f32) -> f32 {
+    return exp(-x * x);
+}
+
+// Glow at height `x` (in e-folding heights over the lower edge) above `q` of
+// the planet's frame. Curtains thinner than `blur` (radians) are drawn as wide
+// as that and dimmer.
+fn aurora_emission(q: vec3<f32>, x: f32, sun: vec3<f32>, blur: f32) -> vec3<f32> {
+    let pole = vec3<f32>(uniforms.aurora_pole_x, uniforms.aurora_pole_y, uniforms.aurora_pole_z);
+    let night = smooth_step(0.10, -0.15, dot(q, sun));
+    if (night <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let axis = dot(q, pole);
+    let colatitude = acos(min(abs(axis), 1.0));
+    // 1 at magnetic midnight, 0 at noon.
+    let across = q - pole * axis;
+    let sunward = sun - pole * dot(sun, pole);
+    let midnight = 0.5 - 0.5 * dot(across, sunward)
+        / max(length(across) * length(sunward), 1.0e-5);
+    let inner = mix(uniforms.aurora_inner_noon, uniforms.aurora_inner_night, midnight);
+    let outer = mix(uniforms.aurora_outer_noon, uniforms.aurora_outer_night, midnight);
+    let width = outer - inner;
+    let place = (colatitude - inner) / width;
+    let patchy = uniforms.aurora_patchy;
+    if (patchy <= 0.0 && (place < -0.6 || place > 1.6)) {
+        return vec3<f32>(0.0);
+    }
+
+    let offset = noise_seed_offset(uniforms.surface_seed, 223u);
+    let bend = snoise(q * 5.0 + offset);
+    let fold = snoise(q * 17.0 + offset * 1.7);
+    let oval = aurora_bell((place - 0.5 + 0.25 * bend) / 0.5) * (0.35 + 0.65 * midnight);
+    let spots = smooth_step(0.5, 0.95, snoise(q * 2.6 - offset) + 0.45 * snoise(q * 0.9 + offset));
+    let zone = mix(oval, spots, patchy);
+    if (zone < 0.01) {
+        return vec3<f32>(0.0);
+    }
+
+    // Folds and rays much smaller than the blur would only flicker.
+    let fine = 1.0 - smooth_step(0.004, 0.018, blur);
+    // Arcs side by side, about three across the oval.
+    let spacing = max(width / 3.0, 0.03);
+    let lane = colatitude / spacing + bend + 0.3 * fold * (0.6 + 0.4 * bend)
+        + 0.07 * fine * snoise(q * 61.0 - offset);
+    let arc = floor(lane);
+    let apart = abs(lane - arc - 0.5) * spacing;
+    let thin = 0.0025;
+    let thick = sqrt(thin * thin + blur * blur);
+    let sheet = aurora_bell(apart / thick) * thin / thick;
+    // The soft glow around it ends halfway to the next one.
+    let gap = 1.0 - 2.0 * apart / spacing;
+    let halo = 0.10 * exp(-apart / (5.0 * thin + blur)) * gap * gap;
+    let lit = smooth_step(-0.25, 0.85, 0.75 * snoise(q * 4.0 + vec3<f32>(arc * 7.3) + offset)
+        + 0.45 * snoise(q * 11.0 - vec3<f32>(arc * 3.1) + offset)) * 1.4;
+    // Rays: fine folds along a curtain.
+    let rays = 1.0 + 0.55 * fine * snoise(q * 130.0 + offset);
+    let curtain = zone * (sheet * rays + halo) * lit * 6.0;
+    let veil = zone * 0.035;
+
+    let green = smooth_step(-0.3, 0.5, x) * exp(-max(x, 0.0) / 1.7);
+    let fringe = aurora_bell((x + 0.05) / 0.35);
+    let violet = smooth_step(-0.3, 0.5, x) * exp(-max(x, 0.0) / 3.0);
+    let red = aurora_bell((x - 5.5) / 2.6);
+    let oxygen = uniforms.aurora_oxygen
+        * (vec3<f32>(0.05, 1.0, 0.20) * green * (curtain + veil)
+            + vec3<f32>(1.0, 0.05, 0.04) * red * (0.03 * curtain + 0.22 * veil));
+    let nitrogen = uniforms.aurora_nitrogen
+        * (vec3<f32>(0.22, 0.10, 1.0) * violet * 0.10 * curtain
+            + vec3<f32>(1.0, 0.18, 0.50) * fringe * 0.4 * curtain * uniforms.aurora_strength);
+    let hydrogen = uniforms.aurora_hydrogen
+        * vec3<f32>(1.0, 0.22, 0.55) * green * (curtain + veil);
+    // Gone at the top, where the march begins.
+    return (oxygen + nitrogen + hydrogen) * night * (1.0 - smooth_step(6.5, 10.0, x));
+}
+
+fn aurora_glow(ndc: vec2<f32>, sun_view: vec3<f32>, pixel: f32) -> vec3<f32> {
+    let r2 = dot(ndc, ndc);
+    let top = uniforms.aurora_top;
+    if (r2 >= top * top) {
+        return vec3<f32>(0.0);
+    }
+    let bottom = 1.0 + uniforms.aurora_base - 0.5 * uniforms.aurora_scale;
+    let z_top = sqrt(top * top - r2);
+    let z_bottom = sqrt(max(bottom * bottom - r2, 0.0));
+    let sun = (uniforms.rotation * vec4<f32>(sun_view, 0.0)).xyz;
+    // In front of the planet, then, past its edge, the far side.
+    let near = z_top - z_bottom;
+    let sides = select(1.0, 2.0, r2 >= 1.0);
+    // The far side rises softly behind the planet's edge.
+    let past_edge = smooth_step(0.0, 2.0 * pixel, sqrt(r2) - 1.0);
+    let steps = 20.0 * sides;
+    let stride = near * sides / steps;
+    var glow = vec3<f32>(0.0);
+    for (var i = 0.0; i < steps; i += 1.0) {
+        var z = z_top - (i + 0.5) * stride;
+        var seen = 1.0;
+        if (z < z_bottom) {
+            z -= 2.0 * z_bottom;
+            seen = past_edge;
+        }
+        let at = vec3<f32>(ndc, z);
+        let radius = length(at);
+        let x = (radius - 1.0 - uniforms.aurora_base) / uniforms.aurora_scale;
+        // Along the ground a step covers this much, less the slant upward.
+        let slide = stride * sqrt(max(1.0 - z * z / (radius * radius), 0.0));
+        let q = (uniforms.rotation * vec4<f32>(at / radius, 0.0)).xyz;
+        glow += seen * aurora_emission(q, x, sun, max(pixel, 1.2 * slide));
+    }
+    return glow * stride / uniforms.aurora_scale * mix(0.18, 0.5, uniforms.aurora_strength);
+}
+
 fn compute_temperature(sphere_pos: vec3<f32>, height: f32, season: f32) -> f32 {
     let effective_lat = climate_latitude(sphere_pos, uniforms.axial_tilt_rad);
     let lat_normalized = min(abs(climate_thermal_latitude(sphere_pos, uniforms.axial_tilt_rad, season)) / 1.5707963, 1.0);
@@ -1977,6 +2114,7 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
     // Keep terrain's existing filter unchanged in this cloud-only refinement.
     let terrain_pixel_ray = normalize(vec3<f32>(ndc, 0.5));
     let terrain_pixel_footprint = max(length(dpdx(terrain_pixel_ray)), length(dpdy(terrain_pixel_ray)));
+    let pixel_width = max(length(dpdx(ndc)), length(dpdy(ndc)));
     let r2 = dot(ndc, ndc);
 
     let sun_dir = normalize(uniforms.light_dir);
@@ -1993,6 +2131,11 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
     var outer_r = max(select(1.005, atm_radius + 0.015, has_atm), visible_cloud_top);
     if (VIEW == 0u && WITH_HAZE && uniforms.haze > 0.0) {
         outer_r = max(outer_r, haze_top_radius() + 4.0 * haze_scale_height());
+    }
+
+    let aurora = VIEW == 0u && WITH_AURORA && uniforms.aurora_strength > 0.0;
+    if (aurora) {
+        outer_r = max(outer_r, uniforms.aurora_top);
     }
 
     // Miss everything — outside both planet and atmosphere → show starfield
@@ -2024,6 +2167,9 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
         color = composite_volumes(color, ndc, surface_z, cloud_radius, sun_dir, angular_pixel_footprint);
         if (WITH_HAZE) {
             color = composite_haze(color, ndc, sun_dir, s_color);
+        }
+        if (aurora) {
+            color += aurora_glow(ndc, sun_dir, pixel_width);
         }
     }
 

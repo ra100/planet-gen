@@ -90,6 +90,7 @@ fn preset_base(file: &mut PlanetFile) {
     file.storm_count = 2;
     file.storm_size = 1.0;
     file.storm_intensity = DEFAULT_STORM_INTENSITY;
+    file.aurora = 0.0;
     file.night_lights = 0.0;
     file.star_color_temp = 0.5;
     file.city_light_hue = 0.0;

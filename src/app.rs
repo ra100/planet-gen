@@ -149,6 +149,7 @@ pub struct PlanetGenApp {
     storm_count: u32,
     storm_size: f32,
     storm_intensity: f32,
+    aurora: f32,
     night_lights: f32,
     star_color_temp: f32,
     haze: f32,
@@ -374,6 +375,7 @@ impl PlanetGenApp {
             storm_count: 2,
             storm_size: 1.0,
             storm_intensity: DEFAULT_STORM_INTENSITY,
+            aurora: 0.0,
             night_lights: 0.0,
             star_color_temp: 0.5,
             haze: 0.0,
@@ -1909,6 +1911,7 @@ impl PlanetGenApp {
             storm_count: self.storm_count,
             storm_size: self.storm_size,
             storm_intensity: self.storm_intensity,
+            aurora: self.aurora,
             night_lights: self.night_lights,
             star_color_temp: self.star_color_temp,
             haze: self.haze,
@@ -1984,6 +1987,7 @@ impl PlanetGenApp {
         self.storm_count = file.storm_count;
         self.storm_size = file.storm_size;
         self.storm_intensity = file.storm_intensity.clamp(0.0, 1.0);
+        self.aurora = file.aurora;
         self.night_lights = file.night_lights;
         self.star_color_temp = file.star_color_temp;
         self.haze = file.haze;
@@ -3362,6 +3366,19 @@ impl PlanetGenApp {
         }
 
         widgets::section_header(ui, "night side");
+        if widgets::slider_row(
+            ui,
+            &mut self.aurora,
+            0.0..=1.0,
+            Param::new(
+                "Aurora",
+                "Polar lights on the night side: 0 = none, 1 = a strong storm with wide ovals. The air sets the colors. Without a magnetic field they glow in patches, without air not at all",
+                0.0,
+            )
+            .with(2, ""),
+        ) {
+            self.needs_render = true;
+        }
         if widgets::slider_row(
             ui,
             &mut self.night_lights,

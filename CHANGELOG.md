@@ -7,6 +7,12 @@ behaviour).
 
 ## [Unreleased]
 
+### Added
+
+- Auroras: the Aurora slider in the Look tab lights curtains around the magnetic poles
+  on the night side. The air sets their colors, green on EARTH and rose on JUPITER.
+  Planets without a magnetic field, like MARS, glow in patches.
+
 ### Changed
 
 - Clouds draw about twice as fast while the planet turns, and faster still while only

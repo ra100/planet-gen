@@ -1253,6 +1253,7 @@ fn preview_uniforms(params: &PlanetParams, derived: &DerivedProperties) -> Previ
         ozone: 0.0,
         rayleigh: 1.0,
         methane: 0.0,
+        aurora: planet_gen::aurora::AuroraUniforms::default(),
         cloud_column_margin: 0.0,
         padding: 0.0,
     }

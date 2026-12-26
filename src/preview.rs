@@ -1,4 +1,5 @@
 use crate::atmosphere::{Atmosphere, Table, Tables};
+use crate::aurora::AuroraUniforms;
 use crate::cloud_synthesis::CloudSynthesisGpu;
 use crate::gpu::{GpuContext, PassTimer};
 use crate::pipeline_build::PipelineBuild;
@@ -74,6 +75,7 @@ pub struct PreviewUniforms {
     pub rayleigh: f32,
     /// Volume share of methane, which absorbs red light.
     pub methane: f32,
+    pub aurora: AuroraUniforms,
     /// Pixels that the cloud columns reach beyond each edge of the view. The
     /// renderer sets it.
     pub cloud_column_margin: f32,
@@ -355,6 +357,7 @@ struct Parts {
     rock: bool,
     haze: bool,
     rings: bool,
+    aurora: bool,
 }
 
 impl Parts {
@@ -364,6 +367,7 @@ impl Parts {
         rock: true,
         haze: true,
         rings: true,
+        aurora: true,
     };
 
     /// What the planet of `uniforms` needs, without its clouds: about a third
@@ -375,6 +379,7 @@ impl Parts {
             rock: uniforms.rocky.regolith > 0.0 || uniforms.rocky.airless > 0.0,
             haze: uniforms.haze > 0.0,
             rings: uniforms.ring_inner > 0.0,
+            aurora: uniforms.aurora.strength > 0.0,
         }
     }
 
@@ -385,6 +390,7 @@ impl Parts {
             ("ROCK", self.rock),
             ("HAZE", self.haze),
             ("RINGS", self.rings),
+            ("AURORA", self.aurora),
         ];
         let mut source = source.to_owned();
         for (name, _) in parts.into_iter().filter(|&(_, included)| !included) {
@@ -505,6 +511,7 @@ impl CloudColumnsKey {
                 night_lights: 0.0,
                 city_light_hue: 0.0,
                 lava_glow: 0.0,
+                aurora: AuroraUniforms::default(),
                 cloud_opacity: 0.0,
                 show_ao: 0.0,
                 show_water: 0.0,
@@ -1754,6 +1761,7 @@ mod tests {
             ozone: 0.0,
             rayleigh: 1.0,
             methane: 0.0,
+            aurora: AuroraUniforms::default(),
             cloud_column_margin: 0.0,
             padding: 0.0,
         }
@@ -5256,6 +5264,88 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     #[test]
+    fn auroras_glow_over_the_night_side_in_the_colours_of_the_air() {
+        let gpu = GpuContext::new().expect("GPU init failed");
+        let renderer = PreviewRenderer::new(&gpu);
+        let terrain = TectonicTerrain {
+            faces: std::array::from_fn(|_| vec![-0.4; 1024]),
+            resolution: 32,
+        };
+        let view = renderer.upload_terrain(&gpu, &terrain);
+        // The magnetic pole faces the viewer.
+        let earth = PreviewUniforms {
+            show_clouds: 0.0,
+            show_cloud_shadows: 0.0,
+            light_dir: [0.0, 0.0, -1.0],
+            ..uniforms()
+        };
+        let aurora = AuroraUniforms {
+            strength: 1.0,
+            pole: [0.0, 0.0, 1.0],
+            inner_night: 0.30,
+            inner_noon: 0.26,
+            outer_night: 0.52,
+            outer_noon: 0.34,
+            base: 0.0165,
+            scale: 0.0038,
+            top: 1.055,
+            oxygen: 1.0,
+            nitrogen: 1.0,
+            ..AuroraUniforms::default()
+        };
+        let size = 192;
+        let picture = |aurora: AuroraUniforms, light_dir: [f32; 3]| {
+            let planet = PreviewUniforms {
+                aurora,
+                light_dir,
+                ..earth
+            };
+            renderer.render(&gpu, &planet, &view, None, None, size)
+        };
+        // Light added in a ring around the pole and at the pole itself.
+        let added = |aurora: AuroraUniforms, light_dir: [f32; 3]| {
+            let with = picture(aurora, light_dir);
+            let without = picture(AuroraUniforms::default(), light_dir);
+            let mut ring = [0i32; 3];
+            let mut cap = 0i32;
+            for (index, (a, b)) in with.chunks(4).zip(without.chunks(4)).enumerate() {
+                let x = (index as u32 % size) as f32 + 0.5 - size as f32 * 0.5;
+                let y = (index as u32 / size) as f32 + 0.5 - size as f32 * 0.5;
+                let radius = x.hypot(y) / (size as f32 * 0.425);
+                for channel in 0..3 {
+                    let more = i32::from(a[channel]) - i32::from(b[channel]);
+                    if (0.2..0.6).contains(&radius) {
+                        ring[channel] += more;
+                    } else if radius < 0.1 {
+                        cap += more;
+                    }
+                }
+            }
+            (ring, cap)
+        };
+        let night = [0.0, 0.0, -1.0];
+        let (green, cap) = added(aurora, night);
+        assert!(green[1] > 10_000, "{green:?}");
+        assert!(
+            2 * green[1] > 3 * green[0] && green[1] > green[2],
+            "{green:?}"
+        );
+        assert!(
+            cap * 20 < green[1],
+            "{cap} at the pole, {green:?} in the oval"
+        );
+        let hydrogen = AuroraUniforms {
+            oxygen: 0.0,
+            nitrogen: 0.0,
+            hydrogen: 1.0,
+            ..aurora
+        };
+        let (rose, _) = added(hydrogen, night);
+        assert!(rose[0] > rose[2] && rose[2] > rose[1], "{rose:?}");
+        assert_eq!(added(aurora, [0.0, 0.0, 1.0]).0, [0; 3], "by day");
+    }
+
+    #[test]
     fn the_first_picture_shows_the_same_planet_without_clouds() {
         let gpu = GpuContext::new().expect("GPU init failed");
         let complete = PreviewRenderer::new(&gpu);
@@ -5416,8 +5506,9 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
             rock: false,
             haze: false,
             rings: false,
+            aurora: false,
         };
-        assert_eq!(none.apply(source).matches(": bool = false;").count(), 5);
+        assert_eq!(none.apply(source).matches(": bool = false;").count(), 6);
     }
 
     #[test]
