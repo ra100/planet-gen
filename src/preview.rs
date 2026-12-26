@@ -4205,6 +4205,9 @@ fn layer_profile_oracle() {
         let gpu = GpuContext::new().expect("GPU init failed");
         let resolution = 32;
         let size = 192usize;
+        // Lands in the middle of an 8-bit level (87.03). At 0.05 the exact value
+        // is 87.42, so rounding alone could put a correct GPU one level higher.
+        let low_mass = 0.0495_f32;
         let renderer = PreviewRenderer::new(&gpu);
         let render = |height: f32, geometry: [f32; 4]| {
             let terrain = TectonicTerrain {
@@ -4214,7 +4217,7 @@ fn layer_profile_oracle() {
             let terrain_view = renderer.upload_terrain(&gpu, &terrain);
             let mass = std::array::from_fn(|_| {
                 (0..resolution * resolution)
-                    .flat_map(|_| [0.05, 0.0, 0.0, 0.05])
+                    .flat_map(|_| [low_mass, 0.0, 0.0, low_mass])
                     .collect()
             });
             let geometry = std::array::from_fn(|_| {
@@ -4250,7 +4253,7 @@ fn layer_profile_oracle() {
         // Analytic column: mass * low optical weight * extinction weight *
         // calibrated extinction. Compare after the same sRGB8 quantization,
         // rather than pinning a pixel measured under the old calibration.
-        let expected_tau = 0.05_f32 * 0.5 * 0.9 * 4.5;
+        let expected_tau = low_mass * 0.5 * 0.9 * 4.5;
         let expected_alpha = 1.0 - (-expected_tau).exp();
         let expected_byte =
             ((1.055 * expected_alpha.powf(1.0 / 2.4) - 0.055) * 255.0).round() as u8;
