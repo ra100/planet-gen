@@ -120,6 +120,10 @@ Cloud synthesis (`cloud_synthesis` strength, Clouds > Structure) rebuilds each c
 
 Rust follows the vendored Beautiful Rust skills in `.claude/skills/` (`rust-best-practices`, `rust-review`, `rust-port`; see `.claude/skills/BEAUTIFUL_RUST.md`). Their machine-checkable rules are lints in `Cargo.toml`: no `unwrap()` outside tests (use `?` or `expect("why")`), suppressions as `#[expect(lint, reason = "...")]`, and a `// SAFETY:` comment on every `unsafe` block.
 
+### Credits
+
+Every paper, book or project whose method, formula or measurements the code uses is listed in `CREDITS.md`, with what it is used for. Add new sources there in the same pull request, with a DOI checked against the publisher or Crossref. Check the license before adapting code from another project.
+
 ### Commits
 
 Follow existing commit message style with gitmoji prefixes: ✨ feature, 🐛 fix, ♻️ refactor, 📋 plan, 📝 docs

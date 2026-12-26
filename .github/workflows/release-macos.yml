@@ -122,6 +122,7 @@ jobs:
           cp -R "$app" "$staging/"
           ln -s /Applications "$staging/Applications"
           cp LICENSE "$staging/LICENSE.txt"
+          cp CREDITS.md "$staging/CREDITS.md"
           hdiutil create -volname "Planet Gen" -srcfolder "$staging" -ov -format UDZO \
             "dist/planet-gen-$VERSION-macos-${{ matrix.arch }}.dmg"
       - uses: actions/upload-artifact@v4

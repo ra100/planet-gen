@@ -393,6 +393,11 @@ See [Plans.md](Plans.md) for the full implementation plan.
 
 Bug reports and ideas are welcome in [Issues](https://github.com/ra100/planet-gen/issues); see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Credits
+
+Planet Gen is built on published research, from crater counts to cloud lighting.
+[CREDITS.md](CREDITS.md) lists the papers and projects, and what each one is used for.
+
 ## License
 
 [MIT](LICENSE)

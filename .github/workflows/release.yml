@@ -113,7 +113,7 @@ jobs:
           strip "dist/$name/planet-gen"
           cp packaging/linux/planet-gen.desktop packaging/linux/install.sh "dist/$name/"
           cp assets/planet-gen-icon.png "dist/$name/planet-gen.png"
-          cp LICENSE README.md CHANGELOG.md "dist/$name/"
+          cp LICENSE CREDITS.md README.md CHANGELOG.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
       - uses: actions/upload-artifact@v4
         with:
@@ -162,7 +162,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           Copy-Item target\release\planet-gen.exe $dir
           Copy-Item "$env:OPENEXR_BIN_DIR\*.dll" $dir
-          Copy-Item LICENSE, README.md, CHANGELOG.md $dir
+          Copy-Item LICENSE, CREDITS.md, README.md, CHANGELOG.md $dir
           Get-ChildItem $dir
           # The exe is a GUI app, so check the exit code: a missing DLL fails
           # with 0xC0000135 before main runs.

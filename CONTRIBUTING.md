@@ -29,6 +29,7 @@ GPU tests are skipped in CI because hosted runners have no real GPU. If you chan
 
 - Keep pull requests focused on one change and describe what you checked. Before/after screenshots help a lot for visual changes.
 - Add a line to `CHANGELOG.md` under `[Unreleased]` for anything users will notice.
+- If you use a method, formula or measurement from a paper or another project, name it in a code comment and add it to [CREDITS.md](CREDITS.md). Check the license before you adapt code.
 - Commit messages start with a gitmoji: ✨ feature, 🐛 fix, ♻️ refactor, 📝 docs, 📋 plan.
 
 ## Project layout
