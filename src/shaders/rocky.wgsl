@@ -956,6 +956,31 @@ fn rk_ice_albedo(p: vec3<f32>, prm: RockyParams, units: RockyTerrain, slope: f32
     return ice;
 }
 
+// Troughs that winds cut into a residual cap, 0 none to 1 deepest. Mars has them
+// ~50 km apart (Smith & Holt 2010); here ~75 km, so that they show from orbit. Lines of a phase that grows outward and turns
+// with the azimuth run nearly along the parallels and spiral slowly in. Noise
+// bends them, varies their width and breaks them into separate stretches, more
+// so in the south, so that no arm can be followed around the pole. `colat` and
+// `texel` (the finest the caller draws) are in degrees.
+fn rk_cap_troughs(
+    p: vec3<f32>, off: vec3<f32>, azimuth: f32, colat: f32, cap_radius: f32, south: f32, texel: f32,
+) -> f32 {
+    let spacing = 1.3 * sqrt(max(cap_radius / 9.0, 1.0));
+    let bend = 0.9 * snoise(p * 11.0 + off * 1.7) + 0.13 * snoise(p * 41.0 + off * 2.3);
+    // A whole number of turns, or the lines would jump where the azimuth wraps.
+    let phase = (colat + bend) / spacing + 5.0 * azimuth / 6.2831853;
+    let across = (fract(phase) - 0.5) * spacing;
+    let varied = 0.5 + 0.5 * snoise(p * 27.0 + off * 2.9);
+    let width = spacing * mix(0.08, 0.42, varied);
+    // A steep scarp toward the pole, a gentle rise away from it. Lines finer
+    // than a texel fade instead of shimmering.
+    let soft = max(0.12 * spacing, texel);
+    let line = rk_ramp(-soft, 0.0, across) * (1.0 - rk_ramp(0.0, max(width, texel), across))
+        * min(width / max(texel, 1.0e-4), 1.0);
+    let stretch = rk_ramp(-0.2, 0.35, snoise(p * 15.0 + off * 3.7) - 0.3 * south);
+    return line * stretch * rk_ramp(0.8, 2.2, colat);
+}
+
 // Polar frost on cold worlds whose atmosphere moves volatiles: a residual
 // water-ice cap sized by the frozen inventory and a seasonal (CO2-like)
 // cap reaching toward the winter pole. Mars: residual caps to ~80-85°,
@@ -976,16 +1001,25 @@ fn rk_frost(
     let winter = clamp(select(season - 0.5, 0.5 - season, latitude > 0.0) * 2.0, 0.0, 1.0)
         * min(abs(degrees(tilt)) / 25.0, 1.0);
     let seasonal_r = (8.0 + 27.0 * winter) * rk_ramp(-60.0, -100.0, pole_temp_c);
-    var residual = 1.0 - rk_ramp(residual_r - 1.5, residual_r + 1.5, colat + wobble);
-    // Spiral troughs cut the residual cap (Mars' north polar layered
-    // deposits): sun-facing scarps sublimate into curved dark lanes.
-    // Azimuth about the same (tilted) pole the latitude is measured from.
-    let across = vec3<f32>(0.0, -sin(tilt), cos(tilt));
-    let azimuth = atan2(dot(p, across), p.x) * select(-1.0, 1.0, latitude > 0.0);
-    let spiral = sin(3.0 * (azimuth + 2.2 * log(max(colat, 0.5))) + off.x);
-    residual *= 1.0 - 0.6 * rk_ramp(0.55, 0.95, spiral) * rk_ramp(1.0, 3.0, colat);
-    let seasonal = 1.0 - rk_ramp(seasonal_r - 3.0, seasonal_r + 3.0, colat + wobble);
-    return max(residual * step(0.5, residual_r), 0.8 * seasonal * step(0.5, seasonal_r)) * air;
+    var residual = 0.0;
+    var bared = 0.0;
+    if (residual_r >= 0.5 && colat < residual_r + 7.0) {
+        // Thick ice ends at a ragged scarp, not in a soft fade.
+        let ragged = 0.7 * snoise(p * 31.0 + off * 1.9) + 0.25 * snoise(p * 83.0 + off * 2.1);
+        let texel = degrees(prm.min_crater_km / prm.radius_km) * 0.25;
+        let edge = max(0.45, texel);
+        residual = 1.0 - rk_ramp(residual_r - edge, residual_r + edge, colat + wobble + ragged);
+        // Azimuth about the same (tilted) pole the latitude is measured from.
+        let across = vec3<f32>(0.0, -sin(tilt), cos(tilt));
+        let south = select(1.0, 0.0, latitude > 0.0);
+        let azimuth = atan2(dot(p, across), p.x) * (1.0 - 2.0 * south);
+        let trough = rk_cap_troughs(p, off, azimuth, colat, residual_r, south, texel);
+        // The seasonal frost leaves the dark, sunlit scarps first.
+        bared = 0.45 * trough * residual;
+        residual *= 1.0 - 0.7 * trough;
+    }
+    let seasonal = (1.0 - rk_ramp(seasonal_r - 3.0, seasonal_r + 3.0, colat + wobble)) * (1.0 - bared);
+    return max(residual, 0.8 * seasonal * step(0.5, seasonal_r)) * air;
 }
 
 // ---- Light on airless regolith ----

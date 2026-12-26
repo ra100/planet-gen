@@ -84,6 +84,8 @@ behaviour).
 - The line between ground and air at the planet's edge is smooth up close.
 - Stars in the background no longer look cut in half when you zoom in.
 - No bright dot on the planet's edge below a rising sun.
+- The ice caps of MARS and other cold, dry worlds have many thin, broken troughs and a
+  ragged edge, in exports too, instead of three smooth arms like a pinwheel.
 
 ## [0.6.0] - 2026-12-26
 

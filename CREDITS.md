@@ -69,6 +69,7 @@ them.
 - McGetchin, Settle & Head (1973). [Radial thickness variation in impact crater ejecta: implications for lunar basin deposits](https://doi.org/10.1016/0012-821X(73)90162-3). *Earth and Planetary Science Letters*. Ejecta around craters.
 - Neukum, Ivanov & Hartmann (2001). [Cratering Records in the Inner Solar System in Relation to the Lunar Reference System](https://doi.org/10.1023/A:1011989004263). *Space Science Reviews*. Number of craters by age.
 - Gault (1970). [Saturation and Equilibrium Conditions for Impact Cratering on the Lunar Surface: Criteria and Implications](https://doi.org/10.1029/RS005i002p00273). *Radio Science*. Where old ground can hold no more craters.
+- Smith & Holt (2010). [Onset and migration of spiral troughs on Mars revealed by orbital radar](https://doi.org/10.1038/nature09049). *Nature*. How far apart the troughs in Mars's ice caps lie.
 - O'Reilly & Davies (1981). [Magma transport of heat on Io: A mechanism allowing a thick lithosphere](https://doi.org/10.1029/GL008i004p00313). *Geophysical Research Letters*. Why Io's volcanoes are flat.
 - McEwen et al. (1998). [Active Volcanism on Io as Seen by Galileo SSI](https://doi.org/10.1006/icar.1998.5972). *Icarus*. Io's lava lakes and plume rings.
 - Geissler et al. (1999). [Global Color Variations on Io](https://doi.org/10.1006/icar.1999.6128). *Icarus*. Io's colors.
