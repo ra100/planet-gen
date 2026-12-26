@@ -28,6 +28,8 @@ On an RTX 4090 clouds took 80 to 90 % of a preview frame of EARTH: 6.0 to 8.5 ms
 - Vertical density per layer as a Kumaraswamy distribution with two numbers: dense at the top (stratocumulus), above the middle (cumulus, towers) or in the lower half (ice). Its integral is closed-form; in the prototype it cut the frame from 17 to 3.4 ms.
 - Cloud tops approach their greatest height gradually. The old clamp left flat plateaus with a rim. This also changes the exported heights of thick clouds slightly.
 - Ice cloud dims what lies below it by a third of its depth, because it scatters mostly forward. At full strength its fibres scratched the decks below.
+- The sun ray takes more steps the lower the sun and the smaller the pixels (up to 72 from the ground). With ten, a small cloud's long shadow broke into a row of copies.
+- On an RTX 4090 at 1024 px the first version took as long as step 1: 3.2 to 3.8 ms while turning EARTH, 1.6 to 2.3 ms while only the light moves.
 - Each planet compiles one of two pipelines (`WITH_CLOUD_COLUMNS`): synthesized clouds, or the solver's field at Structure 0, which looks as before.
 - Open: clouds farther outside the view than the columns' margin repeat the column at the margin's edge in the longest shadows.
 
