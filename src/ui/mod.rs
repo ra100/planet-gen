@@ -19,6 +19,8 @@
 //!    ```
 //!    The row provides units, a number box to drag or type in, the modified
 //!    dot, and double-click reset.
+//!    Use `Param::advanced` for fine tuning: the row then only shows among the
+//!    advanced controls.
 //! 4. If it is a view mode or export layer, add one row to `VIEW_MODES` /
 //!    `EXPORT_LAYERS` in `app.rs` — those tables drive header chips, HUD
 //!    badges, summaries, and texture-slot selection from a single source.

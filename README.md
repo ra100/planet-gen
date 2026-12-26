@@ -80,10 +80,10 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 **Clouds**
 - **Weather solver** — persistent GPU weather fields drive bounded ray-marched stratus, convection, and cirrus with lighting and surface shadows
 - **Cloud synthesis** — Clouds > Structure rebuilds each column with weather systems on top of the solver: storm-track cyclones with comma heads, fronts, and dry slots, ridges, tropical cyclones, ITCZ convective clusters, west-coast stratocumulus decks, open cells, cumulus fields, and jet cirrus; dense air calms the storms and closes the cloud into streaked decks; detail is resolution-independent, so 2K and 16K agree
-- **Cloud detail** — physical optical depth with two-stream shading and billow erosion turns thin veils into bright decks and broken cumulus in the preview; Clouds > Advanced > Thin lift raises faint cloud in both preview and export
+- **Cloud detail** — physical optical depth with two-stream shading and billow erosion turns thin veils into bright decks and broken cumulus in the preview; Clouds > Thin lift (an advanced control) raises faint cloud in both preview and export
 
 **Workflow**
-- **Instrument-panel UI** — tabbed control rail (Planet, Terrain, Climate, Look, Render), live derived properties, curated presets, and a help overlay (F1 or `?`)
+- **Instrument-panel UI** — tabbed control rail (Planet, Terrain, Climate, Look, Render) with simple or advanced controls, live derived properties, curated presets, and a help overlay (F1 or `?`)
 - **Save and load planets** — every parameter and the viewport state go to a JSON planet file
 - **Undo and redo** — every planet setting, up to 200 steps
 - **Save image** — the current view as a PNG, 2048 px or larger
@@ -143,7 +143,7 @@ Where an ice age is cold enough, ice follows the valleys to the sea. It leaves l
 
 ### Choosing the air
 
-The Climate tab picks the gases and how much of each. Carbon dioxide and methane warm the planet, light gases make the air reach higher, and the mix colours the sky. AUTO shows the air that fits the planet. EARTH with six different airs:
+The Climate tab's advanced controls pick the gases and how much of each. Carbon dioxide and methane warm the planet, light gases make the air reach higher, and the mix colours the sky. AUTO shows the air that fits the planet. EARTH with six different airs:
 
 <p align="center">
   <img src="docs/images/gases.png" width="640" alt="Six Earths. Top: Earth's air, five bar of carbon dioxide with a pale sky, hydrogen with a tall blue rim. Bottom: orange methane smog, eight bar with much methane in deep blue, a cream veil of sulphuric acid">
@@ -154,7 +154,7 @@ Top: Earth's own, carbon dioxide at 5 bar, hydrogen. Bottom: methane smog, metha
 
 ### Plate history
 
-The Terrain tab's Geologic time slider replays plate motion before the present day. The PLATES view shows plate tint, plate boundaries, and each plate's velocity. Earth preset after 1,500 Myr of plate motion:
+The Terrain tab's Geologic time slider (an advanced control) replays plate motion before the present day. The PLATES view shows plate tint, plate boundaries, and each plate's velocity. Earth preset after 1,500 Myr of plate motion:
 
 <p align="center">
   <img src="docs/images/plates.png" width="900" alt="Plates debug view after 1,500 Myr of plate motion, with plate boundaries and velocity arrows">
@@ -179,7 +179,7 @@ Raise High layers in the Climate tab and look along the planet's edge at night o
 
 ### Mantle flow
 
-Turn on Mantle flow in the Terrain tab and convection shapes the plates. They part over rising hot rock (orange), sink over cold rock (blue), and continents gather over the cold. Plumes leave chains of volcanoes (yellow dots) that trail along the motion of their plate:
+Turn on Mantle flow in the Terrain tab's advanced controls and convection shapes the plates. They part over rising hot rock (orange), sink over cold rock (blue), and continents gather over the cold. Plumes leave chains of volcanoes (yellow dots) that trail along the motion of their plate:
 
 <p align="center">
   <img src="docs/images/mantle.png" width="900" alt="Plates debug view with mantle flow: ridges in cyan over hot rock, trenches in red over cold rock, and a chain of volcanoes">
@@ -188,18 +188,22 @@ Turn on Mantle flow in the Terrain tab and convection shapes the plates. They pa
 
 ## Usage
 
-The app opens with a tabbed control rail on the left, the 3D preview in the middle, and derived properties plus export settings on the right. Drag a number left or right to change it in small steps, with Ctrl held in ten times finer ones, or click it to type a value. Sliders marked with a dot differ from their default; double-click a slider to reset it.
+The app opens with a tabbed control rail on the left, the 3D preview in the middle, and derived properties plus export settings on the right. The switch at the top left picks how many controls show. **SIMPLE**, the first choice, has what shapes a planet most. **ADVANCED** adds the rest, including the debug views. The choice is remembered, and it never changes the planet: when a tab leaves out settings that differ from their default, a line below says how many.
+
+Drag a number left or right to change it in small steps, with Ctrl held in ten times finer ones, or click it to type a value. Sliders marked with a dot differ from their default; double-click a slider to reset it.
+
+The full list, advanced controls included:
 
 **Planet:** Distance (AU), Mass (M⊕), stellar metallicity [Fe/H], Axial tilt, Day length, Seed, and Presets.
 
 **Terrain:**
 - **Continents** — Continent scale, number of continents (1-10), size variety (0 = equal sizes, 1 = supercontinent + islands)
 - **Water & erosion** — Water loss (0 = ocean world, 1 = no surface water), river valleys and glaciers (depth, 0 = none), erosion iterations, hydraulic erosion toggle
-- **Tectonic detail** — plate count (0 = auto from mass), Geologic time (Myr of plate motion), mountain height, range width, shape warp, detail, optional surface age override
+- **Mountains and plates** — plate count (0 = auto from mass), Geologic time (Myr of plate motion), mountain height, range width, shape warp, detail, optional surface age override
 
 **Climate:**
 - **Atmosphere** — pressure, gases, dust, haze, high layers, moisture and season
-- **Clouds** — Coverage, Opacity, Detail (0 = raw weather field, 1 = billowed margins and bright cores), Structure (0 = the solver's raw field, 1 = weather systems and cloud regimes, preview and export), Advanced > Thin lift, wind strength and transport
+- **Clouds** — Coverage, Opacity, Detail (0 = raw weather field, 1 = billowed margins and bright cores), Structure (0 = the solver's raw field, 1 = weather systems and cloud regimes, preview and export), Thin lift, wind strength and transport
 - **Storms** — storm count and size
 
 **Look:** sun azimuth and elevation, star color, relief, auroras, night-side development and light color, ring radii and density, lava glow, and per-layer surface and sky toggles.
