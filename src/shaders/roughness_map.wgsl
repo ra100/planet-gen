@@ -100,7 +100,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         r = clamp(r + noise_var, 0.05, 1.0);
     }
 
-    r = mix(r, 0.05, sample_river(params.face, uv).w);
+    r = mix(r, 0.05, lake_cover(sample_river(params.face, uv).w, 0.0, map_pixel(full_res)));
 
     // Write to tile-local index
     let idx = id.y * res + id.x;

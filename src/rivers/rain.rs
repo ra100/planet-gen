@@ -194,7 +194,7 @@ fn shares_at<'a>(finder: &'a mut Finder<'_>, direction: [f32; 3]) -> &'a [(usize
     finder.shares(face, u, v)
 }
 
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+pub(super) fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],

@@ -147,7 +147,7 @@ const WITH_HIGH_LAYERS: bool = true;
 @group(0) @binding(8) var air_transmittance_tex: texture_2d<f32>;
 @group(0) @binding(9) var air_multiple_scattering_tex: texture_2d<f32>;
 @group(0) @binding(10) var air_skylight_tex: texture_2d<f32>;
-// Banks, open water, glacier ice and lakes (rivers.rs).
+// Rivers, glacier ice and lakes (rivers.rs, water_edges.wgsl).
 @group(0) @binding(11) var river_tex: texture_cube<f32>;
 
 // Plates of the terrain (plate_motion.wgsl).
@@ -291,35 +291,69 @@ fn surface_resolution() -> f32 {
     return f32(textureDimensions(height_tex).x);
 }
 
+// The cube face that a direction points through, and its axes.
+struct CubeSide {
+    face: u32,
+    normal: vec3<f32>,
+    axis_u: vec3<f32>,
+    axis_v: vec3<f32>,
+}
+
+fn cube_side(p: vec3<f32>) -> CubeSide {
+    let a = abs(p);
+    let down = vec3<f32>(0.0, -1.0, 0.0);
+    if (a.x >= a.y && a.x >= a.z) {
+        let along = select(-1.0, 1.0, p.x >= 0.0);
+        return CubeSide(select(1u, 0u, p.x >= 0.0), vec3<f32>(along, 0.0, 0.0),
+            vec3<f32>(0.0, 0.0, -along), down);
+    }
+    if (a.y >= a.z) {
+        let along = select(-1.0, 1.0, p.y >= 0.0);
+        return CubeSide(select(3u, 2u, p.y >= 0.0), vec3<f32>(0.0, along, 0.0),
+            vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, along));
+    }
+    let along = select(-1.0, 1.0, p.z >= 0.0);
+    return CubeSide(select(5u, 4u, p.z >= 0.0), vec3<f32>(0.0, 0.0, along),
+        vec3<f32>(along, 0.0, 0.0), down);
+}
+
+// The river map at a place (water_edges.wgsl).
+fn sample_river(direction: vec3<f32>) -> vec4<f32> {
+    let near = textureSampleLevel(river_tex, height_sampler, direction, 0.0);
+    // Most of a planet has no river or lake around.
+    if (all(near == vec4<f32>(0.0))) { return near; }
+    let side = cube_side(direction);
+    let res = f32(textureDimensions(river_tex).x);
+    let face_uv = vec2<f32>(dot(direction, side.axis_u), dot(direction, side.axis_v))
+        / dot(direction, side.normal);
+    let texel = (face_uv * 0.5 + 0.5) * res - 0.5;
+    let base = floor(texel);
+    let weights = water_weights(texel - base);
+    // One filtered tap between the two middle texels, one on each outer texel.
+    let middle = weights[1] + weights[2];
+    let tap_weight = array<vec2<f32>, 3>(weights[0], middle, weights[3]);
+    let tap_place = array<vec2<f32>, 3>(vec2<f32>(-0.5), 0.5 + weights[2] / middle, vec2<f32>(2.5));
+    var sum = vec4<f32>(0.0);
+    for (var j = 0; j < 3; j++) {
+        for (var i = 0; i < 3; i++) {
+            let at = (base + vec2<f32>(tap_place[i].x, tap_place[j].y)) / res * 2.0 - 1.0;
+            sum += tap_weight[i].x * tap_weight[j].y * textureSampleLevel(river_tex, height_sampler,
+                side.normal + side.axis_u * at.x + side.axis_v * at.y, 0.0);
+        }
+    }
+    return clamp(sum, vec4<f32>(0.0), vec4<f32>(1.0));
+}
+
 // Positive cubic B-spline weights remove bilinear grid creases without
 // ringing at coasts. Four filtered taps reconstruct the 4x4 neighborhood;
 // directions outside the current face sample the adjoining cube face.
 fn sample_surface_height(direction: vec3<f32>) -> f32 {
     let p = normalize(direction);
-    let a = abs(p);
-    var face_normal: vec3<f32>;
-    var axis_u: vec3<f32>;
-    var axis_v: vec3<f32>;
-    var face: u32;
-    if (a.x >= a.y && a.x >= a.z) {
-        let sign_x = select(-1.0, 1.0, p.x >= 0.0);
-        face_normal = vec3<f32>(sign_x, 0.0, 0.0);
-        axis_u = vec3<f32>(0.0, 0.0, -sign_x);
-        face = select(1u, 0u, p.x >= 0.0);
-        axis_v = vec3<f32>(0.0, -1.0, 0.0);
-    } else if (a.y >= a.z) {
-        let sign_y = select(-1.0, 1.0, p.y >= 0.0);
-        face_normal = vec3<f32>(0.0, sign_y, 0.0);
-        axis_u = vec3<f32>(1.0, 0.0, 0.0);
-        axis_v = vec3<f32>(0.0, 0.0, sign_y);
-        face = select(3u, 2u, p.y >= 0.0);
-    } else {
-        let sign_z = select(-1.0, 1.0, p.z >= 0.0);
-        face_normal = vec3<f32>(0.0, 0.0, sign_z);
-        axis_u = vec3<f32>(sign_z, 0.0, 0.0);
-        face = select(5u, 4u, p.z >= 0.0);
-        axis_v = vec3<f32>(0.0, -1.0, 0.0);
-    }
+    let side = cube_side(p);
+    let face_normal = side.normal;
+    let axis_u = side.axis_u;
+    let axis_v = side.axis_v;
+    let face = side.face;
     let res = f32(textureDimensions(height_tex).x);
     let face_uv = vec2<f32>(dot(p, axis_u), dot(p, axis_v)) / dot(p, face_normal);
     let tiles = terrain_pages.tiles;
@@ -2841,14 +2875,27 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
 
     // Sample height from pre-computed cubemap
     var height = sample_surface_height(rotated);
-    let is_ocean = height < uniforms.ocean_level;
-    let river = textureSampleLevel(river_tex, height_sampler, rotated, 0.0);
-    let lake = select(0.0, river.a, uniforms.show_water > 0.5 && !is_ocean);
-    if (lake > 0.0 && terrain_pages.tiles > 0u) {
+    var is_ocean = height < uniforms.ocean_level;
+    let river = sample_river(rotated);
+    var lake = 0.0;
+    var stream = vec2<f32>(0.0);
+    if (any(river > vec4<f32>(0.0))) {
         // Fine tiles hold the bumpy ground under a lake; the coarse terrain has
         // its level surface, which decides where the lake is frozen.
-        height = max(mix(height, textureSampleLevel(height_tex, height_sampler, rotated, 0.0).r, lake),
-            uniforms.ocean_level);
+        let level = select(height, textureSampleLevel(height_tex, height_sampler, rotated, 0.0).r,
+            terrain_pages.tiles > 0u);
+        stream = river_cover(river.rg, height - level, angular_pixel_footprint)
+            * vec2<f32>(1.0, 1.0 - river.b);
+        if (uniforms.show_water > 0.5) {
+            lake = lake_cover(river.a, height - level, angular_pixel_footprint);
+            // Lakes cover odd hollows below sea level, but not the shore of the sea.
+            is_ocean = is_ocean && lake <= 0.5;
+            if (is_ocean) {
+                lake = 0.0;
+            } else {
+                height = max(mix(height, level, lake), uniforms.ocean_level);
+            }
+        }
     }
 
     let color_var = snoise(rotated * 8.0 + noise_seed_offset(uniforms.surface_seed, 72u));
@@ -2890,7 +2937,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
             if (rocky_regolith() < 1.0) {
                 surface_color = surface_land_albedo(rotated, uniforms.surface_seed, mean_temp,
                     mean_moisture_local, seasonal_temp_local, terrain_land_height,
-                    relief.x, relief.y, uniforms.ocean_fraction, river.rg);
+                    relief.x, relief.y, uniforms.ocean_fraction, stream);
                 surface_color = surface_sand_seas(surface_color, rotated, uniforms.surface_seed,
                     terrain_land_height, relief.x, uniforms.ocean_fraction, uniforms.rocky_dust);
             }
@@ -2986,7 +3033,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
                 debug_color = surface_land_albedo(rotated, uniforms.surface_seed,
                     mean_t, mean_m, mean_t, terrain_land_height, terrain_slope_value,
                     0.0, uniforms.ocean_fraction,
-                    textureSampleLevel(river_tex, height_sampler, rotated, 0.0).rg);
+                    stream);
             }
             case 5u: {
                 if (is_ocean) {
@@ -3232,7 +3279,7 @@ fn shade_surface(ndc: vec2<f32>, sun_dir: vec3<f32>, s_color: vec3<f32>,
 
     // Compute terrain-perturbed normal (flat for ocean — water surface is smooth)
     var shading_normal: vec3<f32>;
-    if (is_water) {
+    if (is_water || stream.y > 0.5) {
         shading_normal = normal; // Geometric sphere normal — flat water
     } else {
         shading_normal = compute_terrain_normal(rotated, normal, terrain_pixel_footprint / max(normal.z, 0.15));

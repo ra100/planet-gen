@@ -2217,7 +2217,12 @@ fn stage_ocean_mask_faces(
                                     return 1.0;
                                 }
                                 rivers.map_or(0.0, |rivers| {
-                                    rivers.lake_at(face as usize, place(x), place(y))
+                                    rivers.lake_at(
+                                        face as usize,
+                                        place(x),
+                                        place(y),
+                                        coordinator.face_resolution,
+                                    )
                                 })
                             }),
                     );
@@ -4330,6 +4335,8 @@ async fn export_planet(
                     include_str!("shaders/giant.wgsl")
                 ),
                 concat!(
+                    include_str!("shaders/water_edges.wgsl"),
+                    "\n",
                     include_str!("shaders/river_map.wgsl"),
                     "\n",
                     include_str!("shaders/roughness_map.wgsl")
@@ -4360,6 +4367,8 @@ async fn export_planet(
                     include_str!("shaders/giant.wgsl")
                 ),
                 concat!(
+                    include_str!("shaders/water_edges.wgsl"),
+                    "\n",
                     include_str!("shaders/river_map.wgsl"),
                     "\n",
                     include_str!("shaders/albedo_map.wgsl")
@@ -7598,7 +7607,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     include_str!("shaders/giant.wgsl")
                 ),
                 if map.contains("sample_river(") {
-                    include_str!("shaders/river_map.wgsl")
+                    concat!(
+                        include_str!("shaders/water_edges.wgsl"),
+                        "\n",
+                        include_str!("shaders/river_map.wgsl")
+                    )
                 } else {
                     ""
                 },
