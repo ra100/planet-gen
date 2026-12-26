@@ -2,13 +2,13 @@
 //! Usage: cargo run --release --bin perf_bench
 //!
 //! Outputs CSV to stdout with columns:
-//!   resolution, plates_ms, compute_ms, erosion_ms, upload_ms, total_ms
+//!   resolution, plates_ms, compute_ms, upload_ms, total_ms
 //!
 //! Also prints a Quick vs Classified comparison at 768px.
 
 use planet_gen::export::{
     ExportConfig, ExportLayers, ExportTimings, MAX_8K_OWNED_LIVE_BYTES,
-    estimated_export_preflight_bytes_with_erosion, estimated_peak_streaming_bytes,
+    estimated_export_preflight_bytes, estimated_peak_streaming_bytes,
     run_export_with_timings_and_checkpoints,
 };
 use planet_gen::gpu::GpuContext;
@@ -18,16 +18,13 @@ use planet_gen::perf_evidence::{
 use planet_gen::planet::{DerivedProperties, PlanetParams};
 use planet_gen::plates::{PlateGenParams, generate_plates};
 use planet_gen::preview::PreviewRenderer;
-use planet_gen::terrain_compute::{
-    ErosionClimate, ErosionPipeline, TerrainComputePipeline, TerrainGenerationParams,
-};
+use planet_gen::terrain_compute::{TerrainComputePipeline, TerrainGenerationParams};
 use planet_gen::weather::WeatherSnapshot;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const EVIDENCE_ROOT: &str = "target/procedural-terrain-evidence";
-const U2_768_PREVIEW_EROSION_ITERATIONS: u32 = 15;
 const U2_8K_TIMEOUT: Duration = Duration::from_secs(240);
 const U2_8K_MAX_MS: f64 = 240_000.0;
 
@@ -82,12 +79,7 @@ fn report(gpu: &GpuContext, mode: &str, resolution: u32, owned_live_bytes: u64) 
     report.build_fingerprint = sha256(include_bytes!("../../Cargo.lock"));
     report.config_fingerprint = sha256(
         format!(
-            "{PRESET}|resolution={resolution}|seed=42|erosion_iterations={}|export_path={}",
-            if resolution == 768 {
-                U2_768_PREVIEW_EROSION_ITERATIONS
-            } else {
-                25
-            },
+            "{PRESET}|resolution={resolution}|seed=42|export_path={}",
             if resolution == 8192 {
                 "direct-exr-staged-png-no-emission"
             } else {
@@ -135,11 +127,11 @@ fn u2_8k_layers() -> ExportLayers {
     }
 }
 
-fn u2_8k_bounded_ledger(limits: &wgpu::Limits, layers: &ExportLayers) -> Result<u64, String> {
+fn u2_8k_bounded_ledger(layers: &ExportLayers) -> Result<u64, String> {
     if layers.emission {
         return Err("U2 8K does not support legacy emission export".into());
     }
-    estimated_export_preflight_bytes_with_erosion(8192, layers, 25, limits)
+    estimated_export_preflight_bytes(8192, layers)
 }
 
 fn u2_8k_enabled_layers(layers: &ExportLayers) -> String {
@@ -163,9 +155,6 @@ fn record_u2_8k_timings(evidence: &mut CanonicalReport, timings: ExportTimings, 
     evidence.generation_inclusive_ms = timings
         .generation_completed
         .then_some(timings.generation_inclusive_ms);
-    evidence.erosion_inclusive_ms = timings
-        .erosion_completed
-        .then_some(timings.erosion_inclusive_ms);
     if timings.export_completed {
         // The bounded export has no preview upload stage; zero is its completed N/A value.
         evidence.upload_sync_ms = Some(0.0);
@@ -192,21 +181,11 @@ fn u2_8k_artifact(
     outcome: &str,
 ) -> String {
     format!(
-        "mode=8k-cold\nexport_path=direct-exr-staged-png\nenabled_layers={}\nunsupported_legacy=emission\nowned_live_bytes_estimate={bounded_ledger}\ngeneration_inclusive_ms={}\nerosion_inclusive_ms={}\nmeso_erosion_resolution={}\nmeso_erosion_ms={}\ndelta_reconstruction_ms={}\nupload_sync_ms={}\nencode_ms={} (inclusive streamed export)\nio_ms={} (inclusive streamed export; overlaps encode)\ntotal_ms={total_ms}\nresult={outcome}\n",
+        "mode=8k-cold\nexport_path=direct-exr-staged-png\nenabled_layers={}\nunsupported_legacy=emission\nowned_live_bytes_estimate={bounded_ledger}\ngeneration_inclusive_ms={}\nupload_sync_ms={}\nencode_ms={} (inclusive streamed export)\nio_ms={} (inclusive streamed export; overlaps encode)\ntotal_ms={total_ms}\nresult={outcome}\n",
         u2_8k_enabled_layers(layers),
         stage_timing(
             timings.generation_completed,
             timings.generation_inclusive_ms
-        ),
-        stage_timing(timings.erosion_completed, timings.erosion_inclusive_ms),
-        timings
-            .meso_erosion_resolution
-            .map(|resolution| resolution.to_string())
-            .unwrap_or_else(|| "NOT_RUN".into()),
-        stage_timing(timings.meso_erosion_completed, timings.meso_erosion_ms),
-        stage_timing(
-            timings.delta_reconstruction_completed,
-            timings.delta_reconstruction_ms,
         ),
         if timings.export_completed {
             "0 (not applicable: no preview upload)"
@@ -260,15 +239,13 @@ fn terrain_params(params: &PlanetParams, derived: &DerivedProperties) -> Terrain
 fn run_u2_768() {
     let gpu = Arc::new(GpuContext::new().expect("GPU init failed"));
     let compute = TerrainComputePipeline::new(&gpu);
-    let erosion = ErosionPipeline::new(&gpu);
     let preview = PreviewRenderer::new(&gpu);
     let params = PlanetParams::default();
     let derived = DerivedProperties::from_params(&params);
     let plates = plates(&params, &derived);
-    let ocean_level = -1.0 + 2.0 * derived.ocean_fraction;
     let terrain = terrain_params(&params, &derived);
 
-    let mut warmup = compute.generate(
+    let warmup = compute.generate(
         &gpu,
         &plates,
         768,
@@ -287,21 +264,11 @@ fn run_u2_768() {
         terrain.surface_age,
         terrain.continental_scale,
     );
-    if let Err(error) = erosion.erode(
-        &gpu,
-        &mut warmup,
-        U2_768_PREVIEW_EROSION_ITERATIONS,
-        ocean_level,
-        ErosionClimate::default(),
-    ) {
-        eprintln!("warmup erosion failed: {error}");
-        return;
-    }
     let _ = preview.upload_terrain(&gpu, &warmup);
 
     let total = Instant::now();
     let generation = Instant::now();
-    let mut measured = compute.generate(
+    let measured = compute.generate(
         &gpu,
         &plates,
         768,
@@ -321,18 +288,6 @@ fn run_u2_768() {
         terrain.continental_scale,
     );
     let generation_ms = generation.elapsed().as_secs_f64() * 1000.0;
-    let erosion_start = Instant::now();
-    if let Err(error) = erosion.erode(
-        &gpu,
-        &mut measured,
-        U2_768_PREVIEW_EROSION_ITERATIONS,
-        ocean_level,
-        ErosionClimate::default(),
-    ) {
-        eprintln!("measured erosion failed: {error}");
-        return;
-    }
-    let erosion_ms = erosion_start.elapsed().as_secs_f64() * 1000.0;
     let upload_start = Instant::now();
     let _ = preview.upload_terrain(&gpu, &measured);
     gpu.device
@@ -351,7 +306,6 @@ fn run_u2_768() {
         estimated_peak_streaming_bytes(768, 16),
     );
     evidence.generation_inclusive_ms = Some(generation_ms);
-    evidence.erosion_inclusive_ms = Some(erosion_ms);
     evidence.upload_sync_ms = Some(upload_sync_ms);
     evidence.total_ms = Some(total_ms);
     evidence.gate_768_warm = if total_ms <= 1000.0 {
@@ -360,13 +314,11 @@ fn run_u2_768() {
         GateStatus::Fail
     };
     let artifact = format!(
-        "mode=768-warm\nerosion_iterations={U2_768_PREVIEW_EROSION_ITERATIONS}\ngeneration_inclusive_ms={generation_ms}\nerosion_inclusive_ms={erosion_ms}\nupload_sync_ms={upload_sync_ms}\ntotal_ms={total_ms}\n"
+        "mode=768-warm\ngeneration_inclusive_ms={generation_ms}\nupload_sync_ms={upload_sync_ms}\ntotal_ms={total_ms}\n"
     );
     let mut journal = StageJournal::new(&evidence.run_id);
     journal.start("terrain_inclusive");
     journal.complete("terrain_inclusive", generation_ms);
-    journal.start("erosion_inclusive");
-    journal.complete("erosion_inclusive", erosion_ms);
     journal.start("total");
     journal.complete("total", total_ms);
     let journal_artifact = journal.json();
@@ -394,15 +346,14 @@ fn run_u2_8k() {
     let derived = DerivedProperties::from_params(&params);
     let terrain = terrain_params(&params, &derived);
     let layers = u2_8k_layers();
-    let bounded_ledger = u2_8k_bounded_ledger(&gpu.device.limits(), &layers)
-        .expect("U2 8K bounded export configuration is invalid");
+    let bounded_ledger =
+        u2_8k_bounded_ledger(&layers).expect("U2 8K bounded export configuration is invalid");
     let mut evidence = report(&gpu, "8k-cold", 8192, bounded_ledger);
     let config = ExportConfig {
         face_resolution: 8192,
         tile_size: 512,
         output_dir: "target/procedural-terrain-exports".into(),
         planet_name: evidence.run_id.clone(),
-        erosion_iterations: 25,
         river_valleys: 0.0,
         glaciers: 0.0,
         layers,
@@ -451,18 +402,6 @@ fn run_u2_8k() {
     let total_ms = started.elapsed().as_secs_f64() * 1000.0;
     if timings.generation_completed {
         journal.complete("terrain_inclusive", timings.generation_inclusive_ms);
-        journal.start("erosion_inclusive");
-    }
-    if timings.erosion_completed {
-        journal.complete("erosion_inclusive", timings.erosion_inclusive_ms);
-    }
-    if timings.meso_erosion_completed {
-        journal.start("meso_erosion");
-        journal.complete("meso_erosion", timings.meso_erosion_ms);
-    }
-    if timings.delta_reconstruction_completed {
-        journal.start("delta_reconstruction");
-        journal.complete("delta_reconstruction", timings.delta_reconstruction_ms);
     }
     if timings.map_batch_metrics.reached {
         let map_elapsed_ms = timings.map_batch_metrics.elapsed_ms.max(f64::MIN_POSITIVE);
@@ -603,16 +542,13 @@ fn main() {
     }
     let gpu = Arc::new(GpuContext::new().expect("GPU init failed"));
     let terrain_compute = TerrainComputePipeline::new(&gpu);
-    let erosion_pipeline = ErosionPipeline::new(&gpu);
     let preview_renderer = PreviewRenderer::new(&gpu);
 
     let params = PlanetParams::default();
     let derived = DerivedProperties::from_params(&params);
     let effective_ocean = derived.ocean_fraction;
-    let ocean_level = -1.0 + 2.0 * effective_ocean;
 
     let resolutions = [256, 512, 768, 1024, 2048];
-    let erosion_iterations = 25u32;
     let seed = params.seed;
     let warmup_res = 256;
 
@@ -629,25 +565,15 @@ fn main() {
             num_continents: 0,
             continent_size_variety: 0.0,
         });
-        let mut terrain = terrain_compute.generate(
+        let terrain = terrain_compute.generate(
             &gpu, &plates, warmup_res, seed, 1.0, 1.2, 8, 0.5, 2.0, 1.0, 0.10, 1.0, 1.0, 9.81,
             0.85, 0.2, 1.0,
         );
-        if let Err(error) = erosion_pipeline.erode(
-            &gpu,
-            &mut terrain,
-            5,
-            ocean_level,
-            ErosionClimate::default(),
-        ) {
-            eprintln!("warmup erosion failed: {error}");
-            return;
-        }
         let _ = preview_renderer.upload_terrain(&gpu, &terrain);
     }
 
     // CSV header
-    println!("resolution,plates_ms,compute_ms,erosion_ms,upload_ms,total_ms,erosion_per_iter_ms");
+    println!("resolution,plates_ms,compute_ms,upload_ms,total_ms");
 
     for &res in &resolutions {
         eprintln!("Benchmarking {}x{}...", res, res);
@@ -670,37 +596,22 @@ fn main() {
 
         // Compute (terrain generation)
         let t1 = Instant::now();
-        let mut terrain = terrain_compute.generate(
+        let terrain = terrain_compute.generate(
             &gpu, &plates, res, seed, 1.0, 1.2, 8, 0.5, 2.0, 1.0, 0.10, 1.0, 1.0, 9.81, 0.85, 0.2,
             1.0,
         );
         let compute_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
-        // Erosion
-        let t2 = Instant::now();
-        if let Err(error) = erosion_pipeline.erode(
-            &gpu,
-            &mut terrain,
-            erosion_iterations,
-            ocean_level,
-            ErosionClimate::default(),
-        ) {
-            eprintln!("erosion failed at {res}px: {error}");
-            return;
-        }
-        let erosion_ms = t2.elapsed().as_secs_f64() * 1000.0;
-        let erosion_per_iter = erosion_ms / erosion_iterations as f64;
-
         // Upload to cubemap texture
-        let t3 = Instant::now();
+        let t2 = Instant::now();
         let _ = preview_renderer.upload_terrain(&gpu, &terrain);
-        let upload_ms = t3.elapsed().as_secs_f64() * 1000.0;
+        let upload_ms = t2.elapsed().as_secs_f64() * 1000.0;
 
         let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
 
         println!(
-            "{},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1}",
-            res, plates_ms, compute_ms, erosion_ms, upload_ms, total_ms, erosion_per_iter
+            "{},{:.1},{:.1},{:.1},{:.1}",
+            res, plates_ms, compute_ms, upload_ms, total_ms
         );
     }
 
@@ -769,11 +680,10 @@ mod tests {
             "height,albedo,ao,normal,roughness,water_mask,clouds"
         );
 
-        let limits = wgpu::Limits::default();
-        let bounded = u2_8k_bounded_ledger(&limits, &layers).unwrap();
+        let bounded = u2_8k_bounded_ledger(&layers).unwrap();
         assert_eq!(
             bounded,
-            estimated_export_preflight_bytes_with_erosion(8192, &layers, 25, &limits).unwrap()
+            estimated_export_preflight_bytes(8192, &layers).unwrap()
         );
         assert!(bounded <= MAX_8K_OWNED_LIVE_BYTES);
         assert!(bounded < estimated_peak_streaming_bytes(8192, 16));
@@ -784,7 +694,7 @@ mod tests {
             cloud_drivers: false,
             ..layers
         };
-        assert!(u2_8k_bounded_ledger(&limits, &legacy_emission).is_err());
+        assert!(u2_8k_bounded_ledger(&legacy_emission).is_err());
     }
 
     #[test]
@@ -800,23 +710,15 @@ mod tests {
             &mut evidence,
             ExportTimings {
                 generation_inclusive_ms: 1.0,
-                erosion_inclusive_ms: 2.0,
                 export_inclusive_ms: 3.0,
                 generation_completed: true,
-                erosion_completed: true,
                 export_completed: true,
-                meso_erosion_resolution: Some(2048),
-                meso_erosion_ms: 1.5,
-                meso_erosion_completed: true,
-                delta_reconstruction_ms: 0.5,
-                delta_reconstruction_completed: true,
                 ..ExportTimings::default()
             },
             6.0,
         );
         for timing in [
             evidence.generation_inclusive_ms,
-            evidence.erosion_inclusive_ms,
             evidence.upload_sync_ms,
             evidence.encode_ms,
             evidence.io_ms,
@@ -836,16 +738,9 @@ mod tests {
             123,
             ExportTimings {
                 generation_inclusive_ms: 1.0,
-                erosion_inclusive_ms: 2.0,
                 export_inclusive_ms: 3.0,
                 generation_completed: true,
-                erosion_completed: true,
                 export_completed: true,
-                meso_erosion_resolution: Some(2048),
-                meso_erosion_ms: 1.5,
-                meso_erosion_completed: true,
-                delta_reconstruction_ms: 0.5,
-                delta_reconstruction_completed: true,
                 ..ExportTimings::default()
             },
             6.0,
@@ -857,10 +752,6 @@ mod tests {
             "unsupported_legacy=emission",
             "owned_live_bytes_estimate=123",
             "generation_inclusive_ms=1",
-            "erosion_inclusive_ms=2",
-            "meso_erosion_resolution=2048",
-            "meso_erosion_ms=1.5",
-            "delta_reconstruction_ms=0.5",
             "upload_sync_ms=0 (not applicable: no preview upload)",
             "encode_ms=3 (inclusive streamed export)",
             "io_ms=3 (inclusive streamed export; overlaps encode)",
@@ -875,7 +766,6 @@ mod tests {
         let timings = ExportTimings::default();
         record_u2_8k_timings(&mut evidence, timings, 0.01);
         assert_eq!(evidence.generation_inclusive_ms, None);
-        assert_eq!(evidence.erosion_inclusive_ms, None);
         assert_eq!(evidence.upload_sync_ms, None);
         assert_eq!(evidence.encode_ms, None);
         assert_eq!(evidence.io_ms, None);
@@ -884,7 +774,6 @@ mod tests {
         let artifact = u2_8k_artifact(&u2_8k_layers(), 123, timings, 0.01, "preflight failed");
         for field in [
             "generation_inclusive_ms=NOT_RUN",
-            "erosion_inclusive_ms=NOT_RUN",
             "upload_sync_ms=NOT_RUN",
             "encode_ms=NOT_RUN",
             "io_ms=NOT_RUN",
@@ -906,7 +795,6 @@ mod tests {
             1.5,
         );
         assert_eq!(evidence.generation_inclusive_ms, Some(1.0));
-        assert_eq!(evidence.erosion_inclusive_ms, None);
         assert_eq!(evidence.upload_sync_ms, None);
         assert_eq!(evidence.encode_ms, None);
         assert_eq!(evidence.io_ms, None);

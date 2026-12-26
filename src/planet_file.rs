@@ -54,7 +54,6 @@ pub struct PlanetFile {
     pub water_loss: f32,
     pub climate_moisture: f32,
     pub season: f32,
-    pub erosion_iterations: u32,
     pub light_azimuth: f32,
     pub light_elevation: f32,
     /// Exposure of the picture in stops; it brightens what the star lights.
@@ -72,7 +71,6 @@ pub struct PlanetFile {
     pub show_cloud_shadows: bool,
     pub show_wind_effects: bool,
     pub show_cities: bool,
-    pub show_erosion: bool,
     // Advanced terrain tweaks
     pub mountain_scale: f32,
     pub boundary_width: f32,
@@ -186,7 +184,6 @@ impl Default for PlanetFile {
             water_loss: 0.5,
             climate_moisture: 1.0,
             season: 0.5,
-            erosion_iterations: 25,
             // Sun ahead and to the right: most of the visible side is lit.
             light_azimuth: DEFAULT_LIGHT_AZIMUTH,
             light_elevation: DEFAULT_LIGHT_ELEVATION,
@@ -202,7 +199,6 @@ impl Default for PlanetFile {
             show_cloud_shadows: true,
             show_wind_effects: true,
             show_cities: true,
-            show_erosion: false,
             mountain_scale: 1.0,
             boundary_width: 0.10,
             warp_strength: 1.0,
@@ -588,6 +584,18 @@ mod tests {
     }
 
     #[test]
+    fn planets_saved_with_the_former_hydraulic_erosion_still_load() {
+        let json = r#"{
+            "format": "planet-gen",
+            "version": 3,
+            "seed": 7,
+            "erosion_iterations": 40,
+            "show_erosion": true
+        }"#;
+        assert_eq!(checked_load(json).unwrap().seed, 7);
+    }
+
+    #[test]
     fn missing_fields_get_factory_defaults() {
         let json = r#"{
             "format": "planet-gen",
@@ -597,7 +605,6 @@ mod tests {
         let file = checked_load(json).unwrap();
         assert_eq!(file.star_distance_au, 2.7);
         // Spot-check defaults that would be wrong as silent zeros.
-        assert!(!file.show_erosion);
         assert!(file.show_clouds);
         assert_eq!(file.star_temperature_k, star::SUN_TEMPERATURE_K);
         assert_eq!(file.ring_tilt, 15.0);

@@ -59,6 +59,12 @@ behaviour).
 - Changes that keep the seed bring the rivers back sooner, by a quarter on a desktop
   processor and more in the browser. A change stops river work that it outdates.
 
+### Removed
+
+- Hydraulic erosion, an advanced switch in the Terrain tab that was off at first. Rivers,
+  glaciers and gullies shape the land now; it only added short scratches to height maps.
+  Planets saved with it still open, and look as they do with the switch off.
+
 ### Fixed
 
 - Double-clicking a slider or its name resets it, as the help says; only the number

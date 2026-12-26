@@ -96,10 +96,6 @@ impl StageJournal {
                 "device_setup",
                 "terrain_inclusive",
                 "terrain_readback",
-                "erosion_inclusive",
-                "erosion_readback",
-                "meso_erosion",
-                "delta_reconstruction",
                 "map_gpu_readback",
                 "layer_staging",
                 "equirect_projection",
@@ -274,7 +270,6 @@ pub struct CanonicalReport {
     pub build_fingerprint: String,
     pub config_fingerprint: String,
     pub generation_inclusive_ms: Option<f64>,
-    pub erosion_inclusive_ms: Option<f64>,
     pub upload_sync_ms: Option<f64>,
     pub encode_ms: Option<f64>,
     pub io_ms: Option<f64>,
@@ -301,7 +296,6 @@ impl CanonicalReport {
             build_fingerprint: "NOT_RUN".into(),
             config_fingerprint: "NOT_RUN".into(),
             generation_inclusive_ms: None,
-            erosion_inclusive_ms: None,
             upload_sync_ms: None,
             encode_ms: None,
             io_ms: None,
@@ -370,21 +364,14 @@ impl CanonicalReport {
     fn required_measurements(&self) -> Vec<Option<f64>> {
         let shared = [
             self.generation_inclusive_ms,
-            self.erosion_inclusive_ms,
             self.upload_sync_ms,
             self.total_ms,
         ];
         match self.acceptance_profile {
             AcceptanceProfile::Warm768 => shared.to_vec(),
-            AcceptanceProfile::All | AcceptanceProfile::Cold8k => [
-                shared[0],
-                shared[1],
-                shared[2],
-                self.encode_ms,
-                self.io_ms,
-                shared[3],
-            ]
-            .to_vec(),
+            AcceptanceProfile::All | AcceptanceProfile::Cold8k => {
+                [shared[0], shared[1], self.encode_ms, self.io_ms, shared[2]].to_vec()
+            }
         }
     }
 
@@ -399,7 +386,6 @@ impl CanonicalReport {
         ]
         .contains(&GateStatus::Fail)
             || self.generation_inclusive_ms.is_some()
-            || self.erosion_inclusive_ms.is_some()
             || self.upload_sync_ms.is_some()
             || self.encode_ms.is_some()
             || self.io_ms.is_some()
@@ -436,7 +422,7 @@ impl CanonicalReport {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "{{\"preset\":\"{PRESET}\",\"run_id\":\"{}\",\"seed\":{},\"repetition\":{},\"adapter\":\"{}\",\"build_fingerprint\":\"{}\",\"config_fingerprint\":\"{}\",\"timing_ms\":{{\"generation_inclusive\":{},\"erosion_inclusive\":{},\"upload_sync\":{},\"encode\":{},\"io\":{},\"total\":{}}},\"memory_bytes\":{{\"owned_live\":{},\"rss\":{}}},\"limits\":{{\"max_buffer_size\":{},\"max_storage_buffer_binding_size\":{},\"max_texture_dimension_2d\":{}}},\"gates\":{{\"warm_768\":\"{}\",\"cold_8k\":\"{}\",\"owned_bytes\":\"{}\",\"rss\":\"{}\"}},\"artifacts\":{{{artifacts}}},\"completion\":\"{completion}\"}}",
+            "{{\"preset\":\"{PRESET}\",\"run_id\":\"{}\",\"seed\":{},\"repetition\":{},\"adapter\":\"{}\",\"build_fingerprint\":\"{}\",\"config_fingerprint\":\"{}\",\"timing_ms\":{{\"generation_inclusive\":{},\"upload_sync\":{},\"encode\":{},\"io\":{},\"total\":{}}},\"memory_bytes\":{{\"owned_live\":{},\"rss\":{}}},\"limits\":{{\"max_buffer_size\":{},\"max_storage_buffer_binding_size\":{},\"max_texture_dimension_2d\":{}}},\"gates\":{{\"warm_768\":\"{}\",\"cold_8k\":\"{}\",\"owned_bytes\":\"{}\",\"rss\":\"{}\"}},\"artifacts\":{{{artifacts}}},\"completion\":\"{completion}\"}}",
             json_escape(&self.run_id),
             self.seed,
             self.repetition,
@@ -444,7 +430,6 @@ impl CanonicalReport {
             json_escape(&self.build_fingerprint),
             json_escape(&self.config_fingerprint),
             value(self.generation_inclusive_ms),
-            value(self.erosion_inclusive_ms),
             value(self.upload_sync_ms),
             value(self.encode_ms),
             value(self.io_ms),
