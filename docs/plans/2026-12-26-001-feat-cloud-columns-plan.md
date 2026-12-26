@@ -1,7 +1,7 @@
 ---
 title: Clouds drawn once per view, then lit in three dimensions
 type: feat
-status: active
+status: completed
 date: 2026-12-26
 origin: R's request of 2026-12-26 (faster, finer and more realistic clouds)
 ---
