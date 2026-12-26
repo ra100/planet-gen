@@ -875,7 +875,7 @@ fn lake_share(lakes: &[f32], shares: &[(usize, f32)]) -> Option<(f32, f32)> {
             share += weight;
         }
     }
-    (share > 0.0).then(|| (surface / share, share))
+    (share > 0.0).then_some((surface / share, share))
 }
 
 /// Places of the points once those along rivers have moved onto smooth lines,
