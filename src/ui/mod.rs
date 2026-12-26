@@ -17,12 +17,14 @@
 //!        self.needs_render = true; // or needs_terrain / invalidate_weather
 //!    }
 //!    ```
-//!    The row provides units, the modified dot, and double-click reset.
+//!    The row provides units, a number box to drag or type in, the modified
+//!    dot, and double-click reset.
 //! 4. If it is a view mode or export layer, add one row to `VIEW_MODES` /
 //!    `EXPORT_LAYERS` in `app.rs` — those tables drive header chips, HUD
 //!    badges, summaries, and texture-slot selection from a single source.
 
 pub mod input;
+pub mod number_box;
 pub mod theme;
 pub mod widgets;
 

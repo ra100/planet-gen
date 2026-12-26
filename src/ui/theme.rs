@@ -181,7 +181,8 @@ pub fn apply(ctx: &egui::Context) {
     w.active.bg_fill = ACCENT_DEEP;
     w.active.weak_bg_fill = accent_alpha(46);
     w.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    w.active.fg_stroke = Stroke::new(1.0_f32, ACCENT_INK);
+    // Light text: a pressed button or dragged number has a dark amber tint.
+    w.active.fg_stroke = Stroke::new(1.0_f32, TEXT);
     w.active.corner_radius = CornerRadius::same(3);
 
     w.open.weak_bg_fill = OPEN_BG;

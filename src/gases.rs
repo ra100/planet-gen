@@ -9,6 +9,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::ui::number_box::format_number;
+
 /// Mean molar mass of Earth's air, in g/mol.
 const EARTH_MOLAR_MASS: f32 = 28.97;
 /// Earth's partial pressure of oxygen, in bar.
@@ -434,8 +436,8 @@ pub fn format_share(share: f64) -> String {
     match share {
         share if share <= 0.0 => "0%".to_owned(),
         share if share < 0.001 => format!("{:.0} ppm", (share * 1.0e6).max(1.0)),
-        share if share < 0.1 => format!("{:.2}%", share * 100.0),
-        share => format!("{:.1}%", share * 100.0),
+        share if share < 0.1 => format!("{}%", format_number(share * 100.0, 2)),
+        share => format!("{}%", format_number(share * 100.0, 1)),
     }
 }
 
@@ -546,6 +548,7 @@ mod tests {
         assert_eq!(parse_share("much"), None);
         assert_eq!(format_share(0.0004), "400 ppm");
         assert_eq!(format_share(0.78), "78.0%");
+        assert_eq!(format_share(0.7808), "78.08%");
     }
 
     #[test]

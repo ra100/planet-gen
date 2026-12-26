@@ -17,9 +17,13 @@ behaviour).
   Planets without a magnetic field, like MARS, glow in patches.
 - High layers: a slider in the Climate tab adds airglow, night-shining clouds, high
   dust on MARS, and the upper haze of VENUS and TITAN
+- Drag any number left or right to change it in small steps, as in Blender or DaVinci
+  Resolve. Hold Ctrl for ten times finer steps, or click to type. A typed value counts
+  once you press Enter or click elsewhere, and Escape drops it.
 
 ### Changed
 
+- Sliders, numbers and names line up in columns.
 - Clouds draw about twice as fast while the planet turns, and faster still while only
   the light moves.
 - Airless worlds are lit by Hapke's model with values measured on the Moon and
@@ -30,6 +34,8 @@ behaviour).
 
 ### Fixed
 
+- Double-clicking a slider or its name resets it, as the help says; only the number
+  did before. The number stays readable while you drag it.
 - Dry plains, as on DESERT, no longer have short dashes of glacier lakes.
 - The ice on lakes has a smooth edge when you zoom in close.
 
