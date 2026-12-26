@@ -851,21 +851,11 @@ fn cloud_detail_multipliers(noise: CloudDetailNoise, mass: vec4<f32>) -> vec3<f3
 // and the sun then read each column they pass, so that clouds hide and shade
 // each other and the ground.
 
-// Top of the clouds along one ray and where the ray leaves them.
-struct CloudSpan {
-    front_z: f32,
-    back_z: f32,
-}
-
-fn cloud_span(ndc: vec2<f32>) -> CloudSpan {
-    let r2 = dot(ndc, ndc);
-    let surface_z = sqrt(max(1.0 - r2, 0.0));
-    let hit = r2 < 1.0;
-    let above = normalize(vec3<f32>(ndc, select(0.0001, surface_z, hit)));
-    let top_km = sample_weather_cube(weather_geometry_tex, (uniforms.rotation * vec4<f32>(above, 0.0)).xyz).a;
-    let radius = 1.0 + top_km / max(uniforms.planet_radius_km, 1.0);
-    let front = sqrt(max(radius * radius - r2, 0.0));
-    return CloudSpan(front, select(-front, surface_z, hit));
+// Distance from the planet's centre, in planet radii, at which a pixel looks
+// up its column: close below the top of the clouds, where its ray enters them.
+fn cloud_column_radius(direction: vec3<f32>) -> f32 {
+    let top_km = sample_weather_cube(weather_geometry_tex, direction).a;
+    return 1.0 + 0.94 * top_km / max(uniforms.planet_radius_km, 1.0);
 }
 
 // World direction whose column stands for all clouds along the ray: that of
@@ -891,12 +881,8 @@ struct CloudColumn3d {
 
 // The column over a point of the surface, averaged over 2^level pixels.
 fn cloud_column_over(direction: vec3<f32>, level: f32) -> CloudColumn3d {
-    // A pixel holds the column where its ray enters the clouds, which lies
-    // nearer to the disk's centre than the ground behind it.
-    let top_km = sample_weather_cube(weather_geometry_tex, direction).a;
-    let entry_km = top_km * (1.0 - 0.5 / f32(CLOUD_RAY_SAMPLES));
     let view = (vec4<f32>(direction, 0.0) * uniforms.rotation).xyz;
-    let pixel = cloud_column_pixel(view.xy * (1.0 + entry_km / max(uniforms.planet_radius_km, 1.0)));
+    let pixel = cloud_column_pixel(view.xy * cloud_column_radius(direction));
     let uv = pixel / vec2<f32>(textureDimensions(cloud_column_depth_tex));
     let depth = textureSampleLevel(cloud_column_depth_tex, height_sampler, uv, level).rgb;
     // Most of the sky is clear, and there the heights don't matter.
@@ -913,9 +899,14 @@ struct CloudColumns {
 fn fs_cloud_columns(in: VertexOutput) -> CloudColumns {
     let ndc = ((in.uv - 0.5) * 2.0 / 0.85 - vec2<f32>(uniforms.pan_x, uniforms.pan_y)) / uniforms.zoom;
     let footprint = cloud_sphere_pixel_footprint(ndc, dpdx(ndc), dpdy(ndc));
-    let span = cloud_span(ndc);
-    if (span.front_z <= 0.0) { return CloudColumns(vec4<f32>(0.0), vec4<f32>(0.0)); }
-    let direction = cloud_column_direction(ndc, span.front_z, span.back_z);
+    // The place on the cloud tops behind the pixel. Rays that miss the ground
+    // follow the same rule, or clouds would jump at the planet's edge.
+    let r2 = dot(ndc, ndc);
+    let ground = normalize(vec3<f32>(ndc, sqrt(max(1.0 - r2, 0.0))));
+    let radius = cloud_column_radius((uniforms.rotation * vec4<f32>(ground, 0.0)).xyz);
+    if (r2 > (radius + 0.01) * (radius + 0.01)) { return CloudColumns(vec4<f32>(0.0), vec4<f32>(0.0)); }
+    let place = normalize(vec3<f32>(ndc, sqrt(max(radius * radius - r2, 0.0))));
+    let direction = (uniforms.rotation * vec4<f32>(place, 0.0)).xyz;
     let cloud = cloud_synthesis_cloud(direction, footprint);
     var noise = CloudDetailNoise(vec3<f32>(0.0), 1.0, 0.0, vec3<f32>(0.0));
     // Billows erode only what is left of the solver's own field.
@@ -2452,6 +2443,9 @@ fn shade_planet(in: VertexOutput) -> vec4<f32> {
     return vec4<f32>(body.rgb * (1.0 - ring.alpha) + ring_tm, body.a);
 }
 
+// Rays averaged in a pixel on the planet's edge.
+const EDGE_RAYS: u32 = 4u;
+
 fn shade_body(in: VertexOutput) -> vec4<f32> {
     let pan = vec2<f32>(uniforms.pan_x, uniforms.pan_y);
     let ndc = ((in.uv - 0.5) * 2.0 / 0.85 - pan) / uniforms.zoom;
@@ -2502,21 +2496,39 @@ fn shade_body(in: VertexOutput) -> vec4<f32> {
     // Outside the planet's edge only stars lie behind the clouds and air.
     // Limb and disk share one volume composite, which is slow to compile.
     let stars = starfield(ndc, sun_dir, s_color);
-    var color = stars;
-    var surface_z = -1.0;
+    var surface = stars;
     var cloud_radius = visible_cloud_top;
-    if (hit_planet) {
-        color = shade_surface(ndc, sun_dir, s_color, angular_pixel_footprint, terrain_pixel_footprint);
+    // At the edge a pixel shows ground, cloud tops and air side by side, and
+    // one ray would pick one of them: a saw-tooth. Average a few rays there.
+    let r = sqrt(r2);
+    // Width of the square pixel across the edge.
+    let width = pixel_width * (abs(ndc.x) + abs(ndc.y)) / max(r, 0.5);
+    let at_edge = VIEW == 0u && (has_atm || visible_cloud_top > 1.0)
+        && r > 1.0 - 0.5 * width && r < visible_cloud_top + 0.5 * width;
+    if (hit_planet || (at_edge && r < 1.0 + 0.5 * width)) {
+        let ground = ndc * min(1.0, 0.99999 / max(r, 0.5));
+        surface = shade_surface(ground, sun_dir, s_color, angular_pixel_footprint, terrain_pixel_footprint);
         if (VIEW != 0u) {
-            return vec4<f32>(color, 1.0);
+            return vec4<f32>(surface, 1.0);
         }
-        surface_z = sqrt(max(1.0 - r2, 0.0));
-        let rotated = (uniforms.rotation * vec4<f32>(normalize(vec3<f32>(ndc, sqrt(1.0 - r2))), 0.0)).xyz;
+        let rotated = (uniforms.rotation * vec4<f32>(normalize(vec3<f32>(ground, sqrt(1.0 - dot(ground, ground)))), 0.0)).xyz;
         let geometry = sample_weather_cube(weather_geometry_tex, rotated);
         cloud_radius = 1.0 + geometry.a / max(uniforms.planet_radius_km, 1.0);
     }
+    var color = surface;
     if (VIEW == 0u) {
-        color = composite_volumes(color, ndc, surface_z, cloud_radius, sun_dir, angular_pixel_footprint);
+        let rays = select(1u, EDGE_RAYS, at_edge);
+        color = vec3<f32>(0.0);
+        for (var i = 0u; i < rays; i++) {
+            // Across the edge, where the picture changes.
+            let shift = ((f32(i) + 0.5) / f32(rays) - 0.5) * width;
+            let ray = ndc * (1.0 + shift / max(r, 0.5));
+            let ray2 = dot(ray, ray);
+            let hit = ray2 < 1.0;
+            color += composite_volumes(select(stars, surface, hit), ray, select(-1.0, sqrt(max(1.0 - ray2, 0.0)), hit),
+                cloud_radius, sun_dir, angular_pixel_footprint);
+        }
+        color /= f32(rays);
         if (WITH_HAZE) {
             color = composite_haze(color, ndc, sun_dir, s_color);
         }
