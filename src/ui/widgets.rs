@@ -1,13 +1,18 @@
 //! The control grammar of the instrument-panel UI.
 //!
 //! Every authoring control is one call: `slider_row` / `int_row` / `angle_row`
-//! / `toggle_row` return whether the value changed, and render units, a
-//! modified-vs-default dot, and double-click-to-reset for free. Adding a new
+//! / `toggle_row` return whether the value changed, and render units, a number
+//! box to drag or type in, a modified-vs-default dot, and double-click-to-reset
+//! for free. Adding a new
 //! parameter to the app = one row here + its existing uniform mapping.
 
 use eframe::egui::{self, Align, Color32, Frame, Layout, RichText, Stroke, text::LayoutJob};
 
+use std::ops::RangeInclusive;
+
+use super::number_box::{self, NumberBox, Steps};
 use super::theme;
+use crate::gases;
 
 /// Parameters for one slider/toggle row (single source of truth per control).
 #[derive(Clone, Copy)]
@@ -71,26 +76,149 @@ fn param_label(label: &str, modified: bool) -> LayoutJob {
     job
 }
 
+/// Least width of a number box, so that labels line up below each other.
+const NUMBER_WIDTH: f32 = 60.0;
+/// The same next to an AUTO box, which leaves less room.
+const NUMBER_WIDTH_AUTO: f32 = 40.0;
+
+/// Lays out one control line, centred on the height of its number box. Plain
+/// `horizontal` starts out lower and leaves the slider above the text.
+pub fn control_line<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let text = ui.text_style_height(&egui::TextStyle::Button);
+    let height = (text + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y);
+    let size = egui::vec2(ui.available_width(), height);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), content)
+        .inner
+}
+
+/// What a drag, a typed number or a double-click did to a row.
+#[derive(Clone, Copy, PartialEq)]
+enum RowEdit {
+    None,
+    Changed,
+    /// Double-clicked: back to the default.
+    Reset,
+}
+
+/// The parts of a slider row that do not depend on the kind of value.
+struct Row<'a> {
+    range: RangeInclusive<f64>,
+    steps: Steps,
+    log: bool,
+    label: egui::WidgetText,
+    tip: &'a str,
+    number_width: f32,
+}
+
+/// Slider, number box and label in one line. The slider sweeps the range, the
+/// box makes small steps (see [`number_box`]).
+fn slider_and_number(
+    ui: &mut egui::Ui,
+    value: &mut f64,
+    row: Row,
+    format: impl Fn(f64) -> String,
+    parse: impl Fn(&str) -> Option<f64>,
+) -> RowEdit {
+    let Row {
+        range,
+        steps,
+        log,
+        label,
+        tip,
+        number_width,
+    } = row;
+    control_line(ui, |ui| {
+        ui.spacing_mut().interact_size.x = number_width;
+        let mut slider = egui::Slider::new(value, range.clone())
+            .show_value(false)
+            // Showing a slider must not change a planet: URANUS tilts 97.8°.
+            .clamping(egui::SliderClamping::Edits)
+            .logarithmic(log);
+        if matches!(steps, Steps::Whole { .. }) {
+            slider = slider.integer();
+        }
+        let slider = ui.add(slider).on_hover_text(tip);
+        let NumberBox {
+            response: number,
+            changed: number_changed,
+        } = number_box::number_box(ui, value, range, steps, format, parse);
+        let number = number_box::hint(number, tip);
+        let label = ui
+            .add(
+                egui::Label::new(label)
+                    .selectable(false)
+                    .sense(egui::Sense::click()),
+            )
+            .on_hover_text(tip);
+
+        // A slider reports drags only, so its double-click is read directly.
+        let slider_double_clicked = slider.contains_pointer()
+            && ui.input(|input| {
+                input
+                    .pointer
+                    .button_double_clicked(egui::PointerButton::Primary)
+            });
+        if slider_double_clicked || number.double_clicked() || label.double_clicked() {
+            // The first of the two clicks opened the box for typing.
+            number_box::stop_typing(ui, number.id);
+            RowEdit::Reset
+        } else if slider.changed() || number_changed {
+            RowEdit::Changed
+        } else {
+            RowEdit::None
+        }
+    })
+}
+
+/// [`slider_and_number`] with the units and look of a [`Param`].
+fn param_row(
+    ui: &mut egui::Ui,
+    value: &mut f64,
+    range: RangeInclusive<f64>,
+    modified: bool,
+    p: Param,
+    number_width: f32,
+) -> RowEdit {
+    slider_and_number(
+        ui,
+        value,
+        Row {
+            steps: Steps::over(&range, p.digits, p.log),
+            range,
+            log: p.log,
+            label: param_label(p.label, modified).into(),
+            tip: p.tip,
+            number_width,
+        },
+        |value| format!("{}{}", number_box::format_number(value, p.digits), p.suffix),
+        |text| number_box::parse_number(text, p.suffix),
+    )
+}
+
+fn widen(range: &RangeInclusive<f32>) -> RangeInclusive<f64> {
+    f64::from(*range.start())..=f64::from(*range.end())
+}
+
 /// Float slider with units, modified dot, double-click reset. Returns changed.
 pub fn slider_row(
     ui: &mut egui::Ui,
     value: &mut f32,
-    range: std::ops::RangeInclusive<f32>,
+    range: RangeInclusive<f32>,
     p: Param,
 ) -> bool {
     let modified = is_modified(*value, p.default);
-    let slider = egui::Slider::new(value, range)
-        // Showing a slider must not change a planet: URANUS tilts 97.8°.
-        .clamping(egui::SliderClamping::Edits)
-        .logarithmic(p.log)
-        .text(param_label(p.label, modified))
-        .custom_formatter(move |v, _| format!("{:.*}{}", p.digits, v, p.suffix));
-    let response = ui.add(slider).on_hover_text(p.tip);
-    if response.double_clicked() && modified {
-        *value = p.default;
-        return true;
+    let mut shown = f64::from(*value);
+    match param_row(ui, &mut shown, widen(&range), modified, p, NUMBER_WIDTH) {
+        RowEdit::None => false,
+        RowEdit::Changed => {
+            *value = shown as f32;
+            true
+        }
+        RowEdit::Reset => {
+            *value = p.default;
+            modified
+        }
     }
-    response.changed()
 }
 
 /// Slider over a physics-derived value: shows the model's `auto` value while
@@ -100,11 +228,11 @@ pub fn override_row(
     ui: &mut egui::Ui,
     value: &mut Option<f32>,
     auto: f32,
-    range: std::ops::RangeInclusive<f32>,
+    range: RangeInclusive<f32>,
     p: Param,
 ) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
+    control_line(ui, |ui| {
         let mut is_auto = value.is_none();
         if ui
             .checkbox(
@@ -117,65 +245,133 @@ pub fn override_row(
             *value = if is_auto { None } else { Some(auto) };
             changed = true;
         }
-        let mut shown = value.unwrap_or(auto).clamp(*range.start(), *range.end());
-        let slider = egui::Slider::new(&mut shown, range)
-            .logarithmic(p.log)
-            .text(param_label(p.label, value.is_some()))
-            .custom_formatter(move |v, _| format!("{:.*}{}", p.digits, v, p.suffix));
-        let response = ui.add(slider).on_hover_text(p.tip);
-        if response.double_clicked() && value.is_some() {
-            *value = None;
-            changed = true;
-        } else if response.changed() {
-            *value = Some(shown);
-            changed = true;
+        let mut shown = f64::from(value.unwrap_or(auto).clamp(*range.start(), *range.end()));
+        match param_row(
+            ui,
+            &mut shown,
+            widen(&range),
+            value.is_some(),
+            p,
+            NUMBER_WIDTH_AUTO,
+        ) {
+            RowEdit::None => {}
+            RowEdit::Changed => {
+                *value = Some(shown as f32);
+                changed = true;
+            }
+            RowEdit::Reset => {
+                changed |= value.is_some();
+                *value = None;
+            }
         }
     });
     changed
 }
 
 /// Integer slider variant. Returns changed.
-pub fn int_row(
-    ui: &mut egui::Ui,
-    value: &mut i32,
-    range: std::ops::RangeInclusive<i32>,
-    p: Param,
-) -> bool {
+pub fn int_row(ui: &mut egui::Ui, value: &mut i32, range: RangeInclusive<i32>, p: Param) -> bool {
     let modified = is_modified(*value as f32, p.default);
-    let slider = egui::Slider::new(value, range)
-        .clamping(egui::SliderClamping::Edits)
-        .text(param_label(p.label, modified));
-    let response = ui.add(slider).on_hover_text(p.tip);
-    if response.double_clicked() && modified {
-        *value = p.default as i32;
-        return true;
+    let mut shown = f64::from(*value);
+    let range = f64::from(*range.start())..=f64::from(*range.end());
+    let edit = slider_and_number(
+        ui,
+        &mut shown,
+        Row {
+            steps: Steps::Whole {
+                span: range.end() - range.start(),
+            },
+            range,
+            log: false,
+            label: param_label(p.label, modified).into(),
+            tip: p.tip,
+            number_width: NUMBER_WIDTH,
+        },
+        |value| format!("{value:.0}"),
+        |text| number_box::parse_number(text, "").map(f64::round),
+    );
+    match edit {
+        RowEdit::None => false,
+        RowEdit::Changed => {
+            *value = shown.round() as i32;
+            true
+        }
+        RowEdit::Reset => {
+            *value = p.default as i32;
+            modified
+        }
     }
-    response.changed()
 }
 
 /// Slider over a radians-stored angle, displayed in degrees. Returns changed.
 pub fn angle_row(
     ui: &mut egui::Ui,
     radians: &mut f32,
-    range_deg: std::ops::RangeInclusive<f32>,
+    range_deg: RangeInclusive<f32>,
     p: Param,
 ) -> bool {
-    let mut deg = radians.to_degrees();
-    let default_deg = p.default.to_degrees();
-    let modified = is_modified(deg, default_deg);
-    let slider = egui::Slider::new(&mut deg, range_deg)
-        .text(param_label(p.label, modified))
-        .custom_formatter(|v, _| format!("{v:.0}°"));
-    let response = ui.add(slider).on_hover_text(p.tip);
-    if response.double_clicked() && modified {
-        *radians = p.default;
-        return true;
+    let p = p.with(0, "°");
+    let modified = is_modified(radians.to_degrees(), p.default.to_degrees());
+    let mut deg = f64::from(radians.to_degrees());
+    match param_row(ui, &mut deg, widen(&range_deg), modified, p, NUMBER_WIDTH) {
+        RowEdit::None => false,
+        RowEdit::Changed => {
+            *radians = (deg as f32).to_radians();
+            true
+        }
+        RowEdit::Reset => {
+            *radians = p.default;
+            modified
+        }
     }
-    if response.changed() {
-        *radians = deg.to_radians();
-        return true;
+}
+
+/// Logarithmic slider over a gas's share of the air. Returns changed.
+pub fn share_row(
+    ui: &mut egui::Ui,
+    share: &mut f32,
+    range: RangeInclusive<f32>,
+    label: &str,
+    tip: &str,
+) -> bool {
+    let range = widen(&range);
+    let mut shown = f64::from(*share);
+    let edit = slider_and_number(
+        ui,
+        &mut shown,
+        Row {
+            // Four decimals allow steps down to 1 ppm.
+            steps: Steps::over(&range, 4, true),
+            range,
+            log: true,
+            label: RichText::new(label).color(theme::TEXT).into(),
+            tip,
+            number_width: NUMBER_WIDTH,
+        },
+        gases::format_share,
+        gases::parse_share,
+    );
+    if edit == RowEdit::Changed {
+        *share = shown as f32;
     }
-    false
+    edit == RowEdit::Changed
+}
+
+/// Number box for a random seed: one seed per step. Returns changed.
+pub fn seed_box(ui: &mut egui::Ui, seed: &mut u32, tip: &str) -> bool {
+    let mut shown = f64::from(*seed);
+    let NumberBox { response, changed } = number_box::number_box(
+        ui,
+        &mut shown,
+        0.0..=f64::from(u32::MAX),
+        Steps::Whole { span: 0.0 },
+        |value| format!("{value:.0}"),
+        |text| number_box::parse_number(text, "").map(f64::round),
+    );
+    number_box::hint(response, tip);
+    if changed {
+        *seed = shown as u32;
+    }
+    changed
 }
 
 /// Checkbox row with full-strength label. Returns changed.
@@ -412,6 +608,52 @@ mod tests {
             });
         });
         assert_eq!((tilt, plates, changed), (97.8, 90, false));
+    }
+
+    /// The value of a slider row after a double-click at `x`, and the number
+    /// of times the row reported a change afterwards.
+    fn double_clicked_row(x: f32) -> (f32, usize) {
+        let ctx = egui::Context::default();
+        let at = egui::pos2(x, 19.0);
+        let mut value = 0.8f32;
+        let mut later_changes = 0;
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frames = [
+            vec![egui::Event::PointerMoved(at)],
+            vec![button(true)],
+            vec![button(false)],
+            vec![button(true)],
+            vec![button(false)],
+            vec![],
+            vec![],
+        ];
+        for (frame, events) in frames.into_iter().enumerate() {
+            let input = egui::RawInput {
+                time: Some(frame as f64 * 0.05),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let param = Param::new("Size variety", "tip", 0.25);
+                    let changed = slider_row(ui, &mut value, 0.0..=1.0, param);
+                    later_changes += usize::from(changed && frame > 4);
+                });
+            });
+        }
+        (value, later_changes)
+    }
+
+    #[test]
+    fn a_double_click_anywhere_on_a_row_resets_it() {
+        for (part, x) in [("slider", 60.0), ("number", 140.0), ("label", 200.0)] {
+            assert_eq!(double_clicked_row(x), (0.25, 0), "{part}");
+        }
     }
 
     #[test]

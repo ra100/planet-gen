@@ -188,7 +188,7 @@ Turn on Mantle flow in the Terrain tab and convection shapes the plates. They pa
 
 ## Usage
 
-The app opens with a tabbed control rail on the left, the 3D preview in the middle, and derived properties plus export settings on the right. Sliders marked with a dot differ from their default; double-click a slider to reset it.
+The app opens with a tabbed control rail on the left, the 3D preview in the middle, and derived properties plus export settings on the right. Drag a number left or right to change it in small steps, with Ctrl held in ten times finer ones, or click it to type a value. Sliders marked with a dot differ from their default; double-click a slider to reset it.
 
 **Planet:** Distance (AU), Mass (M⊕), stellar metallicity [Fe/H], Axial tilt, Day length, Seed, and Presets.
 

@@ -7,7 +7,7 @@ use crate::cloud_synthesis::{
 };
 use crate::draft_view::{DraftView, Drawing};
 use crate::export::{self, ExportConfig, ExportHandle, ExportLayers, ExportProgress};
-use crate::gases::{self, Composition, Gas};
+use crate::gases::{Composition, Gas};
 use crate::gpu::{GpuContext, PassTimer, SubmittedWork};
 use crate::history::{History, Rebuild, rebuild_between, same_planet};
 use crate::planet::{DerivedProperties, PlanetParams, SurfaceOverrides};
@@ -2631,7 +2631,7 @@ impl PlanetGenApp {
         );
 
         widgets::section_header(ui, "seed");
-        ui.horizontal(|ui| {
+        widgets::control_line(ui, |ui| {
             if ui
                 .small_button(RichText::new("RANDOMIZE").color(theme::TEXT_DIM))
                 .on_hover_text("New random seed (N)")
@@ -2641,10 +2641,7 @@ impl PlanetGenApp {
                 self.planet_name = format!("planet_{}", self.params.seed);
                 changed = true;
             }
-            if ui
-                .add(egui::DragValue::new(&mut self.params.seed).speed(2.0))
-                .changed()
-            {
+            if widgets::seed_box(ui, &mut self.params.seed, "Planet seed") {
                 self.planet_name = format!("planet_{}", self.params.seed);
                 changed = true;
             }
@@ -2809,7 +2806,7 @@ impl PlanetGenApp {
                 "Simulate plate motion for this long: continents drift, collide into supercontinents and rift apart, leaving eroded mountain belts, volcanic arcs and rifts. 0 = present-day plates only",
                 0.0,
             )
-            .with(0, "Myr"),
+            .with(0, " Myr"),
         ) {
             self.needs_terrain = true;
         }
@@ -2866,33 +2863,20 @@ impl PlanetGenApp {
             self.needs_terrain = true;
         }
 
-        let mut age_val = self.age_override.unwrap_or(self.derived.surface_age);
-        let mut use_override = self.age_override.is_some();
-        ui.horizontal(|ui| {
-            if widgets::toggle_row(
-                ui,
-                &mut use_override,
-                "OVERRIDE",
-                "Override surface age from physics",
-            ) {
-                self.age_override = if use_override { Some(age_val) } else { None };
-                self.needs_terrain = true;
-            }
-            if widgets::slider_row(
-                ui,
-                &mut age_val,
-                0.0..=1.0,
-                Param::new(
-                    "Surface age",
-                    "0 = young (sharp ridges, active volcanism), 1 = old (smooth peneplains). Toggle = override physics",
-                    self.derived.surface_age,
-                )
-                .with(2, ""),
-            ) {
-                self.age_override = Some(age_val);
-                self.needs_terrain = true;
-            }
-        });
+        if widgets::override_row(
+            ui,
+            &mut self.age_override,
+            self.derived.surface_age,
+            0.0..=1.0,
+            Param::new(
+                "Surface age",
+                "0 = young (sharp ridges, active volcanism), 1 = old (smooth peneplains). AUTO follows plate activity and mass",
+                self.derived.surface_age,
+            )
+            .with(2, ""),
+        ) {
+            self.needs_terrain = true;
+        }
 
         widgets::section_header(ui, "surface history");
         let auto = DerivedProperties::from_params(&self.params);
@@ -3035,13 +3019,8 @@ impl PlanetGenApp {
                 if share <= 0.0 {
                     continue;
                 }
-                let slider = egui::Slider::new(&mut share, SMALLEST_SHARE..=LARGEST_SHARE)
-                    .clamping(egui::SliderClamping::Edits)
-                    .logarithmic(true)
-                    .text(gas.name())
-                    .custom_formatter(|share, _| gases::format_share(share))
-                    .custom_parser(gases::parse_share);
-                if ui.add(slider).on_hover_text(gas.description()).changed() {
+                let range = SMALLEST_SHARE..=LARGEST_SHARE;
+                if widgets::share_row(ui, &mut share, range, gas.name(), gas.description()) {
                     mix.set_share(gas, share);
                     self.surface.gases = Some(mix);
                 }
@@ -3269,7 +3248,7 @@ impl PlanetGenApp {
         ) {
             self.invalidate_weather();
         }
-        ui.horizontal(|ui| {
+        widgets::control_line(ui, |ui| {
             if ui
                 .small_button(RichText::new("RANDOMIZE").color(theme::TEXT_DIM))
                 .clicked()
@@ -3277,18 +3256,10 @@ impl PlanetGenApp {
                 self.cloud_seed = rand_seed();
                 self.invalidate_weather();
             }
-            let mut seed_i = self.cloud_seed as i64;
-            if ui
-                .add(
-                    egui::DragValue::new(&mut seed_i)
-                        .prefix("cloud seed ")
-                        .speed(2.0),
-                )
-                .changed()
-            {
-                self.cloud_seed = seed_i.clamp(0, u32::MAX as i64) as u32;
+            if widgets::seed_box(ui, &mut self.cloud_seed, "Cloud seed") {
                 self.invalidate_weather();
             }
+            widgets::dim(ui, "cloud seed");
         });
 
         widgets::section_header(ui, "storms");
@@ -4125,6 +4096,10 @@ impl PlanetGenApp {
                     ("Scroll", "Zoom toward cursor"),
                     ("Middle-drag", "Pan viewport"),
                     ("Double-click", "Reset zoom & pan"),
+                    ("Drag a number", "Change it in small steps"),
+                    ("Ctrl-drag a number", "Change it in finer steps"),
+                    ("Click a number", "Type a value"),
+                    ("Double-click a slider", "Back to its default"),
                     ("F1 / ?", "Toggle this help"),
                     ("Esc", "Close help"),
                 ];
