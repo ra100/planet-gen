@@ -178,7 +178,7 @@ impl Glaciers {
             );
             margin.max(mountains)
                 * smoothstep(-14.0, -7.0, today.temperature)
-                * smoothstep(100.0, 300.0, today.rain)
+                * smoothstep(300.0, 500.0, today.rain)
                 * smoothstep(0.4, 0.9, today.rain / evaporation(today.temperature))
         };
         pacer.pause_if_due().await;
