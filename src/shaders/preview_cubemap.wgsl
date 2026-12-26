@@ -1276,7 +1276,7 @@ fn aurora_emission(
     let width = outer - inner;
     let place = (colatitude - inner) / width;
     let patchy = uniforms.aurora_patchy;
-    if (patchy <= 0.0 && (place < -0.6 || place > 1.6)) {
+    if (patchy <= 0.0 && (place < -0.75 || place > 1.75)) {
         return vec3<f32>(0.0);
     }
 
@@ -1286,8 +1286,9 @@ fn aurora_emission(
     let oval = aurora_bell((place - 0.5 + 0.25 * bend) / 0.5) * (0.35 + 0.65 * midnight);
     let spots = smooth_step(0.35, 1.05, snoise(q * 2.6 - offset) + 0.45 * snoise(q * 0.9 + offset)
         + 0.12 * bend);
-    let zone = mix(oval, spots, patchy);
-    if (zone < 0.01) {
+    // Down to zero, or the skipped rest would end in a visible step.
+    let zone = max(mix(oval, spots, patchy) - 0.02, 0.0);
+    if (zone <= 0.0) {
         return vec3<f32>(0.0);
     }
 
@@ -1318,17 +1319,19 @@ fn aurora_emission(
     // The points around a curtain all take its look where the ray passes
     // through it. Each with its own would draw the steps as lines.
     // Where it runs along the curtain there is no such place, and no rays.
+    // Points closer together than the curtain is thick keep their own.
     let turned = crossed * crossed + 0.3 * even * even + 1.0e-9;
     let faced = crossed * crossed / turned;
     let back = aside * crossed / turned;
-    let through = at - moved * clamp(back, -3.0, 3.0);
+    let through = at - moved * clamp(back, -3.0, 3.0) * (blur * blur / (thick * thick));
     let lit = smooth_step(-0.25, 0.85, 0.75 * snoise(through.xyz * 4.0 + vec3<f32>(arc * 7.3) + offset)
         + 0.45 * snoise(through.xyz * 11.0 - vec3<f32>(arc * 3.1) + offset)) * 1.4;
     // Rays: fine folds along a curtain.
     let rays = 1.0 + 0.55 * (1.0 - smooth_step(0.004, 0.018, pixel + 2.0 * slide * (1.0 - faced)))
         * snoise(through.xyz * 130.0 + offset);
-    let curtain = zone * (sheet * rays + halo) * lit * 6.0;
-    return (aurora_colour(through.w, curtain, 0.0) + aurora_colour(at.w, 0.0, zone * 0.035)) * night;
+    let bright = zone * lit * 6.0;
+    return (aurora_colour(through.w, bright * sheet * rays, 0.0)
+        + aurora_colour(at.w, bright * halo, zone * 0.035)) * night;
 }
 
 fn aurora_glow(ndc: vec2<f32>, sun_view: vec3<f32>, pixel: f32) -> vec3<f32> {
@@ -1344,8 +1347,9 @@ fn aurora_glow(ndc: vec2<f32>, sun_view: vec3<f32>, pixel: f32) -> vec3<f32> {
     // In front of the planet, then, past its edge, the far side.
     let near = z_top - z_bottom;
     let sides = select(1.0, 2.0, r2 >= 1.0);
-    // The far side rises softly behind the planet's edge.
-    let past_edge = smooth_step(0.0, 2.0 * pixel, sqrt(r2) - 1.0);
+    // The far side shines through the air at the planet's edge, which clears
+    // within some four scale heights.
+    let past_edge = smooth_step(0.0, max(2.0 * pixel, 0.35 * uniforms.aurora_base), sqrt(r2) - 1.0);
     // Slanted rays pass more curtains. Whole numbers of steps would leave
     // contours where they change; the last step lies in the dark either way.
     let steps = clamp(near * sqrt(min(r2, 1.0)) / AURORA_STRIDE, 16.0, 40.0) * sides;
