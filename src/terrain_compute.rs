@@ -3221,6 +3221,9 @@ mod tests {
 
     #[test]
     fn plate_settings_shape_the_ground_only_on_gpu_terrain_with_plates() {
+        // In height units of 5 km, so 5 cm. Some GPUs (RTX 4090) round the last
+        // digit differently when a setting that has no effect changes.
+        const ROUNDING: f32 = 1.0e-5;
         let gpu = GpuContext::new().expect("GPU init failed");
         let pipeline = TerrainComputePipeline::new(&gpu);
         let ground = |file: &crate::planet_file::PlanetFile| {
@@ -3246,10 +3249,15 @@ mod tests {
             changes[5].detail_scale = 2.5;
             changes[6].age_override = Some(0.9);
             for (index, changed) in changes.iter().enumerate() {
+                let largest = ground(changed)
+                    .iter()
+                    .zip(&before)
+                    .map(|(after, before)| (after - before).abs())
+                    .fold(0.0, f32::max);
                 assert_eq!(
-                    ground(changed) != before,
+                    largest > ROUNDING,
                     shapes,
-                    "{preset}, change {index}"
+                    "{preset}, change {index}: heights move by up to {largest}"
                 );
             }
         }
