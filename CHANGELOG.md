@@ -7,6 +7,11 @@ behaviour).
 
 ## [Unreleased]
 
+### Changed
+
+- Clouds draw about twice as fast while the planet turns, and faster still while only
+  the light moves. They look the same as before.
+
 ## [0.6.0] - 2026-12-26
 
 ### Added
