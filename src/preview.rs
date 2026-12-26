@@ -351,6 +351,8 @@ fn no_detail(gpu: &GpuContext) -> (wgpu::TextureView, wgpu::Buffer) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Parts {
     clouds: bool,
+    /// Synthesized clouds, instead of the weather solver's own.
+    cloud_columns: bool,
     giant: bool,
     rock: bool,
     haze: bool,
@@ -360,6 +362,7 @@ struct Parts {
 impl Parts {
     const ALL: Self = Self {
         clouds: true,
+        cloud_columns: true,
         giant: true,
         rock: true,
         haze: true,
@@ -371,6 +374,7 @@ impl Parts {
     fn without_clouds(uniforms: &PreviewUniforms) -> Self {
         Self {
             clouds: false,
+            cloud_columns: false,
             giant: uniforms.giant.envelope > 0.0,
             rock: uniforms.rocky.regolith > 0.0 || uniforms.rocky.airless > 0.0,
             haze: uniforms.haze > 0.0,
@@ -381,6 +385,7 @@ impl Parts {
     fn apply(self, source: &str) -> String {
         let parts = [
             ("CLOUDS", self.clouds),
+            ("CLOUD_COLUMNS", self.cloud_columns),
             ("GIANT", self.giant),
             ("ROCK", self.rock),
             ("HAZE", self.haze),
@@ -437,8 +442,10 @@ struct FramePipelines {
 struct CloudColumns {
     /// Pixels along one side.
     size: u32,
-    mass: wgpu::TextureView,
-    geometry: wgpu::TextureView,
+    /// Optical depth of the low, deep and ice cloud.
+    depth: wgpu::TextureView,
+    /// Heights of the layers in km.
+    heights: wgpu::TextureView,
 }
 
 impl CloudColumns {
@@ -466,8 +473,8 @@ impl CloudColumns {
         };
         Self {
             size,
-            mass: texture("cloud column mass"),
-            geometry: texture("cloud column geometry"),
+            depth: texture("cloud column depth"),
+            heights: texture("cloud column heights"),
         }
     }
 
@@ -809,16 +816,16 @@ impl PreviewRenderer {
         let complete = PipelineKey {
             format: Self::INTERACTIVE_FORMAT,
             view_mode: uniforms.view_mode,
-            parts: Parts::ALL,
+            parts: self.complete_parts(uniforms),
         };
         let mut pipelines = self.pipelines.borrow_mut();
         // A slider can ask for one small pipeline after the other.
         let small_one_underway = pipelines
             .iter()
-            .any(|(key, slot)| key.parts != Parts::ALL && !slot.is_ready());
+            .any(|(key, slot)| !key.parts.clouds && !slot.is_ready());
         let draws_columns = self.draws_cloud_columns(uniforms);
         let mut compile = |key: PipelineKey| {
-            if small_one_underway && key.parts != Parts::ALL {
+            if small_one_underway && !key.parts.clouds {
                 return false;
             }
             pipelines
@@ -864,7 +871,7 @@ impl PreviewRenderer {
         let complete = PipelineKey {
             format,
             view_mode: uniforms.view_mode,
-            parts: Parts::ALL,
+            parts: self.complete_parts(uniforms),
         };
         let without_clouds = PipelineKey {
             parts: Parts::without_clouds(uniforms),
@@ -898,10 +905,19 @@ impl PreviewRenderer {
         }
     }
 
+    /// Everything that the view of `uniforms` may show. Only the lit planet and
+    /// the CLOUD DENSITY map march through the clouds, so that only they come
+    /// in two versions.
+    fn complete_parts(&self, uniforms: &PreviewUniforms) -> Parts {
+        Parts {
+            cloud_columns: !marches_clouds(uniforms) || self.synthesizes_clouds.get(),
+            ..Parts::ALL
+        }
+    }
+
     /// Whether the picture shows synthesized clouds or their shadows.
     fn draws_cloud_columns(&self, uniforms: &PreviewUniforms) -> bool {
-        // The lit planet and the CLOUD DENSITY map march through the clouds.
-        matches!(uniforms.view_mode, 0 | 9)
+        marches_clouds(uniforms)
             && self.synthesizes_clouds.get()
             && uniforms.cloud_coverage > 0.0
             && uniforms.cloud_opacity > 0.0
@@ -1209,11 +1225,11 @@ impl PreviewRenderer {
                     },
                     wgpu::BindGroupEntry {
                         binding: 14,
-                        resource: wgpu::BindingResource::TextureView(&columns.mass),
+                        resource: wgpu::BindingResource::TextureView(&columns.depth),
                     },
                     wgpu::BindGroupEntry {
                         binding: 15,
-                        resource: wgpu::BindingResource::TextureView(&columns.geometry),
+                        resource: wgpu::BindingResource::TextureView(&columns.heights),
                     },
                 ],
             })
@@ -1256,7 +1272,7 @@ impl PreviewRenderer {
                 };
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("cloud columns pass"),
-                    color_attachments: &[attachment(&columns.mass), attachment(&columns.geometry)],
+                    color_attachments: &[attachment(&columns.depth), attachment(&columns.heights)],
                     depth_stencil_attachment: None,
                     timestamp_writes: timer.map(PassTimer::writes_beginning),
                     occlusion_query_set: None,
@@ -1573,6 +1589,11 @@ impl PreviewRenderer {
             Ok(read_rows(&readback, size))
         }
     }
+}
+
+/// Whether the view of `uniforms` marches through the clouds.
+fn marches_clouds(uniforms: &PreviewUniforms) -> bool {
+    matches!(uniforms.view_mode, 0 | 9)
 }
 
 fn create_pipeline(
@@ -5300,7 +5321,7 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
         };
         let columns = || {
             let kept = renderer.cloud_columns.borrow();
-            kept.as_ref().map(|(_, columns)| columns.mass.clone())
+            kept.as_ref().map(|(_, columns)| columns.depth.clone())
         };
         let start = PreviewUniforms {
             show_clouds: 1.0,
@@ -5345,17 +5366,48 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     #[test]
+    fn hidden_synthesized_clouds_still_cast_shadows() {
+        let gpu = GpuContext::new().expect("GPU init failed");
+        let renderer = PreviewRenderer::new(&gpu);
+        renderer.upload_cloud_synthesis(
+            &gpu,
+            &CloudSynthesisGpu {
+                control: [1.0, 0.0, 1.0, 1.0],
+                climate: [30.0, 60.0, 45.0, 1.0],
+                ..CloudSynthesisGpu::disabled()
+            },
+        );
+        let terrain = renderer.upload_cubemap_r16(&gpu, &std::array::from_fn(|_| vec![0.0; 4]), 2);
+        let faces = |texel: [f32; 4]| std::array::from_fn(|_| texel.repeat(4));
+        let mass = renderer.upload_cubemap_rgba16(&gpu, &faces([0.05, 0.02, 0.01, 0.5]), 2);
+        let geometry = renderer.upload_cubemap_rgba16(&gpu, &faces([1.0, 2.5, 8.0, 12.0]), 2);
+        let brightness = |show_cloud_shadows| {
+            let settings = PreviewUniforms {
+                show_clouds: 0.0,
+                show_cloud_shadows,
+                ..uniforms()
+            };
+            let weather = Some((&mass, &geometry));
+            let pixels = renderer.render(&gpu, &settings, &terrain, None, weather, 128);
+            pixels.iter().map(|&value| u64::from(value)).sum::<u64>()
+        };
+        let (shaded, open) = (brightness(1.0), brightness(0.0));
+        assert!(shaded < open, "with shadows {shaded}, without {open}");
+    }
+
+    #[test]
     fn the_shader_has_every_part_that_can_be_left_out() {
         let source = include_str!("shaders/preview_cubemap.wgsl");
         assert_eq!(Parts::ALL.apply(source), source);
         let none = Parts {
             clouds: false,
+            cloud_columns: false,
             giant: false,
             rock: false,
             haze: false,
             rings: false,
         };
-        assert_eq!(none.apply(source).matches(": bool = false;").count(), 5);
+        assert_eq!(none.apply(source).matches(": bool = false;").count(), 6);
     }
 
     #[test]
