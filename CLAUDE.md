@@ -49,6 +49,7 @@ src/
     cloud_density.wgsl   — Shared preview/export density definitions
     cloud_synthesis.wgsl — Shared weather systems, cloud regimes and resolution-free cloud detail
     cloud_export.wgsl    — Direct optical-depth and reconstruction-channel export
+    cloud_column_mips.wgsl — Coarser levels of the view's cloud columns, for soft far shadows
     terrain_detail.wgsl  — Finishes a fine terrain tile: adds valleys, erosion and gullies, packs the heights
     gullies.wgsl         — Ridges and gullies that run downhill, shared by the fine tiles and the export
     plate_motion.wgsl    — Plate lookup shared by preview and emission export; lava along boundaries
