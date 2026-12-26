@@ -28,6 +28,7 @@ pub fn rebuild_between(before: &PlanetFile, after: &PlanetFile) -> Rebuild {
         light_azimuth: after.light_azimuth,
         light_elevation: after.light_elevation,
         exposure: after.exposure,
+        lens_glare: after.lens_glare,
         height_scale: after.height_scale,
         show_atmosphere: after.show_atmosphere,
         show_ao: after.show_ao,

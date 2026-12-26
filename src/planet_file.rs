@@ -59,6 +59,8 @@ pub struct PlanetFile {
     pub light_elevation: f32,
     /// Exposure of the picture in stops; it brightens what the star lights.
     pub exposure: f32,
+    /// Glow that the camera's lens adds around the star.
+    pub lens_glare: bool,
     pub height_scale: f32,
     // Layer toggles
     pub show_atmosphere: bool,
@@ -189,6 +191,7 @@ impl Default for PlanetFile {
             light_azimuth: DEFAULT_LIGHT_AZIMUTH,
             light_elevation: DEFAULT_LIGHT_ELEVATION,
             exposure: 0.0,
+            lens_glare: false,
             height_scale: 3.0,
             show_atmosphere: true,
             show_ao: true,

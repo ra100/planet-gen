@@ -89,6 +89,8 @@ pub struct PreviewUniforms {
     pub star_blue: f32,
     /// Angle by which the air bends a ray that grazes the ground.
     pub air_refraction: f32,
+    /// Light that the lens scatters around the star, 0 = none.
+    pub star_glare: f32,
     pub high_layers: [AirLayer; LAYERS],
 }
 
@@ -646,6 +648,7 @@ impl CloudColumnsKey {
                 star_green: 0.0,
                 star_blue: 0.0,
                 air_refraction: 0.0,
+                star_glare: 0.0,
                 night_lights: 0.0,
                 city_light_hue: 0.0,
                 lava_glow: 0.0,
@@ -1924,6 +1927,7 @@ mod tests {
             star_green: 0.98,
             star_blue: 0.96,
             air_refraction: 0.0,
+            star_glare: 0.0,
             high_layers: [AirLayer::default(); LAYERS],
         }
     }
@@ -5497,6 +5501,31 @@ fn seam_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
             "{middle:?}"
         );
         assert!(!below(0.0) && below(0.1), "{middle:?}");
+
+        // The disk is far brighter than white, and its edge is smooth still.
+        let large = PreviewUniforms {
+            star_radius: 0.03,
+            light_dir: [0.0, -(edge + 0.1).sin(), -(edge + 0.1).cos()],
+            ..planet
+        };
+        let around = |star_glare: f32| {
+            let glare = PreviewUniforms {
+                star_glare,
+                ..large
+            };
+            let sky = renderer.render(&gpu, &glare, &view, None, None, size);
+            let inside = sky.chunks(4).filter(|pixel| pixel[1] > 235).count();
+            let partly = sky
+                .chunks(4)
+                .filter(|pixel| (20..220).contains(&pixel[1]))
+                .count();
+            (inside as f32, partly as f32)
+        };
+        let (inside, partly) = around(0.0);
+        // About one pixel all around the disk.
+        let rim = (inside * 4.0 * std::f32::consts::PI).sqrt();
+        assert!(partly > 0.5 * rim, "{inside} {partly}");
+        assert!(around(1.0).1 > 2.0 * partly, "no glare");
     }
 
     #[test]

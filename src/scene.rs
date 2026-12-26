@@ -340,23 +340,35 @@ pub fn sun_view(file: &PlanetFile, view: SunView) -> PlanetFile {
         return framed;
     }
     let derived = derived(file);
-    let distance = camera::distance(ORBIT, derived.atmosphere_shell_height());
+    // Under thick haze the edge is that of the haze, far above the ground.
+    let edge = if file.show_atmosphere {
+        let (opacity, tint) = global_haze(file, &derived);
+        air_layers::Haze { opacity, tint }.visible_radius(&derived)
+    } else {
+        1.0
+    };
+    let height = edge - 1.0 + ORBIT;
+    let distance = camera::distance(height, derived.atmosphere_shell_height());
     let above = if view == SunView::Dawn {
         planet_params(file)
             .star
             .angular_radius(file.star_distance_au)
-    } else if file.show_atmosphere {
+    } else if file.show_atmosphere && edge <= 1.0 {
         -0.45 * derived.refraction()
     } else {
         0.0
     };
     PlanetFile {
-        camera_height: ORBIT,
+        camera_height: height,
         zoom: ZOOM,
-        pan: [0.0, AIM * ZOOM],
+        // The picture's unit is the ground's edge.
+        pan: [
+            0.0,
+            AIM * ZOOM * (edge / distance).asin().tan() / (1.0 / distance).asin().tan(),
+        ],
         // Straight behind the planet, then up to the edge at the top.
         light_azimuth: -std::f32::consts::FRAC_PI_2,
-        light_elevation: -((1.0 / distance).asin() + above),
+        light_elevation: -((edge / distance).asin() + above),
         exposure: 3.0,
         ..framed
     }
@@ -453,6 +465,7 @@ pub fn preview_uniforms(
         } else {
             0.0
         },
+        star_glare: flag(file.lens_glare),
         high_layers: air_layers::from_derived(
             derived,
             air_layers::Haze {
