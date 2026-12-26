@@ -16,7 +16,7 @@ behaviour).
 ### Changed
 
 - Clouds draw about twice as fast while the planet turns, and faster still while only
-  the light moves. They look the same as before.
+  the light moves.
 - Rivers appear in about half the time after a planet opens or changes, with shorter
   pauses in the browser.
 
