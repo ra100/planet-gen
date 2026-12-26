@@ -45,6 +45,7 @@ pub fn rebuild_between(before: &PlanetFile, after: &PlanetFile) -> Rebuild {
         ring_tilt: after.ring_tilt,
         ring_opacity: after.ring_opacity,
         aurora: after.aurora,
+        high_layers: after.high_layers,
         night_lights: after.night_lights,
         star_color_temp: after.star_color_temp,
         haze: after.haze,

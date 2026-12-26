@@ -195,6 +195,7 @@ fn main() {
                 aurora: planet_gen::aurora::AuroraUniforms::default(),
                 cloud_column_margin: 0.0,
                 padding: 0.0,
+                high_layers: Default::default(),
             };
 
             let pixels = renderer.render(&gpu, &uniforms, &cubemap_view, None, None, render_size);

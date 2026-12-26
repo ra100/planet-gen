@@ -150,6 +150,7 @@ pub struct PlanetGenApp {
     storm_size: f32,
     storm_intensity: f32,
     aurora: f32,
+    high_layers: f32,
     night_lights: f32,
     star_color_temp: f32,
     haze: f32,
@@ -376,6 +377,7 @@ impl PlanetGenApp {
             storm_size: 1.0,
             storm_intensity: DEFAULT_STORM_INTENSITY,
             aurora: 0.0,
+            high_layers: 0.0,
             night_lights: 0.0,
             star_color_temp: 0.5,
             haze: 0.0,
@@ -1919,6 +1921,7 @@ impl PlanetGenApp {
             storm_size: self.storm_size,
             storm_intensity: self.storm_intensity,
             aurora: self.aurora,
+            high_layers: self.high_layers,
             night_lights: self.night_lights,
             star_color_temp: self.star_color_temp,
             haze: self.haze,
@@ -1995,6 +1998,7 @@ impl PlanetGenApp {
         self.storm_size = file.storm_size;
         self.storm_intensity = file.storm_intensity.clamp(0.0, 1.0);
         self.aurora = file.aurora;
+        self.high_layers = file.high_layers;
         self.night_lights = file.night_lights;
         self.star_color_temp = file.star_color_temp;
         self.haze = file.haze;
@@ -3126,6 +3130,19 @@ impl PlanetGenApp {
                 .with(2, ""),
             )
         {
+            self.needs_render = true;
+        }
+        if widgets::slider_row(
+            ui,
+            &mut self.high_layers,
+            0.0..=1.0,
+            Param::new(
+                "High layers",
+                "Thin layers high above the weather: green airglow at night, night-shining clouds over the summer pole, ice and dust on MARS, the upper haze of VENUS and TITAN. 0 = none",
+                0.0,
+            )
+            .with(2, ""),
+        ) {
             self.needs_render = true;
         }
         if widgets::slider_row(

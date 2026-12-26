@@ -131,6 +131,8 @@ pub struct PlanetFile {
     pub ring_opacity: f32,
     /// Auroral activity [0, 1]; 0 shows none.
     pub aurora: f32,
+    /// Airglow and thin clouds high in the air [0, 1]; 0 shows none.
+    pub high_layers: f32,
     pub night_lights: f32,
     pub star_color_temp: f32,
     pub city_light_hue: f32,
@@ -219,6 +221,7 @@ impl Default for PlanetFile {
             storm_size: 1.0,
             storm_intensity: crate::cloud_synthesis::DEFAULT_STORM_INTENSITY,
             aurora: 0.0,
+            high_layers: 0.0,
             night_lights: 0.0,
             star_color_temp: 0.5,
             city_light_hue: 0.0,
@@ -329,6 +332,7 @@ pub fn checked_load(json: &str) -> Result<PlanetFile, String> {
     finite("ring_tilt", file.ring_tilt)?;
     finite("ring_opacity", file.ring_opacity)?;
     finite("aurora", file.aurora)?;
+    finite("high_layers", file.high_layers)?;
     finite("night_lights", file.night_lights)?;
     finite("star_color_temp", file.star_color_temp)?;
     finite("city_light_hue", file.city_light_hue)?;
