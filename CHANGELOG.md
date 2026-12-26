@@ -9,6 +9,13 @@ behaviour).
 
 ### Added
 
+- Dawns and dusks: the sun stands in the sky with its real size, color and brightness.
+  Near the planet's edge the air reddens and flattens it. DAY, DAWN and DUSK in the
+  Look tab set up the view with one click.
+- A star instead of a star color: temperature and size, in the Planet tab, set its
+  color, its light on the planet and the size of its disk. Older planets keep their
+  climate.
+- Camera height, from low orbit to far away, and exposure, in the Look tab
 - Clouds are lit in three dimensions: they shade themselves, each other and the ground,
   most visibly in low sun and close up. Low, deep and ice cloud each have a density
   profile of their own. The exported heights of thick clouds change slightly.
@@ -24,6 +31,7 @@ behaviour).
 ### Changed
 
 - Sliders, numbers and names line up in columns.
+- Clouds along the day-night line catch the orange light of a low sun
 - Clouds draw about twice as fast while the planet turns, and faster still while only
   the light moves.
 - Airless worlds are lit by Hapke's model with values measured on the Moon and
