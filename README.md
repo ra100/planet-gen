@@ -219,6 +219,8 @@ The full list, advanced controls included:
 
 **Look:** day, dawn and dusk views, sun azimuth and elevation, exposure, lens glare, camera height, relief, auroras, night-side development and light color, ring radii and density, lava glow, and per-layer surface and sky toggles.
 
+**Render:** what the preview shows, and Preview quality (LOW, MEDIUM or HIGH, an advanced control): how finely terrain and winds are worked out. LOW is quicker on a slow graphics card and looks nearly the same. Exports do not depend on it.
+
 **Preview:** Drag to rotate, scroll to zoom, middle-click to pan, double-click to reset. SAVE IMAGE writes the current view, map views included, as a PNG. The view bar switches between the lit planet (ALL), texture maps (height, roughness, clouds, cloud density, cloud height, emission, normals, AO), and debug views (plates, temperature, moisture, biome, ocean/ice, boundaries, snow, wind, currents, continentality, pressure).
 
 **Close-ups:** Zooming in refines the terrain to the pixels of the screen, only for the part in view.

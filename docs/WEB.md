@@ -41,7 +41,7 @@ Without WebGPU the page says so and links to the desktop app.
 - **Save** downloads the planet's JSON file; **Load** opens the browser's file picker. The files are the same on both. You can also drop a planet file onto the page. **Save image** downloads the view as a PNG.
 - **Turntable** offers 512 and 1K frames and downloads them as one ZIP, because the frames stay in memory until then.
 - `#planet=…` opens a shared planet: the settings that differ from the defaults, as base64url JSON (`src/share.rs`). COPY LINK writes these links. Changing a default in `PlanetFile` changes what older links show, just as it does for older files.
-- `?preview=256|512|768|1024|2048` sets the starting preview resolution. A smaller one helps on weak GPUs.
+- `?preview=low|medium|high` sets the starting preview quality. Low helps on weak GPUs. A size in pixels (256, 512, 768, 1024 or 2048) works too.
 
 ## Shader compile time
 
