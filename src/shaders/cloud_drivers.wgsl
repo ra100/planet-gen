@@ -20,7 +20,8 @@ const CLOUD_DRIVER_TOP_SCALE_KM: f32 = 20.0;
 
 fn equirect_center_direction(x: u32, y: u32, width: u32, height: u32) -> vec3<f32> {
     let lon = 6.2831853 * (f32(x) + 0.5) / f32(width) - 3.1415927;
-    let lat = 3.1415927 * (0.5 - (f32(y) + 0.5) / f32(height));
+    // The top row is at -y, as in `equirect_pixel_to_direction` in export.rs.
+    let lat = 3.1415927 * ((f32(y) + 0.5) / f32(height) - 0.5);
     return vec3<f32>(cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon));
 }
 
@@ -55,6 +56,7 @@ fn drivers(@builtin(global_invocation_id) id: vec3<u32>) {
     driver_output[id.y * params.tile_width + id.x] = CloudDriverTexel(
         vec4<f32>(low, deep, high, coverage),
         vec4<f32>(land, thermal, top, clamp(wind.a, 0.0, 1.0)),
-        vec4<f32>(tangent, length(tangent)),
+        // In the frame of the maps, whose y axis points to the top row.
+        vec4<f32>(tangent.x, -tangent.y, tangent.z, length(tangent)),
     );
 }

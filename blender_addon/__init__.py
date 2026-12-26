@@ -1,31 +1,31 @@
 bl_info = {
     "name": "Planet Gen Importer",
     "author": "Planet Gen",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (4, 1, 0),
     "location": "View3D > Sidebar > Planet Gen",
-    "description": "Import procedurally generated planet textures and set up materials",
+    "description": "Follow the planet in the running Planet Gen app, or import its exported textures",
     "category": "Import-Export",
 }
 
 import bpy
 import os
 
-from . import cloud_bridge
-from bpy.props import StringProperty, EnumProperty, FloatProperty
+from . import cloud_bridge, live
+from bpy.props import StringProperty, EnumProperty
 from bpy_extras.io_utils import ImportHelper
 
 
 # ============ Texture loading ============
 
 TEXTURE_FILES = {
-    "albedo": "albedo.exr",
+    "albedo": "albedo.png",
     "normal": "normal.exr",
-    "roughness": "roughness.exr",
+    "roughness": "roughness.png",
     "height": "height.exr",
-    "ao": "ao.exr",
+    "ao": "ao.png",
     "emission": "emission.exr",
-    "water_mask": "water_mask.exr",
+    "water_mask": "water_mask.png",
 }
 
 
@@ -302,6 +302,30 @@ class PLANETGEN_OT_aligned_surface(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class PLANETGEN_OT_connect(bpy.types.Operator):
+    """Follow the planet in the running Planet Gen app"""
+    bl_idname = "planetgen.connect"
+    bl_label = "Connect"
+
+    def execute(self, context):
+        try:
+            live.connect(int(context.scene.planetgen_live_size))
+        except ConnectionError as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class PLANETGEN_OT_disconnect(bpy.types.Operator):
+    """Stop following the app. The planet stays as it is"""
+    bl_idname = "planetgen.disconnect"
+    bl_label = "Disconnect"
+
+    def execute(self, context):
+        live.disconnect()
+        return {"FINISHED"}
+
+
 # ============ Panel ============
 
 class PLANETGEN_PT_panel(bpy.types.Panel):
@@ -314,6 +338,17 @@ class PLANETGEN_PT_panel(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         scene = context.scene
+
+        layout.label(text="Live", icon="LINKED")
+        column = layout.column(align=True)
+        column.row(align=True).prop(scene, "planetgen_live_size", expand=True)
+        if live.is_connected():
+            column.operator("planetgen.disconnect", icon="UNLINKED")
+        else:
+            column.operator("planetgen.connect", icon="LINKED")
+        layout.label(text=live.status())
+
+        layout.separator()
 
         # Import section
         layout.label(text="Import", icon="IMPORT")
@@ -354,6 +389,8 @@ classes = (
     PLANETGEN_OT_apply_to_selected,
     PLANETGEN_OT_drive_clouds,
     PLANETGEN_OT_aligned_surface,
+    PLANETGEN_OT_connect,
+    PLANETGEN_OT_disconnect,
     PLANETGEN_PT_panel,
 )
 
@@ -367,9 +404,18 @@ def register():
         default="",
         subtype="DIR_PATH",
     )
+    bpy.types.Scene.planetgen_live_size = EnumProperty(
+        name="Map Size",
+        description="Height of the maps that follow the app",
+        items=live.SIZES,
+        update=lambda scene, _context: live.set_size(int(scene.planetgen_live_size)),
+    )
+    live.register()
 
 
 def unregister():
+    live.unregister()
+    del bpy.types.Scene.planetgen_live_size
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
     del bpy.types.Scene.planetgen_dir

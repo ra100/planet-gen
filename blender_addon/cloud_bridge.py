@@ -41,6 +41,10 @@ EQUIRECT_GROUP = "PlanetGen Equirect UV"
 SAMPLER_GROUP = "PlanetGen Driver Sampler"
 CLOUD_GROUP = "PlanetGen Billow Clouds"
 CLOUD_MATERIAL = "PlanetGen Billow Clouds"
+# The live planet's own copies, so that it leaves imported clouds alone.
+LIVE_SAMPLER_GROUP = "PlanetGen Live Driver Sampler"
+LIVE_CLOUD_GROUP = "PlanetGen Live Billow Clouds"
+LIVE_MATERIAL = "PlanetGen Live Clouds"
 
 CLOUD_DEFAULTS = {
     # Contrast on the solver's optical depth: below Low is clear, above High is a
@@ -212,7 +216,7 @@ def _vmath(tree, operation, a=None, b=None, scale=None, location=(0, 0)):
 def build_equirect_group():
     """Object-space position -> UV in planet-gen's equirectangular frame.
 
-    Blender is Z-up, planet-gen is Y-up: planet (x, y, z) = Blender (x, z, -y).
+    Blender is Z-up, the exported maps are Y-up: map (x, y, z) = Blender (x, z, -y).
     Longitude 0 faces Blender -Y, matching planet-gen's equirect centre column,
     so the maps and the exported surface line up on any sphere mesh.
     """
@@ -245,12 +249,17 @@ def build_equirect_group():
     return group
 
 
-def build_sampler_group(density, drivers):
+def equirect_group():
+    """The shared group; rebuilding it would cut its links in other materials."""
+    return bpy.data.node_groups.get(EQUIRECT_GROUP) or build_equirect_group()
+
+
+def build_sampler_group(density, drivers, name=SAMPLER_GROUP):
     """Object-space position -> density and every available driver channel.
 
     Channels whose map was not exported read as 0.
     """
-    group = _new_group(SAMPLER_GROUP)
+    group = _new_group(name)
     tree = group
     _socket(group, "Vector", "INPUT", "NodeSocketVector")
     _socket(group, "Longitude Offset", "INPUT", "NodeSocketFloat", 0.0)
@@ -277,7 +286,7 @@ def build_sampler_group(density, drivers):
     links = tree.links
 
     uv = tree.nodes.new("ShaderNodeGroup")
-    uv.node_tree = build_equirect_group()
+    uv.node_tree = equirect_group()
     uv.location = (-300, 0)
     links.new(group_in.outputs["Vector"], uv.inputs["Vector"])
     links.new(group_in.outputs["Longitude Offset"], uv.inputs["Longitude Offset"])
@@ -330,7 +339,7 @@ def build_sampler_group(density, drivers):
 
 # ============ Billow clouds ============
 
-def build_cloud_group(sampler, scale=None):
+def build_cloud_group(sampler, scale=None, name=CLOUD_GROUP):
     """Solver density eroded at its edges by multi-octave Worley billows.
 
         m       = clamp((density - Low) / (High - Low))
@@ -348,7 +357,7 @@ def build_cloud_group(sampler, scale=None):
     instead of saturating, so ripples inside decks stay visible, and a bump
     from the opacity shades the sunward and lee sides of each puff.
     """
-    group = _new_group(CLOUD_GROUP)
+    group = _new_group(name)
     tree = group
     _socket(group, "Shader", "OUTPUT", "NodeSocketShader")
     _socket(group, "Density", "OUTPUT", "NodeSocketFloat")
@@ -513,10 +522,10 @@ def build_cloud_group(sampler, scale=None):
 
 # ============ Material ============
 
-def build_cloud_material(group):
-    material = bpy.data.materials.get(CLOUD_MATERIAL)
+def build_cloud_material(group, name=CLOUD_MATERIAL):
+    material = bpy.data.materials.get(name)
     if material is None:
-        material = bpy.data.materials.new(CLOUD_MATERIAL)
+        material = bpy.data.materials.new(name)
     material.use_nodes = True
     tree = material.node_tree
     tree.nodes.clear()
@@ -529,6 +538,31 @@ def build_cloud_material(group):
     tree.links.new(node.outputs["Shader"], output.inputs["Surface"])
     if hasattr(material, "surface_render_method"):
         material.surface_render_method = "DITHERED"
+    else:
+        # EEVEE before 4.2 draws neither the gaps nor their light otherwise.
+        material.blend_method = "HASHED"
+        material.shadow_method = "HASHED"
+    return material
+
+
+def live_material(density, drivers):
+    """The billow cloud material of the live planet. It is built once: new maps
+    take the place of the old images in it, so what the user set on the group node stays."""
+    scale = billow_scale(density)
+    material = bpy.data.materials.get(LIVE_MATERIAL)
+    if material is None:
+        sampler = build_sampler_group(density, drivers, LIVE_SAMPLER_GROUP)
+        group = build_cloud_group(sampler, scale, LIVE_CLOUD_GROUP)
+        material = build_cloud_material(group, LIVE_MATERIAL)
+        material.use_fake_user = True
+    elif material.get("planetgen_scale") != scale:
+        # Billows follow the size of the maps, unless the user chose their own.
+        for node in material.node_tree.nodes:
+            if node.type == "GROUP" and "Scale" in node.inputs:
+                socket = node.inputs["Scale"]
+                if math.isclose(socket.default_value, material.get("planetgen_scale", 0.0), rel_tol=1e-5):
+                    socket.default_value = scale
+    material["planetgen_scale"] = scale
     return material
 
 
@@ -570,7 +604,7 @@ def apply_surface(directory, obj):
     coords = tree.nodes.new("ShaderNodeTexCoord")
     coords.location = (-900, 0)
     uv = tree.nodes.new("ShaderNodeGroup")
-    uv.node_tree = bpy.data.node_groups.get(EQUIRECT_GROUP) or build_equirect_group()
+    uv.node_tree = equirect_group()
     uv.location = (-700, 0)
     tree.links.new(coords.outputs["Object"], uv.inputs["Vector"])
     bsdf = tree.nodes.new("ShaderNodeBsdfPrincipled")

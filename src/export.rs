@@ -173,6 +173,9 @@ pub struct ExportConfig {
     /// Unit vector from the planet to its star in planet space
     /// (`scene::star_direction`); the magma ocean of a molten world lies below it.
     pub star_direction: [f32; 3],
+    /// Where rivers can run, kept by the caller so that the next export of a
+    /// planet with the same seed need not work it out again.
+    pub river_meshes: MeshCache,
 }
 
 pub const CLOUD_EXR_CHANNELS: [&str; 6] = [
@@ -560,7 +563,9 @@ pub fn estimated_staged_equirect_bytes(face_resolution: u32, channels: u32) -> R
 }
 
 fn staged_sampler_config(face_resolution: u32, channels: u32) -> Result<(u32, usize), String> {
-    let region_side = STAGED_SAMPLE_REGION_SIDE.min(face_resolution - 1).max(2);
+    // A row crosses about five regions for every eight along a face's edge, so
+    // small faces need small regions: the cache holds less than one face.
+    let region_side = STAGED_SAMPLE_REGION_SIDE.min(face_resolution / 8).max(2);
     let face_values = u64::from(face_resolution)
         .checked_mul(u64::from(face_resolution))
         .and_then(|value| value.checked_mul(u64::from(channels)))
@@ -2791,13 +2796,18 @@ pub(crate) fn direction_to_face_uv(dx: f32, dy: f32, dz: f32) -> (usize, f32, f3
     (face, u, v)
 }
 
+/// Direction in planet space of a pixel of an exported map.
+///
+/// The preview looks at the planet with the y axis pointing down the screen, so the
+/// top row is at -y. With +y on top the maps would show the mirror image of the
+/// planet in the app.
 pub(crate) fn equirect_pixel_to_direction(
     x: usize,
     y: usize,
     width: usize,
     height: usize,
 ) -> [f32; 3] {
-    let lat = std::f32::consts::PI * (0.5 - y as f32 / (height - 1).max(1) as f32);
+    let lat = std::f32::consts::PI * (y as f32 / (height - 1).max(1) as f32 - 0.5);
     let lon = 2.0 * std::f32::consts::PI * (x as f32 / width as f32) - std::f32::consts::PI;
     [lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos()]
 }
@@ -4271,7 +4281,7 @@ async fn export_planet(
             .prevailing_winds(gpu, &relief, ocean_level, &rivers)
             .await?;
         RiverNetwork::trace(
-            &MeshCache::default(),
+            &config.river_meshes,
             &relief,
             ocean_level,
             &rivers,
@@ -5000,6 +5010,7 @@ mod tests {
             storm_intensity: crate::cloud_synthesis::DEFAULT_STORM_INTENSITY,
             lava_glow: 0.0,
             star_direction: [0.0, 0.0, 1.0],
+            river_meshes: MeshCache::default(),
         }
     }
 
@@ -5114,6 +5125,7 @@ mod tests {
             storm_intensity: crate::cloud_synthesis::DEFAULT_STORM_INTENSITY,
             lava_glow: 0.0,
             star_direction: [0.0, 0.0, 1.0],
+            river_meshes: MeshCache::default(),
         };
         let mut changed_after_queue = source;
         changed_after_queue.coverage = 0.0;
@@ -5198,7 +5210,7 @@ mod tests {
             assert_eq!(values.len(), 16);
             assert!(values.iter().all(|value| value.is_finite()));
         }
-        assert_eq!(estimated_export_weather_bytes(8192).unwrap(), 53_670_916);
+        assert_eq!(estimated_export_weather_bytes(8192).unwrap(), 53_664_768);
         assert!(estimated_export_weather_bytes(8192).unwrap() <= MAX_8K_OWNED_LIVE_BYTES);
         assert!(materialize_staged_terrain_for_weather(&stage, 4, &AtomicBool::new(true)).is_err());
         drop(stage);
@@ -5613,10 +5625,13 @@ mod tests {
             sample(x, width * 3 / 4, equator) > 0.9,
             "+X must be at three quarters"
         );
-        assert!(sample(y, width / 2, 0) > 0.9, "north must be the first row");
         assert!(
-            sample(y, width / 2, resolution as usize - 1) < -0.9,
-            "south must be the last row"
+            sample(y, width / 2, 0) < -0.9,
+            "-Y, on top in the preview, must be the first row"
+        );
+        assert!(
+            sample(y, width / 2, resolution as usize - 1) > 0.9,
+            "+Y must be the last row"
         );
 
         let seam_delta = [x, y, z]
@@ -6741,6 +6756,18 @@ mod tests {
     }
 
     #[test]
+    fn the_top_of_a_map_is_the_top_of_the_picture() {
+        // The preview's rays run along -z with x to the right and y down, see `look`
+        // in preview_cubemap.wgsl.
+        let [_, top, _] = equirect_pixel_to_direction(4, 0, 8, 5);
+        let [middle_x, middle_y, middle_z] = equirect_pixel_to_direction(4, 2, 8, 5);
+        let [right, _, _] = equirect_pixel_to_direction(5, 2, 8, 5);
+        assert!(top < -0.99);
+        assert!(middle_x.abs() < 1e-6 && middle_y.abs() < 1e-6 && middle_z > 0.99);
+        assert!(right > 0.0);
+    }
+
+    #[test]
     fn parallel_materialization_matches_sequential_sampling_order() {
         let root = std::env::temp_dir().join(format!(
             "planet-gen-parallel-equirect-parity-{}-{}",
@@ -6778,7 +6805,11 @@ mod tests {
         assert_eq!(actual, expected);
         assert_eq!(metrics.rows_generated, u64::from(height));
         assert!(metrics.peak_cached_values > 0);
-        assert!(metrics.peak_cached_values <= 2 * 7 * 7 * channels as usize);
+        // Each of the two workers holds less than one face.
+        let (side, regions) = staged_sampler_config(resolution, channels).unwrap();
+        let worker_values = (side * side * channels) as usize * regions;
+        assert!(worker_values < (resolution * resolution * channels) as usize);
+        assert!(metrics.peak_cached_values <= 2 * worker_values);
         assert_eq!(
             recorded.last().unwrap().peak_cached_bytes,
             metrics.peak_cached_bytes()
@@ -8061,6 +8092,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             storm_intensity: crate::cloud_synthesis::DEFAULT_STORM_INTENSITY,
             lava_glow: 0.0,
             star_direction: [0.0, 0.0, 1.0],
+            river_meshes: MeshCache::default(),
         };
 
         let (tx, rx) = std::sync::mpsc::channel();
@@ -8157,6 +8189,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             storm_intensity: crate::cloud_synthesis::DEFAULT_STORM_INTENSITY,
             lava_glow: 0.0,
             star_direction: [0.0, 0.0, 1.0],
+            river_meshes: MeshCache::default(),
         };
 
         let (tx, _rx) = std::sync::mpsc::channel();
@@ -8207,6 +8240,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             storm_intensity: crate::cloud_synthesis::DEFAULT_STORM_INTENSITY,
             lava_glow: 0.0,
             star_direction: [0.0, 0.0, 1.0],
+            river_meshes: MeshCache::default(),
         };
         assert_eq!(config.tile_size, TILE_SIZE);
 

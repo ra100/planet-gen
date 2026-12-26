@@ -167,6 +167,7 @@ fn eight_k_all_layers() {
         storm_intensity: planet_gen::cloud_synthesis::DEFAULT_STORM_INTENSITY,
         lava_glow: 0.0,
         star_direction: [0.0, 0.0, 1.0],
+        river_meshes: planet_gen::rivers::MeshCache::default(),
     };
     let (tx, rx) = channel();
     let monitor = std::thread::spawn(move || {
@@ -283,6 +284,7 @@ fn streamed_layers_release_previous_face_buffers() {
         storm_intensity: planet_gen::cloud_synthesis::DEFAULT_STORM_INTENSITY,
         lava_glow: 0.0,
         star_direction: [0.0, 0.0, 1.0],
+        river_meshes: planet_gen::rivers::MeshCache::default(),
     };
     let (progress, _) = channel();
     let result = run_export(
@@ -379,6 +381,7 @@ fn invalid_tile_sizes_are_export_errors() {
             storm_intensity: planet_gen::cloud_synthesis::DEFAULT_STORM_INTENSITY,
             lava_glow: 0.0,
             star_direction: [0.0, 0.0, 1.0],
+            river_meshes: planet_gen::rivers::MeshCache::default(),
         };
         let (progress, _) = channel();
         assert!(

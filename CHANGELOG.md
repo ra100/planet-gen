@@ -7,6 +7,26 @@ behaviour).
 
 ## [Unreleased]
 
+### Added
+
+- Live link to Blender: press Connect in the add-on's Planet Gen panel and the planet
+  with its clouds appears in the scene. It then follows every change made in the app,
+  also in an open Cycles or EEVEE viewport. The maps are 1K at first, 2K or 4K on
+  request, and stay in the .blend file. The BLENDER section in the app's right panel
+  shows how far the maps are.
+
+### Changed
+
+- Exports at 1K and 2K write their files about ten times faster
+
+### Fixed
+
+- Exported maps match the planet in the app. They were its mirror image, with north and
+  south swapped. Export again if you set up a scene from the app's view.
+- Blender add-on: Import Planet left out albedo, roughness, ambient occlusion and water
+  mask, because it looked for them under old file names
+- Blender add-on: clouds no longer turn the planet black in EEVEE of Blender 4.1
+
 ## [0.7.0] - 2026-12-26
 
 ### Added

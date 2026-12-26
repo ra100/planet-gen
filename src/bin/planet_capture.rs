@@ -570,6 +570,7 @@ fn export(gpu: &GpuContext, out: &str, name: &str, file: &PlanetFile, face_resol
         storm_intensity: file.storm_intensity,
         lava_glow: file.lava_glow,
         star_direction: scene::star_direction(file),
+        river_meshes: MeshCache::default(),
     };
     let (progress_tx, progress_rx) = std::sync::mpsc::channel();
     let started = std::time::Instant::now();

@@ -611,3 +611,15 @@ R (2026-12-26): the app looks like "too much" at first sight; numbers should dra
 | 28.4 | The sun controls of the dawn work sorted in: Star and DAY, DAWN, DUSK simple; Star size, Exposure, Lens glare and Camera height advanced | README pictures retaken | 28.2 | cc:完了 |
 | 28.5 | Preview quality in three steps (512, 768, 1024) replaces the five viewport resolutions, as an advanced control | EARTH and PANGEA compared at 512 to 2048: under 0.7 % apart; `the_address_names_a_preview_quality_or_size` | 28.2 | cc:完了 |
 | 28.6 | Continents are blocks of crust that ride on the plates (`continents.rs`, `crust_depth` in `plates.wgsl`), so Continents, Size variety and Continent scale set number, sizes and total area of the landmasses, with plate history and mantle flow too | `continent_controls_set_the_landmasses_of_gpu_terrain`, `continents_stay_apart_and_cover_the_same_share_of_the_globe` | 28.3 | cc:完了 |
+
+## Phase 29: Live Link to Blender
+
+R (2026-12-26): no manual refresh in Blender, planet settings and camera from Blender, and a planet that lights the scene there. [Plan](docs/plans/2026-12-26-006-feat-live-blender-link-plan.md), one PR per step.
+
+| Task | 内容 | DoD | Depends | Status |
+|------|------|-----|---------|--------|
+| 29.1 | Live maps: the app sends small maps after every change (`bridge.rs`), the add-on puts them on a planet with clouds (`blender_addon/live.py`) | `preview_gpu_a_changed_planet_reaches_a_connected_client`; a preset clicked in the app shows in an open Cycles and EEVEE viewport | - | cc:完了 |
+| 29.2 | Light from the planet: a hidden low-resolution globe, an air shell colored by the app's sky tables, a sun lamp, a star map | A chrome ball beside the planet reflects it in Cycles | 29.1 | cc:TODO |
+| 29.3 | Planet settings in Blender's sidebar | A slider in Blender changes the planet in both | 29.1 | cc:TODO |
+| 29.4 | Linked camera, with true perspective in the app (25.3) | The app shows Blender's view of the planet | 29.1, 25.3 | cc:TODO |
+| 29.5 | Final render in layers, and animations (26.3) | Planet, stars and sun come as separate layers | 29.4 | cc:TODO |

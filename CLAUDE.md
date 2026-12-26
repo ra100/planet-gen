@@ -41,6 +41,7 @@ src/
   weather.rs      — Revisioned front/back cloud mass and geometry cubemaps
   cloud_synthesis.rs — Weather-system catalogue (cyclones, ridges, tropical cyclones) for cloud synthesis
   export.rs       — Tiled EXR export, including six-channel cloud reconstruction output
+  bridge.rs       — Live link to Blender: local socket, small exports after every change (other end: `blender_addon/live.py`)
   web.rs          — Browser build (wasm32): WebGPU setup, loading/failure screen, downloads
   task.rs, storage.rs, exr_memory.rs, zip_store.rs — Platform split: background jobs, export files, web EXR/ZIP writers
   history.rs      — Undo/redo over whole planet settings; decides what an undo must rebuild
@@ -61,6 +62,7 @@ src/
     water_edges.wgsl     — Edges of rivers and lakes from the coarse river map, shared by preview and export
     plate_motion.wgsl    — Plate lookup shared by preview and emission export; lava along boundaries
     rocky.wgsl           — Stagnant-lid crust (craters, basins, maria, volcanoes, dichotomy), regolith albedo, sulphur, magma, frost, Hapke light
+blender_addon/    — Blender add-on: importer, `live.py` (follows the app), `cloud_bridge.py` (cloud detail)
 web/index.html, Trunk.toml — Browser page built by trunk (see docs/WEB.md)
 docs/
   research/       — Research documents (planetary science, GPU techniques)

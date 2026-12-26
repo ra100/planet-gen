@@ -2,6 +2,8 @@ use eframe::egui;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::bridge::{Bridge, LinkStatus};
 use crate::camera;
 use crate::cloud_synthesis::{
     CloudSynthesisGpu, DEFAULT_STORM_INTENSITY, MAX_TROPICAL_CYCLONES, StormObstacle,
@@ -219,6 +221,9 @@ pub struct PlanetGenApp {
     export_cloud_reconstruction: bool,
     export_cloud_drivers: bool,
     export_handle: Option<ExportHandle>,
+    /// Live link to Blender; `None` when it could not start.
+    #[cfg(not(target_arch = "wasm32"))]
+    bridge: Option<Bridge>,
     export_status: String,
     export_progress: f32,
     /// Step labels from the export's plan, in run order.
@@ -311,7 +316,12 @@ impl PlanetGenApp {
         let derived = DerivedProperties::from_params(&params);
         let terrain_detail = TerrainDetail::new(&gpu, terrain_compute.clone());
         let default_cloud_seed = params.seed.wrapping_add(1000);
+        let river_meshes = MeshCache::default();
         Ok(Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            bridge: Bridge::start(&cc.egui_ctx, river_meshes.clone())
+                .inspect_err(|error| log::warn!("no live link to Blender: {error}"))
+                .ok(),
             gpu,
             preview_renderer,
             terrain_compute,
@@ -410,7 +420,7 @@ impl PlanetGenApp {
             rivers_due: false,
             rivers_job: None,
             rivers_progress: Progress::default(),
-            river_meshes: MeshCache::default(),
+            river_meshes,
             image_job: None,
             turntable: None,
             turntable_frames: 120,
@@ -1316,6 +1326,7 @@ impl PlanetGenApp {
             storm_intensity: self.storm_intensity,
             lava_glow: self.lava_glow,
             star_direction: crate::scene::star_direction(&self.collect_settings()),
+            river_meshes: self.river_meshes.clone(),
         };
 
         let terrain_params = self.terrain_params();
@@ -3885,6 +3896,8 @@ if self.advanced_controls {                        widgets::instrument_row(
                         );
 
                         self.export_controls(ui);
+                        #[cfg(not(target_arch = "wasm32"))]
+                        self.blender_link(ui);
                         self.turntable_controls(ui);
                     });
             });
@@ -4088,6 +4101,41 @@ if self.advanced_controls {                        widgets::instrument_row(
                     &format!("Export complete: {}", self.export_destination),
                     theme::OK,
                 );
+            }
+        }
+    }
+
+    /// What the live link to Blender is doing.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn blender_link(&self, ui: &mut egui::Ui) {
+        widgets::section_header(ui, "blender");
+        let Some(bridge) = &self.bridge else {
+            widgets::dim(ui, "The live link could not start.");
+            return;
+        };
+        match bridge.status() {
+            LinkStatus::Waiting => widgets::dim(
+                ui,
+                "Press Connect in Blender's Planet Gen panel to see this planet there. It then \
+                 follows every change.",
+            ),
+            LinkStatus::Current(size) => {
+                let text = format!("Blender has this planet, with {}K maps.", size / 1024);
+                widgets::callout(ui, "LIVE", &text, theme::OK);
+            }
+            LinkStatus::Paused => widgets::callout(
+                ui,
+                "LIVE",
+                "Waiting for the export or Blender's render to finish.",
+                theme::ACCENT,
+            ),
+            LinkStatus::Working(step) => {
+                let text = format!("Updating the planet in Blender: {step}");
+                widgets::callout(ui, "LIVE", &text, theme::ACCENT);
+            }
+            LinkStatus::Failed(reason) => {
+                let text = format!("Blender keeps the last planet: {reason}");
+                widgets::callout(ui, "LIVE", &text, theme::DANGER);
             }
         }
     }
@@ -4581,6 +4629,14 @@ impl eframe::App for PlanetGenApp {
         if !mouse_busy && !ctx.wants_keyboard_input() {
             let settings = self.collect_settings();
             self.history.record(&settings);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(bridge) = &self.bridge {
+                bridge.show(&settings);
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(bridge) = &self.bridge {
+            bridge.set_app_busy(self.export_handle.is_some());
         }
     }
 
@@ -4948,6 +5004,7 @@ mod tests {
             storm_intensity: crate::cloud_synthesis::DEFAULT_STORM_INTENSITY,
             lava_glow: 0.0,
             star_direction: [0.0, 0.0, 1.0],
+            river_meshes: MeshCache::default(),
         }
     }
 
