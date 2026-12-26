@@ -58,7 +58,7 @@ pub struct PreviewUniforms {
     pub lava_glow: f32,     // tectonic emission intensity (0.0-1.0)
     pub ring_inner: f32,    // ring system inner radius (planet radii, 0 = no rings)
     pub ring_outer: f32,    // ring system outer radius
-    pub ring_tilt: f32,     // unused: rings lie in the equatorial plane
+    pub storm_size: f32,    // Storms > Storm size, for the vortices of giants (1 = natural)
     pub ring_opacity: f32,  // ring optical depth relative to Saturn's (0-2)
     pub planet_radius_km: f32,
     pub show_cloud_shadows: f32,
@@ -110,7 +110,7 @@ pub struct GiantUniforms {
     pub bands: f32,
     /// Upper-tropospheric haze [0, 1] that mutes the bands (Saturn ~1).
     pub haze: f32,
-    /// Vortex activity [0, 1].
+    /// Vortex activity: 0 none, 1 the natural number, up to 2 for the most.
     pub storms: f32,
     /// Prograde equatorial superrotation (+1, deep jets) or retrograde
     /// equator (-1, shallow jets).
@@ -123,6 +123,19 @@ const JUPITER_ROTATION_H: f32 = 9.925;
 const JUPITER_RADIUS_KM: f32 = 69_911.0;
 const JUPITER_BANDS: f32 = 5.5;
 
+/// How many of its natural vortices a giant shows: all at the default Storm
+/// count of 2, twice as many at the most.
+fn giant_storm_share(storm_count: u32) -> f32 {
+    let natural = 2.0;
+    let count = storm_count as f32;
+    let most = crate::cloud_synthesis::MAX_TROPICAL_CYCLONES as f32;
+    if count <= natural {
+        count / natural
+    } else {
+        (1.0 + (count - natural) / (most - natural)).min(2.0)
+    }
+}
+
 impl GiantUniforms {
     /// Band count from the Rhines scale L = π (2U/β)^½, β = 2Ω cos φ / R:
     /// bands ∝ √(ΩR/U). Colder giants dissipate less and carry faster
@@ -132,6 +145,7 @@ impl GiantUniforms {
     pub fn from_derived(
         derived: &crate::planet::DerivedProperties,
         rotation_period_h: f32,
+        storm_count: u32,
         storm_intensity: f32,
     ) -> Self {
         if derived.envelope <= 0.0 {
@@ -152,7 +166,7 @@ impl GiantUniforms {
             temperature_k: derived.giant_temperature_k,
             bands,
             haze,
-            storms: storm_intensity.clamp(0.0, 1.0),
+            storms: (storm_intensity * 1.6).clamp(0.0, 1.0) * giant_storm_share(storm_count),
             equator: 1.0 - 2.0 * derived.ice_giant,
         }
     }
@@ -1907,7 +1921,7 @@ mod tests {
             lava_glow: 0.0,
             ring_inner: 0.0,
             ring_outer: 0.0,
-            ring_tilt: 0.0,
+            storm_size: 1.0,
             ring_opacity: 0.0,
             planet_radius_km: 6371.0,
             show_cloud_shadows: 1.0,

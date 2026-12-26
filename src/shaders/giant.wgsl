@@ -32,7 +32,8 @@ struct GiantParams {
     temperature: f32, // T_eff, K
     bands: f32,       // belt-zone pairs per hemisphere
     haze: f32,
-    storms: f32,
+    storms: f32,      // vortex activity, 1 = the natural number
+    storm_size: f32,  // 1 = natural
     equator: f32,     // +1 prograde equatorial jet, -1 retrograde
     tilt: f32,        // axial tilt, rad
     season: f32,      // 0 northern winter, 0.5 equinox, 1 northern summer
@@ -48,7 +49,7 @@ struct GiantVortex {
 
 const GG_PI: f32 = 3.14159265;
 const GG_HALF_PI: f32 = 1.5707963;
-const GG_MAX_VORTICES: u32 = 28u;
+const GG_MAX_VORTICES: u32 = 40u;
 // Shear of the turbulence by the jets, radians of longitude per unit jet.
 // Eddies live a few turnover times: more shear drew them into hairlines.
 const GG_SHEAR: f32 = 0.2;
@@ -134,7 +135,7 @@ fn gg_spin_direction(lat: f32, lon: f32) -> vec3<f32> {
 
 fn gg_vortex_count(prm: GiantParams) -> u32 {
     let per_band = mix(3.0, 1.0, prm.ice);
-    let count = (mix(4.0, 1.0, prm.ice) + per_band * prm.bands) * clamp(prm.storms * 1.6, 0.0, 1.0);
+    let count = (mix(4.0, 1.0, prm.ice) + per_band * prm.bands) * prm.storms;
     return min(u32(count), GG_MAX_VORTICES);
 }
 
@@ -185,7 +186,8 @@ fn gg_vortex(prm: GiantParams, i: u32) -> GiantVortex {
     // Spot was ~13,000 x 6,600 km, ~0.13 rad across in latitude.
     // The Great Red Spot is ~12,000 km across, 0.09 rad on Jupiter; broad
     // bands do not make vortices larger.
-    let b = select(min(0.42 * width, 0.13) * size, 0.16 * size, prm.ice > 0.5);
+    let b = select(min(0.42 * width, 0.13) * size, 0.16 * size, prm.ice > 0.5)
+        * pow(clamp(prm.storm_size, 0.3, 3.0), 0.6);
     var v: GiantVortex;
     v.center = gg_spin_direction(lat, lon);
     v.b = b;

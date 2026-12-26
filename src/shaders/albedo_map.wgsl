@@ -39,7 +39,7 @@ struct AlbedoParams {
     giant_equator: f32,
     surface_pressure_bar: f32,
     rotation_rate: f32, // relative to Earth
-    _pad2: f32,
+    storm_size: f32,
 }
 
 @group(0) @binding(0) var<storage, read> heightmap: array<f32>;
@@ -236,6 +236,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         prm.bands = params.giant_bands;
         prm.haze = params.giant_haze;
         prm.storms = params.giant_storms;
+        prm.storm_size = params.storm_size;
         prm.equator = params.giant_equator;
         prm.tilt = params.axial_tilt_rad;
         prm.season = params.season;

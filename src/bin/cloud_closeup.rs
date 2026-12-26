@@ -236,6 +236,7 @@ fn main() {
     u.cloud_seed = snapshot.seed;
     u.surface_seed = params.seed;
     u.star_radius = 0.004_65;
+    [u.star_red, u.star_green, u.star_blue] = [1.0; 3];
     u.show_ao = 1.0;
     u.show_water = 1.0;
     u.show_ice = 1.0;

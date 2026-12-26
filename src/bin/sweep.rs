@@ -261,7 +261,7 @@ fn generate_planet_png(
         lava_glow: 0.0,
         ring_inner: 0.0,
         ring_outer: 0.0,
-        ring_tilt: 0.0,
+        storm_size: 1.0,
         ring_opacity: 0.0,
         planet_radius_km: derived.radius_km,
         show_cloud_shadows: 1.0,
@@ -7674,6 +7674,11 @@ fn run_weather_validation_with_pipeline(
     base_uniforms.cloud_coverage = 0.5;
     base_uniforms.cloud_seed = 42;
     base_uniforms.star_radius = 0.004_65;
+    [
+        base_uniforms.star_red,
+        base_uniforms.star_green,
+        base_uniforms.star_blue,
+    ] = [1.0; 3];
     base_uniforms.show_ao = 1.0;
     base_uniforms.show_water = 1.0;
     base_uniforms.show_ice = 1.0;
@@ -8480,6 +8485,7 @@ fn run_native_default_cloud_validation(
     uniforms.cloud_coverage = 0.5;
     uniforms.cloud_seed = 1042;
     uniforms.star_radius = 0.004_65;
+    [uniforms.star_red, uniforms.star_green, uniforms.star_blue] = [1.0; 3];
     uniforms.show_ao = 1.0;
     uniforms.show_water = 1.0;
     uniforms.show_ice = 1.0;
@@ -8690,6 +8696,7 @@ fn main() {
         uniforms.cloud_coverage = 0.5;
         uniforms.cloud_seed = 42;
         uniforms.star_radius = 0.004_65;
+        [uniforms.star_red, uniforms.star_green, uniforms.star_blue] = [1.0; 3];
         uniforms.show_ao = 1.0;
         uniforms.show_water = 1.0;
         uniforms.show_ice = 1.0;
@@ -8816,7 +8823,7 @@ fn main() {
         lava_glow: 0.0,
         ring_inner: 0.0,
         ring_outer: 0.0,
-        ring_tilt: 0.0,
+        storm_size: 1.0,
         ring_opacity: 0.0,
         planet_radius_km: derived.radius_km,
         show_cloud_shadows: 1.0,

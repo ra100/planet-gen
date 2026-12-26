@@ -41,7 +41,7 @@
 // heights come out in the solver's geometry layout, so `cloud_height.exr`
 // and the preview's cloud volume follow the synthesized clouds too.
 
-const CS_MAX_SYSTEMS: u32 = 48u;
+const CS_MAX_SYSTEMS: u32 = 60u;
 const CS_OCTAVES: i32 = 11;
 // Largest fBm feature, km; each octave halves it, down to ~2.3 km.
 const CS_LARGEST_KM: f32 = 2400.0;
@@ -96,7 +96,7 @@ struct CloudSynthesisData {
     climate: vec4<f32>,
     // Dense-air share, and the share of it that superrotates.
     air: vec4<f32>,
-    systems: array<CloudSystem, 48>,
+    systems: array<CloudSystem, 60>,
 }
 
 fn cs_strength() -> f32 {
@@ -548,7 +548,7 @@ fn cs_tropical(local: vec2<f32>, system: CloudSystem) -> CsTemplate {
     let inner = 0.7 * cs_spiral_arm(s, phase + 1.9, 0.4)
         * smooth_step(cdo_radius * 0.8, cdo_radius + 0.05, r) * (1.0 - smooth_step(0.3, 0.55, r)) * organized;
     // Bands break up into convective cells toward their outer ends.
-    let bands = max(principal, max(secondary, inner)) * (1.0 - 0.35 * smooth_step(0.35, 1.1, r));
+    let bands = max(principal, max(secondary, inner)) * (1.0 - 0.12 * smooth_step(0.5, 1.2, r));
 
     // Eye: a slightly polygonal opening (eyewall mesovortices) whose wall
     // slopes outward with height, so its cloud thins over a wide margin;
@@ -564,8 +564,8 @@ fn cs_tropical(local: vec2<f32>, system: CloudSystem) -> CsTemplate {
 
     var tpl = cs_empty_template();
     // Between the bands: broken low cloud spiralling in under the canopy.
-    let between = mix(0.24, 0.15, moat) * (1.0 - smooth_step(0.7, 1.3, r)) + 0.15 * smooth_step(0.7, 1.3, r);
-    tpl.cover = max(max(0.999 * overcast, 0.93 * bands), between);
+    let between = mix(0.12, 0.05, moat) * (1.0 - smooth_step(0.7, 1.3, r)) + 0.12 * smooth_step(0.7, 1.3, r);
+    tpl.cover = max(max(0.999 * overcast, 0.97 * bands), between);
     // The eye fills with thinning cloud as it opens, leaving broken low
     // stratocumulus over the sea in major hurricanes.
     tpl.cover = mix(tpl.cover, mix(0.97, 0.35, eye_open), eye);
@@ -595,7 +595,7 @@ fn cs_tropical(local: vec2<f32>, system: CloudSystem) -> CsTemplate {
 // Wind-up of a tropical cyclone's noise at radius r (system radii), radians.
 fn cs_tropical_twist(r: f32, system: CloudSystem) -> f32 {
     let intensity = system.shape.y;
-    let k = 0.3 * system.extra.y * (0.35 + 0.65 * smooth_step(0.2, 0.65, intensity));
+    let k = 0.3 * system.extra.y * (0.6 + 0.4 * smooth_step(0.2, 0.65, intensity));
     // The dense overcast turns nearly as one body: shear inside it only
     // drew the core into rings.
     // ln(1 + 1 / r^2) / 2: ln(1 / r) inside the storm, fading smoothly
@@ -1080,8 +1080,14 @@ fn cs_synthesize(p: vec3<f32>, footprint: f32, solver: vec4<f32>, solver_geometr
 
     // Coverage control: 0.5 is the physical baseline; lower values clear
     // broken cloud first and keep the large systems, higher ones fill gaps.
-    let gamma = exp2((clamp(uniforms.cloud_coverage, 0.0, 1.0) - 0.5) * 3.0);
-    cover = 1.0 - pow(1.0 - clamp(cover * min(moisture * 1.6, 1.0), 0.0, 0.995), gamma);
+    // A tropical cyclone draws its own moisture from the sea, so dry air and
+    // low coverage leave it whole: thinned like the rest, its overcast and
+    // bands fell apart into flecks.
+    let storm = clamp(synoptic.tpl.vortex, 0.0, 1.0);
+    let wet = mix(min(moisture * 1.6, 1.0), 1.0, storm);
+    var gamma = exp2((clamp(uniforms.cloud_coverage, 0.0, 1.0) - 0.5) * 3.0);
+    gamma = mix(gamma, max(gamma, 1.0), storm);
+    cover = 1.0 - pow(1.0 - clamp(cover * wet, 0.0, 0.995), gamma);
 
     // ---- Noise domains ----
     // Footprints in each stretched domain.
@@ -1320,7 +1326,7 @@ fn cs_synthesize(p: vec3<f32>, footprint: f32, solver: vec4<f32>, solver_geometr
     var cirrus_cover = 0.03 + 0.12 * b_storm + 0.12 * w_itcz * ocean + 0.05 * wet_tropics
         + 0.2 * smooth_step(0.006, 0.04, solver.b) + 0.15 * conv;
     cirrus_cover = max(cirrus_cover, synoptic.tpl.cirrus);
-    cirrus_cover = clamp(cirrus_cover * min(moisture * 1.6, 1.0), 0.0, 0.9);
+    cirrus_cover = clamp(cirrus_cover * wet, 0.0, 0.9);
     var high = 0.0;
     if (cirrus_cover > 0.01) {
         let qc = cs_zonal_stretch(synoptic.point, pole, cs_band_stretch(CS_CIRRUS_STRETCH)) + warp_1 * 1.4;

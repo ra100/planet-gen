@@ -25,7 +25,10 @@ use crate::weather::WeatherSnapshot;
 use bytemuck::{Pod, Zeroable};
 
 /// Systems the shader loops over; the uniform array has this fixed size.
-pub const MAX_CLOUD_SYSTEMS: usize = 48;
+pub const MAX_CLOUD_SYSTEMS: usize = 60;
+/// Of those, the most that lows and ridges of the storm tracks may take: the
+/// rest is kept for tropical cyclones and polar lows.
+const MAX_TRACK_SYSTEMS: usize = 44;
 
 /// Extratropical (baroclinic) cyclone: comma cloud, fronts, dry slot.
 pub const SYSTEM_EXTRATROPICAL: f32 = 0.0;
@@ -41,7 +44,7 @@ const EARTH_ROTATION_RAD_S: f32 = 7.292_115e-5;
 /// Most unstable Eady wavelength on Earth at 45 degrees latitude, km.
 const EARTH_EADY_WAVELENGTH_KM: f32 = 4_000.0;
 /// Tropical cyclone cloud-shield radius on Earth, km.
-const EARTH_TROPICAL_RADIUS_KM: f32 = 520.0;
+const EARTH_TROPICAL_RADIUS_KM: f32 = 800.0;
 /// Most tropical cyclones Storms > Storm count can ask for.
 pub const MAX_TROPICAL_CYCLONES: u32 = 8;
 /// Storms > Intensity default: a mix of storms with and without an eye.
@@ -100,6 +103,15 @@ impl CloudSynthesisGpu {
     pub fn system_count(&self) -> usize {
         self.control[1] as usize
     }
+
+    /// Centres of the tropical cyclones that found a place, of those Storm
+    /// count asks for: unit vectors in planet space.
+    pub fn tropical_cyclones(&self) -> impl Iterator<Item = [f32; 3]> {
+        self.systems[..self.system_count()]
+            .iter()
+            .filter(|system| system.frame[3] == SYSTEM_TROPICAL)
+            .map(|system| [system.center[0], system.center[1], system.center[2]])
+    }
 }
 
 /// Small deterministic generator (PCG-style) so the catalogue only depends on
@@ -148,6 +160,32 @@ pub fn dense_air(surface_pressure_bar: f32) -> f32 {
         40.0_f32.ln(),
         surface_pressure_bar.max(1.0e-3).ln(),
     )
+}
+
+/// Why no tropical cyclone can form on a planet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StormObstacle {
+    /// The tropical sea is too cold to feed one.
+    ColdSea,
+    DryAir,
+    /// Heavy air carries the heat away with little wind.
+    ThickAir,
+}
+
+/// What keeps tropical cyclones from forming under `snapshot`'s climate, if
+/// anything does. The tropics run about 12 C above the base temperature.
+/// Earth's storms need a sea of about 26 C; from 22 C on a planet may have
+/// them if the user asks for them.
+pub fn storm_obstacle(snapshot: &WeatherSnapshot) -> Option<StormObstacle> {
+    if snapshot.moisture <= 0.15 {
+        Some(StormObstacle::DryAir)
+    } else if dense_air(snapshot.surface_pressure_bar) >= 0.4 {
+        Some(StormObstacle::ThickAir)
+    } else if snapshot.base_temp_c + 12.0 < 22.0 {
+        Some(StormObstacle::ColdSea)
+    } else {
+        None
+    }
 }
 
 /// Unit vector from latitude/longitude in the circulation (tilted) frame.
@@ -286,7 +324,7 @@ pub fn weather_systems_with_storms(
         let phase = rng.unit() * std::f32::consts::TAU;
         let mut longitudes = Vec::with_capacity(count);
         for index in 0..count {
-            if systems.len() >= MAX_CLOUD_SYSTEMS - 4 {
+            if systems.len() >= MAX_TRACK_SYSTEMS {
                 break;
             }
             let stage = rng.range(0.05, 1.0);
@@ -319,7 +357,7 @@ pub fn weather_systems_with_storms(
             systems.push(primary);
             // Secondary frontal wave: mature lows often spawn a young wave on
             // their trailing cold front, 1.2-1.9 radii (1000-2000 km) away.
-            if stage > 0.45 && rng.unit() < 0.55 && systems.len() < MAX_CLOUD_SYSTEMS - 4 {
+            if stage > 0.45 && rng.unit() < 0.55 && systems.len() < MAX_TRACK_SYSTEMS {
                 let along = rng
                     .range(1.2, 1.9)
                     .min(0.8 * front_length)
@@ -377,7 +415,7 @@ pub fn weather_systems_with_storms(
         }
         // Ridges between consecutive lows, on the equatorward side of the track.
         for (index, &longitude) in longitudes.iter().enumerate() {
-            if systems.len() >= MAX_CLOUD_SYSTEMS - 4 {
+            if systems.len() >= MAX_TRACK_SYSTEMS {
                 break;
             }
             let next = longitudes[(index + 1) % longitudes.len()]
@@ -405,15 +443,12 @@ pub fn weather_systems_with_storms(
     }
 
     // Tropical cyclones over warm ocean (Storms > count, size, intensity).
-    // The tropics run about 12 C above the base temperature, so a 14 C base
-    // puts them near the 26 C sea-surface threshold for genesis; cooler
-    // planets get fewer of the requested storms and none below ~22 C.
-    let tropical_sst = snapshot.base_temp_c + 12.0;
-    let eligible = smooth_step(22.0, 26.5, tropical_sst)
-        * smooth_step(0.15, 0.35, snapshot.moisture)
-        * (1.0 - smooth_step(0.0, 0.4, dense));
-    let wanted =
-        (snapshot.storm_count.min(MAX_TROPICAL_CYCLONES) as f32 * eligible).round() as usize;
+    // The climate decides whether there can be any; the controls decide how
+    // many, how large and how strong.
+    let wanted = match storm_obstacle(snapshot) {
+        Some(_) => 0,
+        None => snapshot.storm_count.min(MAX_TROPICAL_CYCLONES) as usize,
+    };
     if wanted > 0 {
         let mut rng = Rng::new(snapshot.seed, 21);
         let storm_size = if snapshot.storm_size.is_finite() {
@@ -426,9 +461,14 @@ pub fn weather_systems_with_storms(
         // Genesis needs the Coriolis force (beyond ~8 degrees) and stays
         // equatorward of the Hadley edge, where the trades steer storms.
         let poleward_limit = (0.8 * hadley).clamp(14.0, 30.0);
+        // Where that belt is narrow or mostly land, later tries reach further
+        // poleward, as storms do that recurve into the westerlies.
+        const MAX_ATTEMPTS: u32 = 480;
+        const BELT_ATTEMPTS: u32 = 64;
         let mut attempts = 0;
         let mut placed: Vec<[f32; 3]> = Vec::with_capacity(wanted);
-        while placed.len() < wanted && attempts < 64 && systems.len() < MAX_CLOUD_SYSTEMS {
+        while placed.len() < wanted && attempts < MAX_ATTEMPTS && systems.len() < MAX_CLOUD_SYSTEMS
+        {
             attempts += 1;
             // Mostly the summer hemisphere.
             let hemisphere = if rng.unit() < 0.5 + 0.35 * season_sign {
@@ -436,7 +476,10 @@ pub fn weather_systems_with_storms(
             } else {
                 -1.0
             };
-            let latitude = rng.range(8.0, poleward_limit) * hemisphere;
+            let reach_out = attempts.saturating_sub(BELT_ATTEMPTS) as f32
+                / (MAX_ATTEMPTS - BELT_ATTEMPTS) as f32;
+            let limit = poleward_limit + (38.0 - poleward_limit) * reach_out;
+            let latitude = rng.range(8.0, limit) * hemisphere;
             let longitude = rng.unit() * std::f32::consts::TAU;
             // Per-storm draws come first so a rejected site never shifts the
             // look of the storms placed after it.
@@ -474,9 +517,9 @@ pub fn weather_systems_with_storms(
             if !open_water {
                 continue;
             }
-            // Eye radius: 12-45 km on Earth, smaller in stronger storms
+            // Eye radius: 20-75 km on Earth, smaller in stronger storms
             // (pinhole eyes), in units of the system radius.
-            let eye_km = (45.0 - 27.0 * intensity) * eye_draw * size_km.sqrt()
+            let eye_km = (55.0 - 27.0 * intensity) * eye_draw * size_km.sqrt()
                 / EARTH_TROPICAL_RADIUS_KM.sqrt();
             systems.push(CloudSystemGpu {
                 center: [center[0], center[1], center[2], radius],
@@ -809,36 +852,55 @@ mod tests {
     }
 
     #[test]
-    fn cool_tropics_get_fewer_of_the_requested_storms() {
-        let count = |base_temp_c: f32| {
-            tropical(&weather_systems(
-                &WeatherSnapshot {
-                    base_temp_c,
-                    storm_count: 8,
-                    ..earth()
-                },
-                1.0,
-                |_| true,
-            ))
-            .len()
+    fn a_climate_gives_all_the_requested_storms_or_none() {
+        let stormy = WeatherSnapshot {
+            base_temp_c: 16.0,
+            storm_count: 8,
+            ..earth()
         };
-        assert_eq!(count(16.0), 8);
-        let cool = count(12.0);
-        assert!((1..8).contains(&cool), "cool tropics {cool}");
-        assert_eq!(count(9.0), 0);
+        let check = |snapshot: WeatherSnapshot, obstacle: Option<StormObstacle>| {
+            assert_eq!(storm_obstacle(&snapshot), obstacle);
+            let storms = tropical(&weather_systems(&snapshot, 1.0, |_| true)).len();
+            assert_eq!(storms, if obstacle.is_none() { 8 } else { 0 });
+        };
+        check(stormy, None);
+        let cool = |base_temp_c| WeatherSnapshot {
+            base_temp_c,
+            ..stormy
+        };
+        check(cool(11.0), None);
+        check(cool(9.0), Some(StormObstacle::ColdSea));
+        let dry = |moisture| WeatherSnapshot { moisture, ..stormy };
+        check(dry(0.3), None);
+        check(dry(0.1), Some(StormObstacle::DryAir));
+        let thick = |surface_pressure_bar| WeatherSnapshot {
+            surface_pressure_bar,
+            ..stormy
+        };
+        check(thick(4.0), None);
+        check(thick(8.0), Some(StormObstacle::ThickAir));
     }
 
     #[test]
-    fn tropical_cyclones_form_between_eight_degrees_and_the_hadley_edge() {
+    fn tropical_cyclones_form_in_the_belt_and_reach_poleward_only_for_want_of_room() {
         for seed in 0..12 {
             let snapshot = WeatherSnapshot {
                 seed,
                 storm_count: 8,
                 ..earth()
             };
+            // Two storms always find room in the belt itself.
+            let two = WeatherSnapshot {
+                storm_count: 2,
+                ..snapshot
+            };
+            for storm in tropical(&weather_systems(&two, 1.0, |_| true)) {
+                let latitude = latitude_deg(storm.center, snapshot.axial_tilt_rad).abs();
+                assert!(latitude <= 24.1, "latitude {latitude}");
+            }
             for storm in tropical(&weather_systems(&snapshot, 1.0, |_| true)) {
                 let latitude = latitude_deg(storm.center, snapshot.axial_tilt_rad).abs();
-                assert!((7.9..=30.1).contains(&latitude), "latitude {latitude}");
+                assert!((7.9..=38.1).contains(&latitude), "latitude {latitude}");
             }
         }
     }

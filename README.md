@@ -187,6 +187,14 @@ Raise High layers in the Climate tab and look along the planet's edge at night o
   <img src="docs/images/high-layers.png" width="900" alt="Left, from the top: EARTH's edge with green and red airglow over blue night-shining clouds, MARS with a thin bright layer above its dust, VENUS with a pale upper haze under green airglow. Right: TITAN from behind with a blue ring around its orange haze">
 </p>
 
+### Storms
+
+Storm count, Storm size and Intensity in the Climate tab set the tropical storms of a planet with warm seas, from loose bands to hurricanes with an eye. On giants they set the ovals and spots:
+
+<p align="center">
+  <img src="docs/images/storms.png" width="900" alt="Top: one storm at Intensity 0, 0.35, 0.67 and 1, from a curved band to a hurricane with an eye. Bottom: JUPITER with no storms, its natural ones, more of them, and larger ones">
+</p>
+
 ### Mantle flow
 
 Turn on Mantle flow in the Terrain tab's advanced controls and convection shapes the plates. They part over rising hot rock (orange), sink over cold rock (blue), and continents gather over the cold. Plumes leave chains of volcanoes (yellow dots) that trail along the motion of their plate:
@@ -215,7 +223,7 @@ The full list, advanced controls included:
 **Climate:**
 - **Atmosphere** — pressure, gases, dust, haze, high layers, moisture and season
 - **Clouds** — Coverage, Opacity, Detail (0 = raw weather field, 1 = billowed margins and bright cores), Structure (0 = the solver's raw field, 1 = weather systems and cloud regimes, preview and export), Thin lift, wind strength and transport
-- **Storms** — storm count and size
+- **Storms** — count, size and intensity of tropical storms, or of a giant's ovals and spots; SHOW NEXT turns the planet to the next storm
 
 **Look:** day, dawn and dusk views, sun azimuth and elevation, exposure, lens glare, camera height, relief, auroras, night-side development and light color, ring radii and density, lava glow, and per-layer surface and sky toggles.
 
