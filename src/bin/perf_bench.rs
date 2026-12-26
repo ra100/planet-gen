@@ -853,7 +853,7 @@ mod tests {
         );
         for field in [
             "export_path=direct-exr-staged-png",
-            "enabled_layers=height,albedo,normal,roughness,water_mask,clouds",
+            "enabled_layers=height,albedo,ao,normal,roughness,water_mask,clouds",
             "unsupported_legacy=emission",
             "owned_live_bytes_estimate=123",
             "generation_inclusive_ms=1",
