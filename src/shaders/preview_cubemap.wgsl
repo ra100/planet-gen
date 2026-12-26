@@ -329,19 +329,20 @@ fn sample_river(direction: vec3<f32>) -> vec4<f32> {
     let texel = (face_uv * 0.5 + 0.5) * res - 0.5;
     let base = floor(texel);
     let weights = water_weights(texel - base);
-    // One filtered tap between the two middle texels, one on each outer texel.
-    let middle = weights[1] + weights[2];
-    let tap_weight = array<vec2<f32>, 3>(weights[0], middle, weights[3]);
-    let tap_place = array<vec2<f32>, 3>(vec2<f32>(-0.5), 0.5 + weights[2] / middle, vec2<f32>(2.5));
+    // One filtered tap between each two texels.
+    let low = weights[0] + weights[1];
+    let high = weights[2] + weights[3];
+    let tap_weight = array<vec2<f32>, 2>(low, high);
+    let tap_place = array<vec2<f32>, 2>(weights[1] / low - 0.5, weights[3] / high + 1.5);
     var sum = vec4<f32>(0.0);
-    for (var j = 0; j < 3; j++) {
-        for (var i = 0; i < 3; i++) {
+    for (var j = 0; j < 2; j++) {
+        for (var i = 0; i < 2; i++) {
             let at = (base + vec2<f32>(tap_place[i].x, tap_place[j].y)) / res * 2.0 - 1.0;
             sum += tap_weight[i].x * tap_weight[j].y * textureSampleLevel(river_tex, height_sampler,
                 side.normal + side.axis_u * at.x + side.axis_v * at.y, 0.0);
         }
     }
-    return clamp(sum, vec4<f32>(0.0), vec4<f32>(1.0));
+    return sum;
 }
 
 // Positive cubic B-spline weights remove bilinear grid creases without
