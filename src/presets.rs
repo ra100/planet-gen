@@ -173,6 +173,7 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
             file.rotation_period_h = 14.0;
             file.water_loss = 0.45;
             file.num_continents = 7;
+            file.continental_scale = 0.6;
             // No plants yet: bare rock and soil.
             file.climate_moisture = 0.35;
             file.cloud_coverage = 0.45;
@@ -192,8 +193,7 @@ pub fn apply(file: &mut PlanetFile, name: &str) {
         "PANGEA" => {
             // One supercontinent with a dry interior in a single ocean.
             file.num_continents = 1;
-            file.continental_scale = 0.6;
-            file.water_loss = 0.8;
+            file.water_loss = 0.55;
             file.cloud_coverage = 0.45;
         }
         "OCEAN" => {

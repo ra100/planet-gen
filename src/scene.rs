@@ -203,7 +203,7 @@ pub fn derive_terrain_params(
     let beta = (1.47 + 0.91 * dist_factor + 0.3 * params.metallicity).clamp(1.2, 3.0);
     let gain = 2.0_f32.powf(-(beta - 1.0) / 2.0);
     let amplitude = 0.6 + 0.6 * params.mass_earth.powf(0.3).min(2.0);
-    let frequency = (1.0 + 0.5 * params.mass_earth.powf(0.2)) * continental_scale;
+    let frequency = 1.0 + 0.5 * params.mass_earth.powf(0.2);
     let octaves = (8.0 + 4.0 * (params.axial_tilt_deg / 90.0) * derived.tectonics_factor) as u32;
     let lacunarity = 1.9 + 0.2 * (24.0 / params.rotation_period_h).clamp(0.5, 2.0);
 
@@ -594,20 +594,6 @@ mod tests {
         mars.tectonics_override = Some(0.25);
         let active = plate_controls(&derived(&mars), 0.0);
         assert!(active.plates && active.relief);
-    }
-
-    #[test]
-    fn mantle_flow_places_continents_whatever_their_size_variety() {
-        let records = |continent_size_variety| {
-            let file = PlanetFile {
-                continent_size_variety,
-                ..PlanetFile::default()
-            };
-            let params = plate_params(&file, &derived(&file));
-            let records = crate::tectonic_history::planet_records(&params, true, 0.0);
-            bytemuck::cast_slice::<_, u8>(&records).to_vec()
-        };
-        assert!(records(0.0) == records(1.0));
     }
 
     #[test]

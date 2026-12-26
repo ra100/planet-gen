@@ -5,6 +5,7 @@ pub mod aurora;
 pub mod camera;
 pub mod climate;
 pub mod cloud_synthesis;
+pub mod continents;
 pub mod cube_sphere;
 pub mod draft_view;
 pub mod export;

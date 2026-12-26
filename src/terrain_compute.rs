@@ -32,7 +32,7 @@ pub struct TerrainGenParams {
     pub surface_gravity: f32, // m/s² (9.81 for Earth, 3.72 for Mars)
     pub tectonics_factor: f32, // [0,1]: 0=stagnant lid, 1=vigorous tectonics
     pub surface_age: f32,    // [0,1]: 0=young/sharp, 1=old/smooth
-    pub continental_scale: f32, // noise frequency multiplier for continent size (1.0 = default)
+    pub continental_scale: f32, // share of the globe under continents (1.0 = Earth); plates.wgsl gets blocks instead
     // Stagnant-lid surface history (rocky.wgsl); all zero leaves plate terrain untouched.
     pub crater_age_gyr: f32,
     pub crater_erosion: f32,
@@ -2322,6 +2322,94 @@ mod tests {
         );
     }
 
+    /// Shares of the globe that separate landmasses cover, largest first.
+    fn landmasses(terrain: &TectonicTerrain, sea_level: f32) -> Vec<f32> {
+        const ROWS: usize = 90;
+        const COLUMNS: usize = 180;
+        let cell = |row: usize, column: usize| {
+            let y = 1.0 - 2.0 * (row as f32 + 0.5) / ROWS as f32;
+            let azimuth = std::f32::consts::TAU * column as f32 / COLUMNS as f32;
+            let out = (1.0 - y * y).sqrt();
+            [out * azimuth.cos(), y, out * azimuth.sin()]
+        };
+        let mut left: Vec<bool> = (0..ROWS * COLUMNS)
+            .map(|i| terrain.height_at(cell(i / COLUMNS, i % COLUMNS)) > sea_level)
+            .collect();
+        let mut masses = Vec::new();
+        while let Some(start) = left.iter().position(|land| *land) {
+            left[start] = false;
+            let mut queue = vec![start];
+            let mut cells = 0;
+            while let Some(i) = queue.pop() {
+                cells += 1;
+                let (row, column) = (i / COLUMNS, i % COLUMNS);
+                // Past a pole the next cell lies on the opposite side.
+                let across = row * COLUMNS + (column + COLUMNS / 2) % COLUMNS;
+                let neighbours = [
+                    row * COLUMNS + (column + 1) % COLUMNS,
+                    row * COLUMNS + (column + COLUMNS - 1) % COLUMNS,
+                    if row > 0 { i - COLUMNS } else { across },
+                    if row + 1 < ROWS { i + COLUMNS } else { across },
+                ];
+                for next in neighbours {
+                    if std::mem::take(&mut left[next]) {
+                        queue.push(next);
+                    }
+                }
+            }
+            masses.push(cells as f32 / (ROWS * COLUMNS) as f32);
+        }
+        masses.sort_by(|a, b| b.total_cmp(a));
+        masses
+    }
+
+    #[test]
+    fn continent_controls_set_the_landmasses_of_gpu_terrain() {
+        let gpu = GpuContext::new().expect("GPU init failed");
+        let pipeline = TerrainComputePipeline::new(&gpu);
+        let masses = |change: &dyn Fn(&mut crate::planet_file::PlanetFile)| {
+            let mut file = crate::planet_file::PlanetFile::default();
+            change(&mut file);
+            let derived = crate::scene::derived(&file);
+            let plates = crate::tectonic_history::planet_records(
+                &crate::scene::plate_params(&file, &derived),
+                file.mantle_flow,
+                file.geologic_time_myr,
+            );
+            let terrain = crate::scene::terrain_params(&file, &derived);
+            let terrain = pipeline.generate_params(&gpu, &plates, 96, &terrain);
+            let sea_level = crate::scene::terrain_sea_level(&derived, file.water_loss);
+            let mut masses = landmasses(&terrain, sea_level);
+            // Islands do not count.
+            masses.retain(|share| *share > 0.01);
+            masses
+        };
+        for mantle_flow in [false, true] {
+            for count in [1, 2, 4, 7] {
+                let found = masses(&|file| {
+                    file.num_continents = count;
+                    file.mantle_flow = mantle_flow;
+                });
+                assert_eq!(
+                    found.len(),
+                    count as usize,
+                    "mantle flow {mantle_flow}: {found:?}"
+                );
+            }
+        }
+        let largest_share = |variety| {
+            let found = masses(&|file| file.continent_size_variety = variety);
+            found[0] / found.iter().sum::<f32>()
+        };
+        assert!(largest_share(1.0) > largest_share(0.0) + 0.2);
+        let land = |scale| {
+            masses(&|file| file.continental_scale = scale)
+                .iter()
+                .sum::<f32>()
+        };
+        assert!(land(0.5) < 0.7 * land(1.0) && land(1.0) < 0.8 * land(1.5));
+    }
+
     #[test]
     fn plate_settings_shape_the_ground_only_on_gpu_terrain_with_plates() {
         // In height units of 5 km, so 5 cm. Some GPUs (RTX 4090) round the last
@@ -2345,7 +2433,7 @@ mod tests {
             let before = ground(&file);
             let mut changes = vec![file; 7];
             changes[0].num_continents = 10;
-            changes[1].continental_scale = 3.0;
+            changes[1].continental_scale = 0.5;
             changes[2].continent_size_variety = 1.0;
             changes[3].warp_strength = 2.0;
             changes[4].mountain_scale = 2.5;
@@ -2821,7 +2909,8 @@ fn circulation_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
             continent_size_variety: 0.35,
         });
         let mut stopped = plates.clone();
-        for plate in &mut stopped {
+        let count = crate::plates::plate_count(&stopped);
+        for plate in &mut stopped[..count] {
             plate.velocity = [0.0; 3];
         }
         let generate = |plates: &[PlateGpu], width, activity| {

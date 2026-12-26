@@ -61,7 +61,7 @@ Tests: `cargo test --lib`. Releases are built by `.github/workflows/release.yml`
 - **Plate-driven continents** — Voronoi plates on the sphere; plate type sets land/ocean elevation with smooth boundary blending, mountain ranges, rifts, and ocean-floor detail
 - **Plate motion history** — the Geologic time slider runs plates about Euler poles for up to billions of years: continents drift, collide into supercontinents and rift apart again, leaving sutures, volcanic arcs, and eroded mountain belts
 - **Plates view** — plate tint, boundary types, and per-plate velocity arrows, mirroring the terrain shader's plate assignment
-- **Continent controls** — number of continents (1-10), size variety (equal sizes to supercontinent plus islands), and continental scale
+- **Continent controls** — number of separate continents (1-10), how much their sizes differ (all equal to one large and many small), and how much of the planet they cover
 - **Rivers** — a drainage network across the whole planet cuts branching valleys (stream power law with isostatic rebound); large rivers show with green banks in the preview and the exported albedo
 - **Glaciers** — ice of past ice ages gathers above the snow line, flows down the valleys and cuts troughs, lakes and fjords; valley glaciers that are left today show between mountains
 
@@ -214,7 +214,7 @@ The full list, advanced controls included:
 **Planet:** Distance (AU), Mass (M⊕), stellar metallicity [Fe/H], Axial tilt, Day length, Seed, and Presets.
 
 **Terrain:**
-- **Continents** — Continent scale, number of continents (1-10), size variety (0 = equal sizes, 1 = supercontinent + islands)
+- **Continents** — Continent scale (share of the planet they cover, 1 = like Earth), number of separate continents (1-10), size variety (0 = equal sizes, 1 = one large and the others small)
 - **Water & ice** — Water loss (0 = ocean world, 1 = no surface water), river valleys and glaciers (depth, 0 = none)
 - **Mountains and plates** — plate count (0 = auto from mass), Geologic time (Myr of plate motion), mountain height, range width, shape warp, detail, optional surface age override
 - Continents and mountains need moving plates. On planets without them, such as MARS and MOON, and on giants, these controls are grey. For continents, raise Plate activity to 0.6 or more.
