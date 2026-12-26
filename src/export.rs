@@ -2796,13 +2796,18 @@ pub(crate) fn direction_to_face_uv(dx: f32, dy: f32, dz: f32) -> (usize, f32, f3
     (face, u, v)
 }
 
+/// Direction in planet space of a pixel of an exported map.
+///
+/// The preview looks at the planet with the y axis pointing down the screen, so the
+/// top row is at -y. With +y on top the maps would show the mirror image of the
+/// planet in the app.
 pub(crate) fn equirect_pixel_to_direction(
     x: usize,
     y: usize,
     width: usize,
     height: usize,
 ) -> [f32; 3] {
-    let lat = std::f32::consts::PI * (0.5 - y as f32 / (height - 1).max(1) as f32);
+    let lat = std::f32::consts::PI * (y as f32 / (height - 1).max(1) as f32 - 0.5);
     let lon = 2.0 * std::f32::consts::PI * (x as f32 / width as f32) - std::f32::consts::PI;
     [lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos()]
 }
@@ -5620,10 +5625,13 @@ mod tests {
             sample(x, width * 3 / 4, equator) > 0.9,
             "+X must be at three quarters"
         );
-        assert!(sample(y, width / 2, 0) > 0.9, "north must be the first row");
         assert!(
-            sample(y, width / 2, resolution as usize - 1) < -0.9,
-            "south must be the last row"
+            sample(y, width / 2, 0) < -0.9,
+            "-Y, on top in the preview, must be the first row"
+        );
+        assert!(
+            sample(y, width / 2, resolution as usize - 1) > 0.9,
+            "+Y must be the last row"
         );
 
         let seam_delta = [x, y, z]
@@ -6745,6 +6753,18 @@ mod tests {
         assert_eq!(recorded[0].reason, None);
         assert_eq!(recorded[1].reason.as_deref(), Some("flush failed"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_top_of_a_map_is_the_top_of_the_picture() {
+        // The preview's rays run along -z with x to the right and y down, see `look`
+        // in preview_cubemap.wgsl.
+        let [_, top, _] = equirect_pixel_to_direction(4, 0, 8, 5);
+        let [middle_x, middle_y, middle_z] = equirect_pixel_to_direction(4, 2, 8, 5);
+        let [right, _, _] = equirect_pixel_to_direction(5, 2, 8, 5);
+        assert!(top < -0.99);
+        assert!(middle_x.abs() < 1e-6 && middle_y.abs() < 1e-6 && middle_z > 0.99);
+        assert!(right > 0.0);
     }
 
     #[test]

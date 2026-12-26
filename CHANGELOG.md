@@ -21,6 +21,8 @@ behaviour).
 
 ### Fixed
 
+- Exported maps match the planet in the app. They were its mirror image, with north and
+  south swapped. Export again if you set up a scene from the app's view.
 - Blender add-on: Import Planet left out albedo, roughness, ambient occlusion and water
   mask, because it looked for them under old file names
 - Blender add-on: clouds no longer turn the planet black in EEVEE of Blender 4.1

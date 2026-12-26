@@ -28,7 +28,7 @@ fn equirect(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= params.tile_width || id.y >= params.tile_height) { return; }
     let y = params.tile_offset_y + id.y;
     let lon = 6.2831853 * (f32(id.x) + 0.5) / f32(params.tile_width) - 3.1415927;
-    let lat = 3.1415927 * (0.5 - (f32(y) + 0.5) / f32(params.full_resolution));
+    let lat = 3.1415927 * ((f32(y) + 0.5) / f32(params.full_resolution) - 0.5);
     let direction = vec3<f32>(cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon));
     let footprint = 6.2831853 / f32(params.tile_width);
     cs_magnified = true;
